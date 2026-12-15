@@ -36,6 +36,8 @@ def summarize(report):
         "reload": {k: v for k, v in sources.get("stored_models_reload", {}).items() if k != "details"},
         "acceptance": sources.get("z3_input_audit", {}).get("acceptance", {}),
         "acceptance_failures": failures(report),
+        "statutory_references": sources.get("statute_references", {}),
+        "statutory_rule_links": sources.get("statutory_rule_links", {}),
         "full_report": "out/database_report.json",
     }
 

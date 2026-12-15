@@ -56,6 +56,14 @@ def validate_review(c,obj,at=None):
     registered={r[0] for r in c.execute("SELECT id FROM policy_bindings WHERE action_id=?",(obj["action_id"],))}
     if set(obj["policy_ids"])!=registered:raise ValueError("review must cover all registered policies")
     if not all(current_evidence(c,e)[0] for e in all_evidence):raise ValueError("stale evidence")
+    from core.references import evidence_dependencies
+    # Even an independent review cannot silently omit an identified cited provision.
+    # This is a necessary review-completeness check, not legal interpretation.
+    deps=evidence_dependencies(c,all_evidence)
+    if deps["unresolved"] or deps["truncated"] or deps["stale_sections"]:
+        raise ValueError("incomplete statutory citation context")
+    if deps["required_sections"]:
+        raise ValueError("review does not cover cited statutory sections")
     return True
 
 def bind(c,action_id,eid,p):
@@ -117,5 +125,13 @@ def context_hash(c,ids):
         for rid,raw in c.execute("SELECT id,payload FROM action_reviews WHERE action_id=?",(aid,)):
             try:validate_review(c,json.loads(raw));valid.append(rid)
             except (ValueError,KeyError,TypeError):pass
-        values.append([aid,a[0] if a else None,rows,reviews,sorted(valid)])
+        from core.references import evidence_dependencies
+        payload=c.execute("SELECT payload FROM action_ir WHERE id=?",(aid,)).fetchone()
+        ids=set(json.loads(payload[0]).get("evidence",[])) if payload else set()
+        ids.update(r[0] for r in c.execute("SELECT evidence_id FROM policy_bindings WHERE action_id=?",(aid,)))
+        for raw, in c.execute("SELECT payload FROM action_reviews WHERE action_id=? ORDER BY id",(aid,)):
+            obj=json.loads(raw)
+            ids.update(e["id"] for proof in obj.get("obligations",{}).values() for e in proof.get("evidence",[]) if isinstance(e,dict) and "id" in e)
+        dependency_hash=evidence_dependencies(c,ids)["hash"]
+        values.append([aid,a[0] if a else None,rows,reviews,sorted(valid),dependency_hash])
     return digest(values)

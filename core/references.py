@@ -121,3 +121,31 @@ def dependency_context(c,section_id,max_depth=4,max_nodes=128):
                 seen.add(dest);q.append((dest,depth+1))
     return {"sections":sorted(seen),"edges":edges,"unresolved":gaps,"truncated":truncated,
             "applicability":"UNKNOWN"}
+
+def evidence_dependencies(c,evidence_ids):
+    """Versioned closure of explicitly identified citations of supplied evidence."""
+    from core.db import digest
+    roots=set()
+    for eid in sorted(set(evidence_ids)):
+        row=c.execute("SELECT section_id FROM evidence WHERE id=?",(eid,)).fetchone()
+        if row and row[0]:roots.add(row[0])
+    required=set();edges=[];gaps=[];truncated=False
+    for sec in sorted(roots):
+        ctx=dependency_context(c,sec)
+        required.update(ctx["sections"])
+        edges.extend(ctx["edges"]);gaps.extend(ctx["unresolved"])
+        truncated=truncated or ctx["truncated"]
+    required-=roots
+    versions=[]
+    for sec in sorted(roots|required):
+        row=c.execute("""SELECT d.id,d.sha256,d.system_to,x.status,
+          EXISTS(SELECT 1 FROM laws l WHERE l.latest_document_id=d.id AND l.status='LISTED'),
+          d.source_id
+          FROM document_sections s JOIN documents d ON d.id=s.document_id
+          JOIN sources x ON x.id=d.source_id WHERE s.id=?""",(sec,)).fetchone()
+        current=bool(row and row[2] is None and row[3]=="FETCHED" and (row[5] not in ("law","order") or row[4]))
+        versions.append([sec,list(row) if row else None,current])
+    signature={"versions":versions,"edges":edges,"unresolved":gaps,"truncated":truncated}
+    return {"required_sections":sorted(required),"unresolved":len(gaps),
+            "truncated":truncated,"stale_sections":[r[0] for r in versions if not r[2]],
+            "hash":digest(signature)}
