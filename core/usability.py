@@ -352,28 +352,8 @@ def explicit_terms(c,run,domain,source_key,pattern,predicates):
     return {"status":"PARTIAL_Z3" if all(x["matched"] for x in checks) else "FAILED","checks":checks,"missing":"full contract and current qualification, exact costs and all exceptions"}
 
 def futures(c,run,report):
-    # Published historical rows only. Distinguish valid data from real execution.
-    checks=[];parsed=0;rejected=0
-    for key in ("futures_day","options_day"):
-        if report.get(key,{}).get("status")!="OBSERVED":continue
-        doc=latest(c,key)
-        for sec,loc,raw in c.execute("SELECT id,locator,text FROM document_sections WHERE document_id=?",(doc,)):
-            row=json.loads(raw)
-            try:
-                def num(*keys):
-                    for k in keys:
-                        if k in row:return F(str(row[k]).replace(",",""))
-                    raise ValueError("field absent")
-                v=num("Volume","TradingVolume","成交量")
-                if v<0:raise ValueError("negative volume")
-                parsed+=1
-            except (ValueError,KeyError,TypeError,ZeroDivisionError):rejected+=1;continue
-            if len(checks)>=20:continue
-            ev=evidence(c,doc,loc,raw,sec)
-            volume=z3.Real("volume")
-            s=z3.Solver();s.add(volume==q(v),volume<0)
-            checks.append(record(c,run,"futures",key+":"+loc,s,"UNSAT",[ev],"historical volume validation only; no executable prices or derivatives profit model"))
-    return {"status":"DIAGNOSTIC_Z3" if checks and all(x["matched"] for x in checks) else "FAILED","parsed_rows":parsed,"rejected_rows":rejected,"checks":checks,"missing":"contract specs, verified quotes, margin, fees, expiry and settlement"}
+    from core.taifex_observations import evaluate
+    return evaluate(c,run,report,record,latest)
 
 
 def deposit(c,run,report):
