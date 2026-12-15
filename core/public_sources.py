@@ -72,14 +72,27 @@ def robots(session,url,cache):
     parser=cache[base]
     return parser is None or (parser is not False and parser.can_fetch(AGENT,url))
 
-def body(session,url):
-    with session.get(url,timeout=(6,20),stream=True,allow_redirects=False,headers={"User-Agent":AGENT}) as r:
-        if r.status_code!=200:raise ValueError("HTTP_"+str(r.status_code))
-        out=bytearray()
-        for part in r.iter_content(65536):
-            out.extend(part)
-            if len(out)>12_000_000:raise ValueError("BODY_LIMIT")
-        return bytes(out),r.headers.get("Content-Type","").lower()
+def body(session,url,cache):
+    initial_host=urlsplit(url).hostname
+    visited=set()
+    for _ in range(5):
+        if not eligible(url) or urlsplit(url).hostname!=initial_host:raise ValueError("REDIRECT_SCOPE")
+        if url in visited:raise ValueError("REDIRECT_LOOP")
+        visited.add(url)
+        if not robots(session,url,cache):raise ValueError("ROBOTS_OR_UNAVAILABLE")
+        with session.get(url,timeout=(6,20),stream=True,allow_redirects=False,headers={"User-Agent":AGENT}) as r:
+            if r.status_code in (301,302,303,307,308):
+                loc=r.headers.get("Location")
+                if not loc:raise ValueError("REDIRECT_MISSING_LOCATION")
+                url=urldefrag(urljoin(url,loc))[0]
+                continue
+            if r.status_code!=200:raise ValueError("HTTP_"+str(r.status_code))
+            out=bytearray()
+            for part in r.iter_content(65536):
+                out.extend(part)
+                if len(out)>12_000_000:raise ValueError("BODY_LIMIT")
+            return bytes(out),r.headers.get("Content-Type","").lower(),url
+    raise ValueError("REDIRECT_LIMIT")
 
 def add_link(c,sid,domain,base,url,title):
     url=urldefrag(urljoin(base,url))[0]
@@ -91,7 +104,7 @@ def add_link(c,sid,domain,base,url,title):
     return True
 
 def parse(c,sid,domain,url,raw,mime,h):
-    doc,new=document(c,sid,"public_snapshot",h,h,{"mime":mime})
+    doc,new=document(c,sid,"public_snapshot",h,h,{"mime":mime,"final_url":url})
     if raw[:4]==b"%PDF":
         from pypdf import PdfReader
         pdf=PdfReader(io.BytesIO(raw))
@@ -151,11 +164,10 @@ def run(c,run_id,out,limit=6):
         c.execute("SAVEPOINT public_fetch")
         try:
             with requests.Session() as session:
-                if not robots(session,url,cache):raise ValueError("ROBOTS_OR_UNAVAILABLE")
-                raw,mime=body(session,url)
+                raw,mime,final_url=body(session,url,cache)
             h=digest(raw);(out/(h+".gz")).write_bytes(gzip.compress(raw,mtime=0))
             source(c,sid,url,domain,"FETCHED")
-            r=parse(c,sid,domain,url,raw,mime,h);r.update(source=sid,raw_sha256=h)
+            r=parse(c,sid,domain,final_url,raw,mime,h);r.update(source=sid,raw_sha256=h,redirected=final_url!=url)
             c.execute("RELEASE public_fetch");results.append(r)
         except Exception as e:
             c.execute("ROLLBACK TO public_fetch");c.execute("RELEASE public_fetch")

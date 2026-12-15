@@ -376,10 +376,24 @@ def futures(c,run,report):
 
 
 def deposit(c,run,report):
-    if report.get("bank_deposit",{}).get("status")!="OBSERVED":return {"status":"FAILED","missing":"deposit quote rows"}
-    doc=latest(c,"bank_deposit");checks=[]
-    for sec,loc,raw in c.execute("SELECT id,locator,text FROM document_sections WHERE document_id=?",(doc,)):
-        row=json.loads(raw);rate=F(row["annual_rate"])
+    keys=[k for k in ("bank_deposit","bank_deposit_en") if report.get(k,{}).get("status")=="OBSERVED"]
+    if not keys:return {"status":"FAILED","missing":"deposit quote rows in both language versions"}
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    today=datetime.now(ZoneInfo("Asia/Taipei")).date().isoformat()
+    candidates={}
+    for key in keys:
+        d=latest(c,key)
+        for sec,loc,raw in c.execute("SELECT id,locator,text FROM document_sections WHERE document_id=?",(d,)):
+            row=json.loads(raw)
+            if row.get("quoted_date")!=today:continue
+            candidates.setdefault(row["kind"],[]).append((key,d,sec,loc,raw,row))
+    checks=[];conflicts=[]
+    for kind,items in candidates.items():
+        if len({i[5]["annual_rate"] for i in items})!=1:
+            conflicts.append(kind);continue
+        key,doc,sec,loc,raw,row=items[0]
+        rate=F(row["annual_rate"])
         ev=evidence(c,doc,loc,raw,sec)
         from core.decision import V,N,O,S,C,analyze,profit_ir
         ir=profit_ir(variables={"principal":"real","cost":"real"},constraints=[
@@ -388,7 +402,7 @@ def deposit(c,run,report):
             objective=O("sub",S(rate,V("principal")),V("cost")),evidence=[ev],scope="CONDITIONAL",
             missing=["actual deposit eligibility","interest convention","future rate","tax and fees"])
         checks.extend(analyze(c,run,"bank_deposit",row["kind"],ir)["checks"])
-    return {"status":"PARTIAL_Z3" if checks and all(x["matched"] for x in checks) else "FAILED","checks":checks,"missing":"actual account eligibility, daily interest convention, future rate, fees and tax"}
+    return {"status":"PARTIAL_Z3" if checks and not conflicts and all(x["matched"] for x in checks) else "FAILED","checks":checks,"sources":keys,"conflicts":conflicts,"quoted_date":today,"missing":"actual account eligibility, daily interest convention, future rate, fees and tax"}
 
 def card_notice(c,run):
     doc=latest(c,"credit_notice")

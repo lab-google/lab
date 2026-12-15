@@ -13,7 +13,7 @@ CREATE INDEX IF NOT EXISTS semantic_queue_pending ON semantic_queue(status,prior
 CREATE INDEX IF NOT EXISTS semantic_candidates_section ON semantic_candidates(section_id);
 """
 FACT=re.compile(r"^[a-z][a-z0-9_]{0,63}$")
-MARKERS=re.compile(r"不得|應|得|但書|除.{0,60}外|為限|以上|以下|期限|資格|回饋|補助|給付|繳納")
+MARKERS=re.compile(r"不得|應|得|但書|除.{0,60}外|為限|以上|以下|期限|資格|回饋|補助|給付|繳納|兌換|換購|換發|轉換|折抵")
 NUMERIC=re.compile(r"(不得超過|不得逾|至少|不得低於)\s*(?:新[臺台]幣\s*)?("+NUM+r")\s*(元|日|月|年|次|人)")
 
 def enqueue(c):
@@ -24,7 +24,7 @@ def enqueue(c):
      OR ((s.locator IN ('body','normalized_text') OR s.locator LIKE 'page:%') AND (x.domain IN ('bank','finance','points','payment') OR x.id IN ('credit_notice','bank_richart','payment_law','points_terms','credit_law') OR x.id LIKE 'public:%')))"""
     for sid,text in c.execute(sql):
         if not MARKERS.search(text):continue
-        priority=10+min(20,len(MARKERS.findall(text)))+20*bool(re.search(r"新[臺台]幣|回饋|補助|利率|費率",text))
+        priority=10+min(20,len(MARKERS.findall(text)))+20*bool(re.search(r"新[臺台]幣|回饋|補助|利率|費率|兌換|換購|折抵",text))
         count+=c.execute("INSERT OR IGNORE INTO semantic_queue VALUES(?,'PENDING',0,?,?,NULL)",(sid,priority,now())).rowcount
     return count
 

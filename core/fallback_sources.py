@@ -34,10 +34,16 @@ def historical_crop(raw):
 
 def deposit_rows(raw):
     soup=BeautifulSoup(raw,"html.parser");text=" ".join(soup.stripped_strings)
-    normalized=re.sub(r"\s+","",text)
-    m=re.search(r"(?:QuotedDate|QuotedTime|掛牌日期|掛牌時間)[：:]?(20\d{2}[/.-]\d{1,2}[/.-]\d{1,2})",normalized,re.I)
-    if not m:raise ValueError("no quote date")
-    dt=date(*map(int,re.split(r"[/.-]",m.group(1)))).isoformat()
+    import unicodedata
+    normalized=re.sub(r"[\s\u200b\ufeff]+","",unicodedata.normalize("NFKC",text))
+    candidates=set()
+    for m in re.finditer(r"(?:QuotedDate|QuotedTime|掛牌日期|掛牌時間|牌告日期)[：:]?(?:(?:西元|民國))?(\d{2,4})[/\.年-](\d{1,2})[/\.月-](\d{1,2})(?:日)?",normalized,re.I):
+        year,month,day=map(int,m.groups())
+        if year<1911:year+=1911
+        if not 2000<=year<=2100:continue
+        candidates.add(date(year,month,day).isoformat())
+    if len(candidates)!=1:raise ValueError("no quote date" if not candidates else "conflicting quote dates")
+    dt=candidates.pop()
     wanted={"Demand Deposits":"demand","Demand Savings Deposits":"savings","活期存款":"demand","活期儲蓄存款":"savings","活期存款利率":"demand","活期儲蓄存款利率":"savings"}
     out={}
     for tr in soup.select("tr"):

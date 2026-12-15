@@ -24,8 +24,8 @@ def prepare(db,directory,workers,count):
     rows=c.execute("""SELECT q.section_id,s.document_id,s.locator,s.text,d.sha256
      FROM semantic_queue q JOIN document_sections s ON s.id=q.section_id
      JOIN documents d ON d.id=s.document_id JOIN sources x ON x.id=d.source_id
-     WHERE q.status IN ('MODEL_PENDING','MODEL_RETRY') AND q.attempts<3 AND d.system_to IS NULL AND x.status='FETCHED'
-     ORDER BY q.priority DESC,q.attempts,q.section_id LIMIT ?""",(workers*count,)).fetchall()
+     WHERE q.status IN ('MODEL_PENDING','MODEL_RETRY') AND q.attempts<3 AND d.system_to IS NULL AND x.status='FETCHED' AND (d.source_id NOT IN ('law','order') OR EXISTS(SELECT 1 FROM laws l WHERE l.latest_document_id=d.id AND l.status='LISTED'))
+     ORDER BY CASE WHEN x.domain IN ('bank','finance','points','payment','commerce') THEN 0 ELSE 1 END,q.priority DESC,q.attempts,q.section_id LIMIT ?""",(workers*count,)).fetchall()
     chunks=[[] for _ in range(workers)]
     for i,(sec,doc,loc,text,h) in enumerate(rows):
         chunks[i%workers].append({"section_id":sec,"document_id":doc,"locator":loc,"text":text,"text_hash":digest(text),"document_hash":h})

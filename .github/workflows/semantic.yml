@@ -8,6 +8,10 @@ on:
         default: 8
   schedule:
     - cron: '0 4 * * *'
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/semantic.yml'
 permissions:
   contents: read
 concurrency:
@@ -76,7 +80,7 @@ jobs:
       - name: Extract source-linked candidate rules
         env:
           SLOT: ${{ matrix.slot }}
-        run: python -m core.semantic_batch worker --input "batch/input-$SLOT.json" --output "batch/output-$SLOT.json"
+        run: timeout --signal=TERM 45m python -m core.semantic_batch worker --input "batch/input-$SLOT.json" --output "batch/output-$SLOT.json"
       - name: Publish completed checkpoint
         if: always() && !cancelled()
         env:
