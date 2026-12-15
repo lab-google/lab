@@ -11,7 +11,10 @@ def setup(c):
 
 def write(path,obj):
     p=Path(path);p.parent.mkdir(parents=True,exist_ok=True)
-    p.write_text(canonical(obj),encoding="utf-8")
+    tmp=p.with_suffix(p.suffix+".tmp")
+    with tmp.open("w",encoding="utf-8") as f:
+        f.write(canonical(obj));f.flush();os.fsync(f.fileno())
+    os.replace(tmp,p)
 
 def read(path):return json.loads(Path(path).read_text(encoding="utf-8"))
 
@@ -106,9 +109,11 @@ def merge(db,directory,out,workers):
         missing+=len(expected)-len(returned)
         for sec,row in returned.items():
             seen.add(sec);item=expected[sec]
-            actual=c.execute("""SELECT s.document_id,s.locator,s.text,d.sha256,d.system_to FROM document_sections s
-              JOIN documents d ON d.id=s.document_id WHERE s.id=?""",(sec,)).fetchone()
-            if not actual or actual[4] is not None or actual[0]!=item["document_id"] or actual[3]!=item["document_hash"] or digest(actual[2])!=item["text_hash"] or row["text_hash"]!=item["text_hash"]:
+            actual=c.execute("""SELECT s.document_id,s.locator,s.text,d.sha256,d.system_to,x.status,q.status
+              FROM document_sections s JOIN documents d ON d.id=s.document_id
+              JOIN sources x ON x.id=d.source_id JOIN semantic_queue q ON q.section_id=s.id
+              WHERE s.id=? AND (d.source_id NOT IN ('law','order') OR EXISTS(SELECT 1 FROM laws l WHERE l.latest_document_id=d.id AND l.status='LISTED'))""",(sec,)).fetchone()
+            if not actual or actual[4] is not None or actual[5]!="FETCHED" or actual[6] not in ("MODEL_PENDING","MODEL_RETRY") or actual[0]!=item["document_id"] or actual[3]!=item["document_hash"] or digest(actual[2])!=item["text_hash"] or row["text_hash"]!=item["text_hash"]:
                 invalid+=1;continue
             if row.get("status")!="PROPOSED":
                 failed+=1
