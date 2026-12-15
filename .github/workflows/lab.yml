@@ -6,6 +6,7 @@ on:
     paths:
       - '*.py'
       - 'mvp/**'
+      - 'research/**'
       - 'requirements.txt'
       - 'storage.sh'
       - '.github/workflows/lab.yml'
@@ -38,6 +39,7 @@ jobs:
           bash -n storage.sh
           python -m unittest -v
           python mvp/discover_government.py --self-test
+          python -m py_compile research/mvp.py
       - name: Verify storage and restore state
         id: drive
         env:
@@ -46,18 +48,23 @@ jobs:
         run: bash storage.sh prepare
       - name: Collect and evaluate
         id: collect
+        if: ${{ !cancelled() && steps.drive.outcome != 'skipped' }}
         run: |
           mkdir -p out
+          python market.py >out/run.log 2>&1 &
+          market_pid=$!
+          python mvp/discover_government.py >out/government_discovery.log 2>&1 &
+          discovery_pid=$!
+          inputs_status=0
+          PYTHONPATH=. python research/mvp.py >out/opportunity.log 2>&1 || inputs_status=$?
+          PYTHONPATH=. python research/mvp.py report
           market_status=0
           discovery_status=0
-          python market.py >out/run.log 2>&1 || market_status=$?
-          python mvp/discover_government.py >out/government_discovery.log 2>&1 || discovery_status=$?
-          if [[ "$market_status" == 0 && "$discovery_status" == 0 ]]; then
-            echo 'Market evaluation and government source discovery completed.'
-          else
-            echo "Collection status: market=$market_status, discovery=$discovery_status; archive will be attempted."
-            exit 1
-          fi
+          wait "$market_pid" || market_status=$?
+          wait "$discovery_pid" || discovery_status=$?
+          PYTHONPATH=. python research/mvp.py report
+          echo "Collection status: market=$market_status, discovery=$discovery_status, opportunities=$inputs_status"
+          [[ "$market_status" == 0 && "$discovery_status" == 0 && "$inputs_status" == 0 ]]
       - name: Archive and verify
         if: ${{ !cancelled() && steps.drive.outcome == 'success' && (steps.collect.outcome == 'success' || steps.collect.outcome == 'failure') }}
         env:
