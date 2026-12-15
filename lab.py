@@ -22,6 +22,8 @@ SOURCES = {
     "s06": ("Tax", "https://www.etax.nat.gov.tw/etwmain/tax-info/understanding/tax-saving-secret/qmJ2Q7p", "text"),
     "s07": ("EnergyNotice", "https://www.moeaea.gov.tw/ECW/populace/Law/Content.aspx?menu_id=21985", "text"),
 }
+from terms import SOURCES as TERM_SOURCES, evaluate as evaluate_terms
+SOURCES.update(TERM_SOURCES)
 NUM = re.compile(r"^\d+(?:\.\d+)?$")
 CCY = re.compile(r"[\(（]([A-Z]{3})[\)）]")
 STAMP = re.compile(r"20\d{2}[/.-]\d{1,2}[/.-]\d{1,2}\s+\d{1,2}:\d{2}(?::\d{2})?")
@@ -225,7 +227,8 @@ def run():
             meta.update(status="PARSE_FAILED",error=str(exc)[:400])
     result={"generated_at":now(),"scope":"bounded public observations; not execution",
             "sources":metas,"quotes":records,"rate_comparison":compare_rates(records),
-            "rule_comparison":evaluate_rules(texts)}
+            "rule_comparison":evaluate_rules(texts),
+            "terms_comparison":evaluate_terms(texts, datetime.now(ZoneInfo("Asia/Taipei")).date(), best_choice)}
     (OUT/"result.json").write_text(json.dumps(result,ensure_ascii=False,indent=2),encoding="utf-8")
     # Only public-source technical data; no account or private data.
     print("RESULT_JSON "+json.dumps(result,ensure_ascii=False,separators=(",",":")),flush=True)

@@ -21,5 +21,10 @@ class Tests(unittest.TestCase):
         self.assertEqual(len(q),1)
         self.assertEqual(q[0]["ask"],"30.2")
 
+    def test_terms_missing(self):
+        from terms import evaluate
+        from datetime import date
+        self.assertEqual(evaluate({}, date(2026,12,15), best_choice)["status"],"UNKNOWN")
+
 if __name__=="__main__":
     unittest.main()

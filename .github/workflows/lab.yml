@@ -6,6 +6,7 @@ on:
     paths:
       - 'lab.py'
       - 'test_lab.py'
+      - 'terms.py'
       - 'requirements.txt'
       - '.github/workflows/lab.yml'
   schedule:
