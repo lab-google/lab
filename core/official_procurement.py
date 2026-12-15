@@ -5,7 +5,9 @@ from core.official_finance import date_value
 from research.mvp import amount
 from core.db import evidence
 from core.decision import V,N,O,C,analyze,profit_ir
-import json
+import json,re
+from collections import Counter
+import z3
 
 URL="https://pms.sme.gov.tw/PMSApi/v2/ODT/OPN"
 CATALOG="https://data.gov.tw/dataset/16370"
@@ -30,16 +32,56 @@ def rows_from(obj):
     if not rows:raise ValueError("unknown SME notice schema or no usable budgets")
     return rows
 
-def evaluate(c,run,report,latest):
+def publication_calendar(c,run,snapshot,as_of,record):
+    """Separate the official ROC plan year from the announcement calendar."""
+    cut=date.fromisoformat(as_of).toordinal()
+    rows=[];invalid=0
+    states=Counter();year_relation=Counter()
+    for row,ref in snapshot:
+        try:
+            lower,upper=(date.fromisoformat(row[k]) for k in ("start","end"))
+            fiscal=row["original"]["計畫年度"]
+            if not re.fullmatch(r"[1-9][0-9]{0,2}",str(fiscal)) or upper<lower:raise ValueError("unusable SME calendar")
+            fiscal=int(fiscal)+1911
+        except (ValueError,TypeError,KeyError):
+            invalid+=1;continue
+        start,end=lower.toordinal(),upper.toordinal()
+        state=0 if cut<start else 2 if cut>end else 1
+        states[("BEFORE_WINDOW","WITHIN_METADATA","AFTER_WINDOW")[state]]+=1
+        year_relation["same_as_start_year" if fiscal==lower.year else "different_from_start_year"]+=1
+        if lower.year!=upper.year:year_relation["cross_calendar_year_window"]+=1
+        rows.append((fiscal,lower.year,start,end,state,ref))
+    checks=[]
+    scope="Dates stated in this retrieved source snapshot, not award, live eligibility, or historical availability"
+    for offset in range(0,len(rows),96):
+        batch=rows[offset:offset+96]
+        selected,plan_year,start_year,start,end,state=z3.Ints("notice_row planned_year announcement_year begins ends window_state")
+        options=[z3.And(selected==i,plan_year==y,start_year==sy,start==lo,end==hi,state==st)
+                 for i,(y,sy,lo,hi,st,_) in enumerate(batch)]
+        correct_state=z3.If(cut<start,0,z3.If(cut>end,2,1))
+        swapped=z3.Or(*[z3.And(selected==i,plan_year==start_year) for i,(y,sy,*_) in enumerate(batch) if y!=sy])
+        for name,query,want in (("evidenced_calendar",z3.BoolVal(True),"SAT"),
+           ("misclassified_calendar",z3.Or(state!=correct_state,swapped),"UNSAT")):
+            solver=z3.Solver();solver.set(timeout=10000);solver.add(z3.Or(*options),query)
+            checks.append(record(c,run,"procurement_sme_calendar",f"{as_of}:{offset}:{name}",solver,want,
+                                 [r[-1] for r in batch],scope))
+    return {"status":"DIAGNOSTIC_Z3" if checks and all(x["matched"] for x in checks) else ("FAILED" if checks else "NO_MODEL"),
+            "as_of":as_of,"modeled":len(rows),"missing_calendar_metadata":invalid,
+            "window_counts":{k:states[k] for k in ("BEFORE_WINDOW","WITHIN_METADATA","AFTER_WINDOW")},
+            "year_comparison":{k:year_relation[k] for k in ("same_as_start_year","different_from_start_year","cross_calendar_year_window")},
+            "checks":checks,"scope":scope}
+
+def evaluate(c,run,report,latest,*,as_of=None):
     if report.get("procurement_sme",{}).get("status")!="OBSERVED":
         return {"status":"FAILED","missing":"official SME notices with budget and dates"}
-    doc=latest(c,"procurement_sme");today=datetime.now(ZoneInfo("Asia/Taipei")).date().isoformat()
+    doc=latest(c,"procurement_sme");today=as_of or datetime.now(ZoneInfo("Asia/Taipei")).date().isoformat()
     if not doc:
         return {"status":"FAILED","missing":"current official source snapshot"}
-    rows=[];historical=[];active=0;stored=0;checks=[];historical_checks=[]
+    rows=[];historical=[];snapshot=[];active=0;stored=0;checks=[];historical_checks=[]
     for sec,loc,raw in c.execute("SELECT id,locator,text FROM document_sections WHERE document_id=?",(doc,)):
         r=json.loads(raw);stored+=1
         ev=evidence(c,doc,loc,raw,sec)
+        snapshot.append((r,ev))
         if r["start"]<=today<=r["end"]:
             active+=1;rows.append((r,ev))
         elif r["end"]<today:historical.append((r,ev))
@@ -58,6 +100,8 @@ def evaluate(c,run,report,latest):
           objective=O("sub",V("revenue"),V("cost")),evidence=evs,scope=scope,
           missing=["official tender documents","eligibility","award","delivery cost","payment terms"])
         dest.extend(analyze(c,run,"procurement_sme",scope+":"+str(offset//128),ir)["checks"])
-    return {"status":"PARTIAL_Z3" if checks and all(x["matched"] for x in checks) else ("INVENTORY_ONLY" if not active else "FAILED"),
+    from core.usability import record
+    calendar=publication_calendar(c,run,snapshot,today,record)
+    return {"publication_calendar":calendar,"status":"PARTIAL_Z3" if checks and all(x["matched"] for x in checks) else ("INVENTORY_ONLY" if not active else "FAILED"),
             "notices":stored,"active_notices":active,"checks":checks,"historical_notices":len(historical),"historical_checks":historical_checks,"historical_status":"DIAGNOSTIC_Z3" if historical_checks and all(x["matched"] for x in historical_checks) else "NO_MODEL","coverage_date":today,"scope":"SME agency only, published dates not proof of open tender or award",
             "missing":"actual open status, full tender terms, eligibility, award and delivery costs"}
