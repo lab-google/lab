@@ -34,10 +34,11 @@ def historical_crop(raw):
 
 def deposit_rows(raw):
     soup=BeautifulSoup(raw,"html.parser");text=" ".join(soup.stripped_strings)
-    m=re.search(r"(?:Quoted\s+Date|Quoted\s+Time|掛牌日期|掛牌時間)\s*[：:]?\s*(20\d{2}[/.-]\d{1,2}[/.-]\d{1,2})",text,re.I)
+    normalized=re.sub(r"\s+","",text)
+    m=re.search(r"(?:QuotedDate|QuotedTime|掛牌日期|掛牌時間)[：:]?(20\d{2}[/.-]\d{1,2}[/.-]\d{1,2})",normalized,re.I)
     if not m:raise ValueError("no quote date")
     dt=date(*map(int,re.split(r"[/.-]",m.group(1)))).isoformat()
-    wanted={"Demand Deposits":"demand","Demand Savings Deposits":"savings","活期存款":"demand","活期儲蓄存款":"savings"}
+    wanted={"Demand Deposits":"demand","Demand Savings Deposits":"savings","活期存款":"demand","活期儲蓄存款":"savings","活期存款利率":"demand","活期儲蓄存款利率":"savings"}
     out={}
     for tr in soup.select("tr"):
         cs=[re.sub(r"\s+"," ",x.get_text(" ",strip=True)).strip() for x in tr.find_all(["th","td"],recursive=False)]

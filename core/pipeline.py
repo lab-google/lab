@@ -247,6 +247,9 @@ def main():
     with c:
         report["temporal_planner"]=run_planner(c,run,report["markets"])
         report["statute_references"]=scan_references(c)
+        from core.discovery import discover,coverage
+        report["source_discovery"]=discover(c,run)
+        report["source_coverage"]=coverage(c,run)
     check(c);c.commit()
     report["stored_models_reload"]=reload_solver_models(c,run)
     result={"run":run,"sources":report,"before":before,"after":counts(c),"confirmed_profit_count":0,"integrity":"ok","limitations":["law corpus indexed; only explicitly tested partial statutory predicates compiled","entry pages are not complete rules","market sample is gross conditional analysis, not bank cash","no complete cross-domain or legal validation"]}

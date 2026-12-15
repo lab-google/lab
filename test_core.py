@@ -234,4 +234,16 @@ class BlindWorldTests(unittest.TestCase):
         self.assertGreater(x["positive"],0)
         self.assertGreater(x["negative"],0)
         self.assertEqual(x["errors"],[])
+class DiscoveryTests(unittest.TestCase):
+    def test_official_source_policy(self):
+        from core.discovery import official
+        self.assertTrue(official("https://data.gov.tw/dataset/1"))
+        self.assertFalse(official("https://data.gov.tw.evil.example/"))
+        self.assertFalse(official("https://data.gov.tw@evil.example/"))
+        self.assertFalse(official("http://data.gov.tw/"))
+    def test_bank_chinese_table(self):
+        from core.fallback_sources import deposit_rows
+        t="<p>掛牌日期 ： 2026/12/15</p><table><tr><td>活期存款利率</td><td>0.705</td></tr><tr><td>活期儲蓄存款利率</td><td>0.825</td></tr></table>"
+        x=deposit_rows(t.encode())
+        self.assertEqual({r["kind"]:r["annual_rate"] for r in x},{"demand":"141/20000","savings":"33/4000"})
 if __name__=="__main__":unittest.main()
