@@ -1,0 +1,57 @@
+"""Read-only research interface for the persisted action universe.
+No trading, claims, payments or state-changing external operations.
+"""
+import argparse,json,sqlite3
+from pathlib import Path
+from fractions import Fraction as F
+from core.action_store import load
+from core.review import resolve,current_evidence
+from core.planner import plan
+from core.verify import maximize_cents
+
+def readonly(path):
+    p=Path(path).resolve()
+    c=sqlite3.connect(p.as_uri()+"?mode=ro",uri=True);return c
+
+def universe(c,run=None):
+    if run is None:
+        row=c.execute("""SELECT r.run_id FROM run_action_set r JOIN tasks t ON t.run_id=r.run_id
+           WHERE t.kind='temporal_planner' ORDER BY t.created_at DESC LIMIT 1""").fetchone()
+        if not row:return None,[]
+        run=row[0]
+    ids=[x[0] for x in c.execute("SELECT action_id FROM run_action_set WHERE run_id=? ORDER BY action_id",(run,))]
+    current=[]
+    for a in load(c,ids):
+        if all(current_evidence(c,e)[0] for e in a.evidence):current.append(a)
+    return run,current
+
+def main():
+    p=argparse.ArgumentParser();p.add_argument("--db",default="state/lab.sqlite")
+    sub=p.add_subparsers(dest="cmd",required=True)
+    a=sub.add_parser("status");a.add_argument("--run")
+    q=sub.add_parser("query");q.add_argument("--run");q.add_argument("--cash",required=True);q.add_argument("--capital",required=True)
+    q.add_argument("--steps",type=int,default=4);q.add_argument("--horizon",type=int,default=0)
+    q.add_argument("--facts-json");q.add_argument("--conditional",action="store_true")
+    q.add_argument("--goal-resource");q.add_argument("--goal-amount");q.add_argument("--max-spend")
+    args=p.parse_args();c=readonly(args.db)
+    try:
+        run,actions=universe(c,args.run)
+        actions,policies,proofs=resolve(c,actions)
+        if args.cmd=="status":
+            result={"run":run,"actions":len(actions),"reviewed":len(proofs),"domains":sorted({x.domain for x in actions}),"resources":sorted({k for x in actions for d in (x.inputs,x.outputs,x.fixed_inputs,x.fixed_outputs,x.computed_inputs,x.computed_outputs) for k in d})}
+        else:
+            facts={}
+            if args.facts_json:facts=json.loads(Path(args.facts_json).read_text(encoding="utf-8"))
+            if not isinstance(facts,dict):raise ValueError("facts")
+            statuses=facts.get("qualification",{});typed=facts.get("policy",{})
+            target=None
+            if args.goal_resource:
+                if args.goal_amount is None or args.max_spend is None:raise ValueError("goal amount and max spend required")
+                target=(args.goal_resource,F(args.goal_amount))
+            result=plan(actions,{args.cash:F(args.capital)},args.cash,args.steps,args.horizon,statuses,not args.conditional,
+                        policies=policies,policy_facts=typed,target=target,max_spend=F(args.max_spend) if target else None)
+            result.pop("model",None)
+            result.update(run=run,reviewed_action_count=len(proofs),scope="conditional or reviewed bounded model, not an executed transaction")
+        print(json.dumps(result,ensure_ascii=False,indent=2,default=str))
+    finally:c.close()
+if __name__=="__main__":main()

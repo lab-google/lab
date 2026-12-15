@@ -13,6 +13,8 @@ CREATE TABLE IF NOT EXISTS document_sections(id TEXT PRIMARY KEY,document_id TEX
 CREATE TABLE IF NOT EXISTS laws(id TEXT PRIMARY KEY,kind TEXT NOT NULL,name TEXT NOT NULL,url TEXT NOT NULL,latest_document_id TEXT NOT NULL REFERENCES documents(id),last_seen TEXT NOT NULL,status TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS law_articles(id TEXT PRIMARY KEY,law_id TEXT NOT NULL REFERENCES laws(id),document_id TEXT NOT NULL REFERENCES documents(id),article_no TEXT NOT NULL,section_id TEXT NOT NULL REFERENCES document_sections(id));
 CREATE INDEX IF NOT EXISTS article_lookup ON law_articles(law_id,article_no);
+CREATE INDEX IF NOT EXISTS laws_latest_doc ON laws(latest_document_id,status);
+CREATE INDEX IF NOT EXISTS article_document ON law_articles(document_id);
 CREATE TABLE IF NOT EXISTS entities(id TEXT PRIMARY KEY,kind TEXT NOT NULL,name TEXT NOT NULL,metadata TEXT);
 CREATE TABLE IF NOT EXISTS resources(id TEXT PRIMARY KEY,entity_id TEXT REFERENCES entities(id),unit TEXT NOT NULL,metadata TEXT);
 CREATE TABLE IF NOT EXISTS evidence(id TEXT PRIMARY KEY,document_id TEXT NOT NULL REFERENCES documents(id),section_id TEXT REFERENCES document_sections(id),locator TEXT NOT NULL,excerpt TEXT,verified INTEGER NOT NULL CHECK(verified IN (0,1)));

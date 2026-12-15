@@ -14,7 +14,10 @@ CREATE TABLE IF NOT EXISTS opportunity_result(opportunity_id TEXT PRIMARY KEY RE
 CREATE TABLE IF NOT EXISTS plan_invalidation(result_id TEXT NOT NULL REFERENCES solver_results(id),reason TEXT NOT NULL,detected_at TEXT NOT NULL,PRIMARY KEY(result_id,reason));
 CREATE TABLE IF NOT EXISTS statute_references(source_section TEXT NOT NULL REFERENCES document_sections(id),target_name TEXT NOT NULL,target_article TEXT NOT NULL,target_section TEXT REFERENCES document_sections(id),span TEXT NOT NULL,status TEXT NOT NULL,PRIMARY KEY(source_section,target_name,target_article,span));
 """
-def init(c):c.executescript(DDL)
+def init(c):
+    c.executescript(DDL)
+    from core.review import DDL as REVIEW_DDL
+    c.executescript(REVIEW_DDL)
 
 def market_actions(c,allowed_ids):
     rows=c.execute("""SELECT r.id,r.ir,r.evidence_id,s.domain,d.fetched_at
@@ -54,13 +57,16 @@ def load(c,ids):
     return actions
 
 def invalidate(c,run,current):
+    from core.review import context_hash
+    active_context=context_hash(c,current)
     # Full candidate universe is a dependency: newly introduced actions may
     # change a previous UNSAT, not just the SAT witness.
     current=set(current);invalidated=0
     for (res,) in c.execute("SELECT DISTINCT result_id FROM plan_dependencies").fetchall():
         old={x[0] for x in c.execute("SELECT action_id FROM plan_dependencies WHERE result_id=?",(res,))}
-        if old!=current:
-            cur=c.execute("INSERT OR IGNORE INTO plan_invalidation VALUES(?,?,?)",(res,"candidate universe changed",now()))
+        ctx=c.execute("SELECT context_hash FROM query_context WHERE result_id=?",(res,)).fetchone()
+        if old!=current or (ctx and ctx[0]!=active_context):
+            cur=c.execute("INSERT OR IGNORE INTO plan_invalidation VALUES(?,?,?)",(res,"candidate or policy universe changed",now()))
             invalidated+=cur.rowcount
             c.execute("UPDATE opportunities SET status=\'STALE\' WHERE id IN (SELECT opportunity_id FROM opportunity_result WHERE result_id=?)",(res,))
     return invalidated
@@ -79,18 +85,26 @@ def run_planner(c,run,market_report,audit=None):
     fresh.extend(audit.get("fx_action_ids",[]))
     fresh.extend(audit.get("bank_alternative",{}).get("action_ids",[]))
     fresh=list(dict.fromkeys(fresh))
+    from core.review import resolve,context_hash,import_manifest
+    import os
+    if os.environ.get("LAB_PRIVATE_REVIEW_MANIFEST"):
+        import_manifest(c,os.environ["LAB_PRIVATE_REVIEW_MANIFEST"])
     invalidated=invalidate(c,run,fresh)
-    actions=load(c,fresh);results=[]
+    actions,policies,proofs=resolve(c,load(c,fresh));results=[]
+    ctx=context_hash(c,fresh)
+    c.execute("DELETE FROM run_action_set WHERE run_id=?",(run,))
+    for aid in fresh:c.execute("INSERT INTO run_action_set VALUES(?,?)",(run,aid))
     # Joint universe is supplied to each query; source-scoped assets cannot cross
     # without explicit documented transfers. No inferred transfer at par.
     from core.planner import input_keys,output_keys
     cash_assets=sorted({k for a in actions for k in input_keys(a)|output_keys(a) if k.endswith(":TWD") and k not in ("consumption:TWD","scenario:TWD")})
     for cash in cash_assets:
         for strict in (True,False):
-            result=plan(actions,{cash:10000},cash,horizon=0,steps=4,strict=strict)
+            result=plan(actions,{cash:10000},cash,horizon=0,steps=4,strict=strict,policies=policies)
             model=result.pop("model","")
             rid=digest([run,"temporal_planner",cash,strict])
             c.execute("INSERT OR REPLACE INTO solver_results VALUES(?,?,?,?,?)",(rid,run,result["status"],model,canonical(result)))
+            c.execute("INSERT OR REPLACE INTO query_context VALUES(?,?,?)",(rid,ctx,canonical({"cash":cash,"capital":"10000","steps":4,"horizon":0,"strict":strict})))
             for id in fresh:
                 h=c.execute("SELECT version_hash FROM action_ir WHERE id=?",(id,)).fetchone()[0]
                 c.execute("INSERT OR IGNORE INTO plan_dependencies VALUES(?,?,?)",(rid,id,h))
@@ -103,15 +117,16 @@ def run_planner(c,run,market_report,audit=None):
             results.append({"cash":cash,**result})
     # Consumption is a separately labelled objective; it can never become a profit opportunity.
     if audit.get("bank_alternative",{}).get("action_ids"):
-        r=plan(actions,{"scenario:TWD":10000},"scenario:TWD",steps=2,horizon=0,strict=False,target=("consumption:TWD",1000),max_spend=1000)
+        r=plan(actions,{"scenario:TWD":10000},"scenario:TWD",steps=2,horizon=0,strict=False,target=("consumption:TWD",1000),max_spend=1000,policies=policies)
         model=r.pop("model","");rid=digest([run,"consumption_goal"])
         c.execute("INSERT OR REPLACE INTO solver_results VALUES(?,?,?,?,?)",(rid,run,r["status"],model,canonical(r)))
+        c.execute("INSERT OR REPLACE INTO query_context VALUES(?,?,?)",(rid,ctx,canonical({"cash":"scenario:TWD","capital":"10000","target":"consumption:TWD","amount":"1000"})))
         for aid in fresh:
             h=c.execute("SELECT version_hash FROM action_ir WHERE id=?",(aid,)).fetchone()[0]
             c.execute("INSERT OR IGNORE INTO plan_dependencies VALUES(?,?,?)",(rid,aid,h))
         results.append({"cash":"scenario:TWD",**r})
     result={"status":"PARTIAL_Z3" if any(x["status"] in ("SAT","UNSAT") for x in results) else "FAILED",
             "action_count":len(actions),"invalidated_previous_queries":invalidated,"queries":results,
-            "domains":sorted({a.domain for a in actions}),"missing":"conditional market, physical FX and consumption mappings; verified transfers, legal permissions, settlement terms and other domains remain incomplete"}
+            "domains":sorted({a.domain for a in actions}),"reviewed_actions":len(proofs),"policy_bindings":len(policies),"missing":"conditional market, physical FX and consumption mappings; verified transfers, legal permissions, settlement terms and other domains remain incomplete"}
     task(c,run,"temporal_planner",result["status"],result)
     return result

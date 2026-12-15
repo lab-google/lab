@@ -14,7 +14,7 @@ def write(c,run,report,out):
             "conditional_candidates_this_run":fresh,"invalidated_query_count":invalidated,
             "active_rule_records":current,"historical_rule_records":hist,
             "source_coverage":report.get("source_coverage",{}),"domain_status":audit.get("acceptance",{}).get("domain_status",{}),
-            "planner":planner,"missing":{k:v.get("missing") for k,v in audit.items() if isinstance(v,dict) and v.get("missing")},
+            "planner":planner,"semantic_extraction":{k:v for k,v in report.get("semantic_extraction",{}).items() if k!="checks"},"missing":{k:v.get("missing") for k,v in audit.items() if isinstance(v,dict) and v.get("missing")},
             "model_reload":report.get("stored_models_reload",{}),
             "disclaimer":"No independently reviewed executable cash-flow plan established. Historical data and conditional witnesses are not profits."}
     out=Path(out);out.mkdir(exist_ok=True,parents=True)

@@ -315,4 +315,13 @@ class FormulaGoalTests(unittest.TestCase):
         self.assertEqual(r["objective"],"NONCASH_GOAL")
         self.assertEqual(r["replay"],"MATCH")
         self.assertEqual(plan([a],{"cash":10000},"cash",1,0,strict=False)["status"],"UNSAT")
+class ReviewSchemaTests(unittest.TestCase):
+    def test_missing_review_cannot_promote(self):
+        from core.review import validate_review,resolve
+        from core.action_store import init
+        with tempfile.TemporaryDirectory() as d:
+            c=connect(Path(d)/"review.sqlite");init(c)
+            with self.assertRaises(ValueError):validate_review(c,{})
+            self.assertEqual(resolve(c,[]),([],[],{}))
+            c.close()
 if __name__=="__main__":unittest.main()
