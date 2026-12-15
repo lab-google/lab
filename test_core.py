@@ -3,6 +3,7 @@ from pathlib import Path
 from fractions import Fraction as F
 from core.db import connect,source,document,section,evidence,counts,check
 from core.ir import Rule,solve,replay
+from core.policy import extract_refund,test_fragment
 
 class StoreTests(unittest.TestCase):
     def test_schema_version_restore(self):
@@ -18,6 +19,9 @@ class StoreTests(unittest.TestCase):
             self.assertTrue(new);self.assertNotEqual(a,b)
             self.assertEqual(counts(c)["documents"],2)
             self.assertEqual(c.execute("SELECT count(*) FROM documents WHERE system_to IS NULL").fetchone()[0],1)
+            back,new=document(c,"test","law",{"x":1},"h")
+            self.assertTrue(new);self.assertNotEqual(back,a)
+            self.assertEqual(document(c,"test","law",{"x":1},"h"),(back,False))
             check(c);c.close()
 
 def r(id,src,dst,rate,**kw):
@@ -44,4 +48,12 @@ class SolverTests(unittest.TestCase):
     def test_replay_rejects(self):
         a=r("a","cash","token",2)
         with self.assertRaises(ValueError):replay({"a":a},{"cash":10},[("a",11)])
+class PolicyTests(unittest.TestCase):
+    def test_evidence_and_cap(self):
+        text="非供銷售，未退貨或換貨，每臺減徵稅額以新臺幣二千元為限"
+        rule=extract_refund(text)
+        self.assertEqual(rule["status"],"UNKNOWN")
+        self.assertTrue(all(text[s["start"]:s["end"]]==s["text"] for s in rule["evidence_spans"]))
+        self.assertEqual(set(test_fragment(rule).values()),{"UNSAT"})
+        self.assertIsNone(extract_refund("每臺減徵稅額以新臺幣二千元為限"))
 if __name__=="__main__":unittest.main()

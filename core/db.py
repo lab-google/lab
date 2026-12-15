@@ -43,8 +43,8 @@ def source(c,id,url,domain,status="FETCHED",license=None):
 
 def document(c,source_id,external_id,payload,raw_sha,meta=None):
     h=digest(payload); id=digest([source_id,external_id,h])
-    current=c.execute("SELECT id FROM documents WHERE source_id=? AND external_id=? AND system_to IS NULL",(source_id,external_id)).fetchone()
-    if current and current[0]==id:return id,False
+    current=c.execute("SELECT id,sha256 FROM documents WHERE source_id=? AND external_id=? AND system_to IS NULL",(source_id,external_id)).fetchone()
+    if current and current[1]==h:return current[0],False
     # A reverted version gets a new system-time ID, retaining prior observations.
     if c.execute("SELECT 1 FROM documents WHERE id=?",(id,)).fetchone():id=digest([id,now()])
     stamp=now()

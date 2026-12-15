@@ -5,6 +5,7 @@ from fractions import Fraction as F
 import requests
 from core.db import *
 from core.ir import Rule,solve
+from core.policy import extract_from_corpus
 
 OUT=Path("out")
 RAW=OUT/"raw"
@@ -175,6 +176,8 @@ def main():
                 with c:
                     source(c,key,URLS[key],key,"FAILED");task(c,run,key,"FAILED",{"error":type(e).__name__})
                 report[key]={"status":"FAILED","error":type(e).__name__}
+    with c:
+        report["policy"]=extract_from_corpus(c,run)
     report["markets"]=market(c,run)
     check(c);c.commit()
     result={"run":run,"sources":report,"before":before,"after":counts(c),"confirmed_profit_count":0,"integrity":"ok","limitations":["law corpus indexed only, not semantically compiled","entry pages are not complete rules","market sample is gross conditional analysis, not bank cash","no complete cross-domain or legal validation"]}
