@@ -135,11 +135,15 @@ def merge(db,directory,out,workers):
     from core.usability import record
     compiled=compile_semantics(c,run_key(),record,0)
     proposals=compile_pending(c,limit=500)
+    from core.action_store import replan_after_semantics
+    planner=replan_after_semantics(c,run_key(),proposals["action_ids"])
+    from core.rehydrate import reload_solver_models
     check(c);c.commit()
+    reload=reload_solver_models(c,run_key())
     summary={"run":run_key(),"attempted_sections":attempted,"missing_sections":missing,"failed_sections":failed,
       "invalid_outputs":invalid,"accepted_rule_proposals":accepted,"accepted_action_proposals":actions,
       "compiled_candidates":compiled["candidate_count"],"new_action_mappings":proposals["compiled"],
-      "queue":compiled["queue"],"status":"PARTIAL" if missing or failed or invalid else "BATCH_COMPLETE",
+      "queue":compiled["queue"],"planner":{"status":planner["status"],"actions":planner["action_count"],"domains":planner["domains"],"expired_or_inactive_actions":planner["expired_or_inactive_actions"],"queries":len(planner["queries"])},"model_reload":reload,"status":"PARTIAL" if missing or failed or invalid or reload["status"]!="PASS" else "BATCH_COMPLETE",
       "scope":"completed batch only; semantic interpretation and full legal applicability not certified"}
     task(c,run_key(),"parallel_semantic_batch",summary["status"],summary);c.commit();c.close()
     write(Path(out)/"semantic_batch_report.json",summary)

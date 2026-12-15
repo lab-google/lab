@@ -56,6 +56,44 @@ def load(c,ids):
         actions.append(Action(**obj))
     return actions
 
+def action_is_current(c,action,at=None):
+    """A live quote and its policy evidence have different freshness lifetimes."""
+    from core.review import current_evidence,instant
+    at=at or datetime.now(timezone.utc)
+    row=c.execute("""SELECT r.system_to,r.valid_from,r.valid_to
+      FROM action_ir a JOIN rules r ON r.id=a.source_rule_id WHERE a.id=?""",(action.id,)).fetchone()
+    if not row or row[0] is not None:return False
+    for idx,check in ((1,lambda x:x<=at),(2,lambda x:at<=x)):
+        if row[idx] is not None:
+            try:
+                if not check(instant(row[idx])):return False
+            except ValueError:return False
+    for ev in action.evidence:
+        if not current_evidence(c,ev)[0]:return False
+        doc=c.execute("""SELECT d.fetched_at,s.id FROM evidence e JOIN documents d ON d.id=e.document_id
+              JOIN sources s ON s.id=d.source_id WHERE e.id=?""",(ev,)).fetchone()
+        if not doc:return False
+        # Only live quote documents expire in minutes. Fee schedules are
+        # independently versioned and reviewed; do not confuse them with ticks.
+        if action.domain in ("market","crypto_fee_scenario","fx_cash") and not doc[1].startswith("market_terms:"):
+            try:age=(at-instant(doc[0])).total_seconds()
+            except ValueError:return False
+            if not 0<=age<=600:return False
+    return True
+
+def latest_action_ids(c):
+    row=c.execute("""SELECT run_id FROM tasks WHERE kind='temporal_planner'
+      ORDER BY created_at DESC,id DESC LIMIT 1""").fetchone()
+    if not row:return []
+    return [r[0] for r in c.execute("SELECT action_id FROM run_action_set WHERE run_id=? ORDER BY action_id",(row[0],))]
+
+def current_actions(c,ids,at=None):
+    return [a for a in load(c,list(dict.fromkeys(ids))) if action_is_current(c,a,at)]
+
+def replan_after_semantics(c,run,new_ids):
+    """Use the latest persisted universe, not old quote data from worker inputs."""
+    return plan_action_ids(c,run,latest_action_ids(c)+list(new_ids),import_review=False)
+
 def invalidate(c,run,current):
     from core.review import context_hash
     active_context=context_hash(c,current)
@@ -86,27 +124,33 @@ def run_planner(c,run,market_report,audit=None):
     fresh.extend(audit.get("fx_action_ids",[]))
     fresh.extend(audit.get("semantic_action_ids",[]))
     fresh.extend(audit.get("bank_alternative",{}).get("action_ids",[]))
-    fresh=list(dict.fromkeys(fresh))
+    return plan_action_ids(c,run,fresh)
+
+def plan_action_ids(c,run,ids,import_review=True):
     from core.review import resolve,context_hash,import_manifest
     import os
-    if os.environ.get("LAB_PRIVATE_REVIEW_MANIFEST"):
+    active=current_actions(c,ids)
+    fresh=[a.id for a in active]
+    if import_review and os.environ.get("LAB_PRIVATE_REVIEW_MANIFEST"):
         import_manifest(c,os.environ["LAB_PRIVATE_REVIEW_MANIFEST"])
     invalidated=invalidate(c,run,fresh)
-    actions,policies,proofs=resolve(c,load(c,fresh));results=[]
+    actions,policies,proofs=resolve(c,active);results=[]
     ctx=context_hash(c,fresh)
     c.execute("DELETE FROM run_action_set WHERE run_id=?",(run,))
     for aid in fresh:c.execute("INSERT INTO run_action_set VALUES(?,?)",(run,aid))
     # Joint universe is supplied to each query; source-scoped assets cannot cross
     # without explicit documented transfers. No inferred transfer at par.
     from core.planner import input_keys,output_keys
-    cash_assets=sorted({k for a in actions for k in input_keys(a)|output_keys(a) if k.endswith(":TWD") and k not in ("consumption:TWD","scenario:TWD")})[:24]
+    all_cash_assets=sorted({k for a in actions for k in input_keys(a)|output_keys(a) if k.endswith(":TWD") and k not in ("consumption:TWD","scenario:TWD")})
+    cash_assets=all_cash_assets[:24]
+    horizon=min(366,max([a.closes+a.duration for a in actions]+[0]))
     for cash in cash_assets:
         for strict in (True,False):
-            result=plan(actions,{cash:10000},cash,horizon=0,steps=4,strict=strict,policies=policies)
+            result=plan(actions,{cash:10000},cash,horizon=horizon,steps=4,strict=strict,policies=policies)
             model=result.pop("model","")
             rid=digest([run,"temporal_planner",cash,strict])
             c.execute("INSERT OR REPLACE INTO solver_results VALUES(?,?,?,?,?)",(rid,run,result["status"],model,canonical(result)))
-            c.execute("INSERT OR REPLACE INTO query_context VALUES(?,?,?)",(rid,ctx,canonical({"cash":cash,"capital":"10000","steps":4,"horizon":0,"strict":strict})))
+            c.execute("INSERT OR REPLACE INTO query_context VALUES(?,?,?)",(rid,ctx,canonical({"cash":cash,"capital":"10000","steps":4,"horizon":horizon,"strict":strict})))
             for id in fresh:
                 h=c.execute("SELECT version_hash FROM action_ir WHERE id=?",(id,)).fetchone()[0]
                 c.execute("INSERT OR IGNORE INTO plan_dependencies VALUES(?,?,?)",(rid,id,h))
@@ -117,12 +161,12 @@ def run_planner(c,run,market_report,audit=None):
                 for i,row in enumerate(result["trace"]):
                     c.execute("INSERT INTO opportunity_steps(opportunity_id,step,rule_id,details) VALUES(?,?,?,?)",(oid,i,row["id"],canonical(row)))
                 from core.opportunity_verifier import classify,persist
-                verification=classify(c,actions,{cash:10000},cash,result,0,{},policies,{},proofs)
+                verification=classify(c,actions,{cash:10000},cash,result,horizon,{},policies,{},proofs)
                 result["verification"]=persist(c,oid,verification)["status"]
             results.append({"cash":cash,**result})
     # Consumption is a separately labelled objective; it can never become a profit opportunity.
-    if audit.get("bank_alternative",{}).get("action_ids"):
-        r=plan(actions,{"scenario:TWD":10000},"scenario:TWD",steps=2,horizon=0,strict=False,target=("consumption:TWD",1000),max_spend=1000,policies=policies)
+    if any(a.domain=="bank_consumption" for a in actions):
+        r=plan(actions,{"scenario:TWD":10000},"scenario:TWD",steps=2,horizon=horizon,strict=False,target=("consumption:TWD",1000),max_spend=1000,policies=policies)
         model=r.pop("model","");rid=digest([run,"consumption_goal"])
         c.execute("INSERT OR REPLACE INTO solver_results VALUES(?,?,?,?,?)",(rid,run,r["status"],model,canonical(r)))
         c.execute("INSERT OR REPLACE INTO query_context VALUES(?,?,?)",(rid,ctx,canonical({"cash":"scenario:TWD","capital":"10000","target":"consumption:TWD","amount":"1000"})))
@@ -132,7 +176,7 @@ def run_planner(c,run,market_report,audit=None):
         results.append({"cash":"scenario:TWD",**r})
     from core.opportunity_verifier import summary as opportunity_summary
     result={"opportunity_summary":opportunity_summary(c,run),"status":"PARTIAL_Z3" if any(x["status"] in ("SAT","UNSAT") for x in results) else "FAILED",
-            "action_count":len(actions),"invalidated_previous_queries":invalidated,"queries":results,
+            "action_count":len(actions),"input_action_count":len(set(ids)),"expired_or_inactive_actions":len(set(ids))-len(actions),"cash_assets_total":len(all_cash_assets),"cash_assets_searched":len(cash_assets),"horizon":horizon,"invalidated_previous_queries":invalidated,"queries":results,
             "domains":sorted({a.domain for a in actions}),"reviewed_actions":len(proofs),"policy_bindings":len(policies),"missing":"conditional market, physical FX and consumption mappings; verified transfers, legal permissions, settlement terms and other domains remain incomplete"}
     task(c,run,"temporal_planner",result["status"],result)
     return result

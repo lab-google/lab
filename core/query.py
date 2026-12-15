@@ -4,7 +4,7 @@ No trading, claims, payments or state-changing external operations.
 import argparse,json,sqlite3
 from pathlib import Path
 from fractions import Fraction as F
-from core.action_store import load
+from core.action_store import load,current_actions
 from core.review import resolve,current_evidence
 from core.planner import plan
 from core.verify import maximize_cents,minimize_capital
@@ -20,15 +20,7 @@ def universe(c,run=None):
         if not row:return None,[]
         run=row[0]
     ids=[x[0] for x in c.execute("SELECT action_id FROM run_action_set WHERE run_id=? ORDER BY action_id",(run,))]
-    current=[]
-    for a in load(c,ids):
-        if not all(current_evidence(c,e)[0] for e in a.evidence):continue
-        if a.domain in ("market","crypto_fee_scenario","fx_cash"):
-            from datetime import datetime,timezone
-            stamps=[c.execute("SELECT d.fetched_at FROM evidence e JOIN documents d ON d.id=e.document_id WHERE e.id=?",(e,)).fetchone()[0] for e in a.evidence]
-            if any(not 0<=(datetime.now(timezone.utc)-datetime.fromisoformat(t)).total_seconds()<=600 for t in stamps):continue
-        current.append(a)
-    return run,current
+    return run,current_actions(c,ids)
 
 def main():
     p=argparse.ArgumentParser();p.add_argument("--db",default="state/lab.sqlite")

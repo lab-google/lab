@@ -435,4 +435,21 @@ class DatedDepositSourceTests(unittest.TestCase):
         self.assertEqual(parse(page.encode("cp950"))[0]["quoted_date"],"2026-12-15")
         self.assertTrue(inspect(page.encode("utf-8"))["has_quote_label"])
         self.assertEqual(dated_url(date(2026,12,15)),"https://rate.bot.com.tw/twd/2026-12-15?Lang=zh-TW")
+class CurrentActionTests(unittest.TestCase):
+    def test_current_action_rejects_stale_source(self):
+        from core.action_store import init,action_is_current,load
+        from core.domain_actions import save
+        from core.db import source,document,section,evidence
+        with tempfile.TemporaryDirectory() as d:
+            c=connect(Path(d)/"current.sqlite");init(c)
+            source(c,"fixture","https://example.org","test")
+            doc,_=document(c,"fixture","a",{"v":1},"h")
+            sec=section(c,doc,"body","sample")
+            ev=evidence(c,doc,"body","sample",sec)
+            aid=save(c,ev,"test",{"domain":"test","inputs":{"a":"1"},"outputs":{"b":"1"},"minimum":"1","maximum":"1","limit":{"id":"test","max_uses":1,"max_volume":"1"},"opens":0,"closes":0})
+            action=load(c,[aid])[0]
+            self.assertTrue(action_is_current(c,action))
+            source(c,"fixture","https://example.org","test","FAILED")
+            self.assertFalse(action_is_current(c,action))
+            c.close()
 if __name__=="__main__":unittest.main()
