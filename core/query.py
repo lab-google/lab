@@ -34,12 +34,21 @@ def main():
     p=argparse.ArgumentParser();p.add_argument("--db",default="state/lab.sqlite")
     sub=p.add_subparsers(dest="cmd",required=True)
     a=sub.add_parser("status");a.add_argument("--run")
+    s=sub.add_parser("evidence");s.add_argument("phrase");s.add_argument("--limit",type=int,default=10)
+    g=sub.add_parser("gaps");g.add_argument("--limit",type=int,default=30)
     q=sub.add_parser("query");q.add_argument("--run");q.add_argument("--cash",required=True);q.add_argument("--capital",required=True)
     q.add_argument("--steps",type=int,default=4);q.add_argument("--horizon",type=int,default=0)
     q.add_argument("--facts-json");q.add_argument("--conditional",action="store_true");q.add_argument("--minimize-capital",action="store_true");q.add_argument("--minimum-gain",default="0.01")
     q.add_argument("--goal-resource");q.add_argument("--goal-amount");q.add_argument("--max-spend")
     args=p.parse_args();c=readonly(args.db)
     try:
+        if args.cmd=="evidence":
+            from core.evidence_search import search
+            print(json.dumps(search(c,args.phrase,args.limit),ensure_ascii=False,indent=2));return
+        if args.cmd=="gaps":
+            if not 1<=args.limit<=100:raise ValueError("gap limit")
+            rows=c.execute("SELECT id,domain,description,status,last_seen FROM research_gaps ORDER BY last_seen DESC,id LIMIT ?",(args.limit,)).fetchall()
+            print(json.dumps([{"id":r[0],"domain":r[1],"description":r[2],"status":r[3],"last_seen":r[4],"candidate_count":c.execute("SELECT count(*) FROM gap_candidates WHERE gap_id=?",(r[0],)).fetchone()[0]} for r in rows],ensure_ascii=False,indent=2));return
         run,actions=universe(c,args.run)
         actions,policies,proofs=resolve(c,actions)
         if args.cmd=="status":

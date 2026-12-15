@@ -411,4 +411,19 @@ class ChangeAndCapitalTests(unittest.TestCase):
         r=minimize_capital([a],"TWD",F(10),steps=1,horizon=0,strict=False)
         self.assertEqual(r["upper_capital"],"2")
         self.assertTrue(r["cent_optimal"])
+class EvidenceSearchTests(unittest.TestCase):
+    def test_cjk_index_current_source_only(self):
+        from core.evidence_search import update_index,search
+        with tempfile.TemporaryDirectory() as d:
+            c=connect(Path(d)/"db.sqlite");source(c,"test","https://example.org","test")
+            doc,_=document(c,"test","a",{"v":1},"h")
+            sec=section(c,doc,"body","本活動的回饋上限為五百元。")
+            self.assertEqual(update_index(c)["indexed_this_run"],1)
+            self.assertEqual(update_index(c)["indexed_this_run"],0)
+            self.assertEqual(search(c,"回饋上限")[0]["section_id"],sec)
+            doc2,_=document(c,"test","a",{"v":2},"h2")
+            section(c,doc2,"body","本活動已結束。")
+            update_index(c)
+            self.assertEqual(search(c,"回饋上限"),[])
+            c.close()
 if __name__=="__main__":unittest.main()

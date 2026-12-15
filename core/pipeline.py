@@ -269,7 +269,9 @@ def main():
     from core.usability import record
     report["semantic_extraction"]=semantic_run(c,run,record,max(0,min(8,int(os.environ.get("LAB_SEMANTIC_LIMIT","0")))))
     from core.action_proposals import compile_pending
+    from core.evidence_search import run as gap_research
     with c:
+        report["evidence_gap_research"]=gap_research(c,run,report["z3_input_audit"])
         report["action_proposals"]=compile_pending(c)
         report["z3_input_audit"]["semantic_action_ids"]=report["action_proposals"]["action_ids"]
         report["temporal_planner"]=run_planner(c,run,report["markets"],report["z3_input_audit"])

@@ -8,10 +8,10 @@ on:
         default: 8
   schedule:
     - cron: '0 4 * * *'
-  push:
+  workflow_run:
+    workflows: ["LAB persistent database"]
+    types: [completed]
     branches: [main]
-    paths:
-      - '.github/workflows/semantic.yml'
 permissions:
   contents: read
 concurrency:
@@ -19,6 +19,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   prepare:
+    if: github.event_name != 'workflow_run' || ((github.event.workflow_run.conclusion == 'success' || github.event.workflow_run.conclusion == 'failure') && github.event.workflow_run.event == 'push')
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
