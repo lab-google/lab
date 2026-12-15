@@ -621,4 +621,25 @@ class LiteralBackfillTests(unittest.TestCase):
             self.assertEqual(r["new_exchange_candidates"],1)
             self.assertEqual(refresh_literal_scan(c)["scanned_sections"],0)
             c.close()
+class OfficialProcurementCoverageTests(unittest.TestCase):
+    def test_empty_window_not_reported_as_source_failure(self):
+        from core.official_procurement import evaluate
+        from core.usability import latest
+        from core.db import canonical
+        with tempfile.TemporaryDirectory() as d:
+            c=connect(Path(d)/"lab.sqlite");self.addCleanup(c.close)
+            observed={"procurement_sme":{"status":"OBSERVED"}}
+            self.assertEqual(evaluate(c,"r",observed,latest)["status"],"FAILED")
+            source(c,"procurement_sme","https://example.org","test")
+            doc,_=document(c,"procurement_sme","notices",{"fixture":1},"hash")
+            self.assertEqual(evaluate(c,"r",observed,latest)["status"],"FAILED")
+            section(c,doc,"expired",canonical({"start":"2000-01-01","end":"2000-02-01","planned_amount_twd":100}))
+            section(c,doc,"future",canonical({"start":"2150-01-01","end":"2150-02-01","planned_amount_twd":200}))
+            report=evaluate(c,"r",observed,latest)
+            self.assertEqual((report["status"],report["notices"],report["active_notices"],report["checks"]),("INVENTORY_ONLY",2,0,[]))
+            self.assertEqual(evaluate(c,"r",{"procurement_sme":{"status":"FAILED"}},latest)["status"],"FAILED")
+            section(c,doc,"today",canonical({"start":report["coverage_date"],"end":report["coverage_date"],"planned_amount_twd":300}))
+            active=evaluate(c,"r",observed,latest)
+            self.assertEqual((active["status"],active["notices"],active["active_notices"]),("PARTIAL_Z3",3,1))
+            self.assertTrue(active["checks"])
 if __name__=="__main__":unittest.main()

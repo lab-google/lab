@@ -34,12 +34,20 @@ def evaluate(c,run,report,latest):
     if report.get("procurement_sme",{}).get("status")!="OBSERVED":
         return {"status":"FAILED","missing":"official SME notices with budget and dates"}
     doc=latest(c,"procurement_sme");today=datetime.now(ZoneInfo("Asia/Taipei")).date().isoformat()
-    rows=[];active=0;checks=[]
+    if not doc:
+        return {"status":"FAILED","missing":"current official source snapshot"}
+    rows=[];active=0;stored=0;checks=[]
     for sec,loc,raw in c.execute("SELECT id,locator,text FROM document_sections WHERE document_id=?",(doc,)):
-        r=json.loads(raw)
+        r=json.loads(raw);stored+=1
         if not r["start"]<=today<=r["end"]:continue
         active+=1
         ev=evidence(c,doc,loc,raw,sec);rows.append((r,ev))
+    if not stored:
+        return {"status":"FAILED","missing":"parseable official notice rows"}
+    if not active:
+        return {"status":"INVENTORY_ONLY","notices":stored,"active_notices":0,"checks":[],
+                "coverage_date":today,"scope":"SME agency only; no notice within its published date window",
+                "missing":"no in-window notice to model; this does not establish nationwide tender availability"}
     # Every active notice enters one bounded disjunctive model, not only a
     # preselected top budget. Full cost remains symbolic and unconstrained above.
     for offset in range(0,len(rows),128):
@@ -53,5 +61,5 @@ def evaluate(c,run,report,latest):
           missing=["official tender documents","eligibility","award","delivery cost","payment terms"])
         checks.extend(analyze(c,run,"procurement_sme",str(offset//128),ir)["checks"])
     return {"status":"PARTIAL_Z3" if checks and all(x["matched"] for x in checks) else "FAILED",
-            "active_notices":active,"checks":checks,"scope":"SME agency only, published dates not proof of open tender or award",
+            "notices":stored,"active_notices":active,"checks":checks,"coverage_date":today,"scope":"SME agency only, published dates not proof of open tender or award",
             "missing":"actual open status, full tender terms, eligibility, award and delivery costs"}
