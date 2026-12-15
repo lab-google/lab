@@ -3,7 +3,7 @@ from collections import Counter,defaultdict
 from datetime import date
 import z3
 
-def eligible_award_observations(rows,as_of):
+def eligible_award_observations(rows,as_of,*,require_budget=True):
     """Missing, conflicting or future publication evidence cannot be read as-of."""
     cut=date.fromisoformat(as_of)
     grouped=defaultdict(list); withheld=Counter()
@@ -23,16 +23,18 @@ def eligible_award_observations(rows,as_of):
         try:notice_date=date.fromisoformat(publication or "")
         except ValueError:
             withheld["missing_publication_date"]+=len(observations);continue
-        awarded=date.fromisoformat(identity[3])
+        try:awarded=date.fromisoformat(identity[3])
+        except (ValueError,TypeError):
+            withheld["missing_award_date"]+=len(observations);continue
         if notice_date<awarded:
             withheld["publication_before_award"]+=len(observations);continue
         if notice_date>cut:
             withheld["published_after_cutoff"]+=len(observations);continue
-        if type(budget) is not int or type(award) is not int or min(budget,award)<=0:
+        if type(award) is not int or award<=0 or (require_budget and (type(budget) is not int or budget<=0)):
             withheld["missing_amounts"]+=len(observations);continue
         valid.append({"notice":notice_date.toordinal(),"award_date":awarded.toordinal(),
                       "budget":budget,"award":award,"reserve":reserve,
-                      "refs":sorted({r["evidence_id"] for r in observations})})
+                      "refs":sorted({ref for r in observations for ref in (r["evidence_id"],*r.get("related_evidence",()))})})
     return valid,dict(withheld)
 
 def evaluate(c,run,rows,as_of,record):

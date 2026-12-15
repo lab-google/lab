@@ -1,7 +1,7 @@
 """Official historical tender and award observations. Never turn awards into live bids."""
 import csv,io,json,re,unicodedata
 from collections import defaultdict
-from datetime import datetime
+from datetime import date,datetime
 from zoneinfo import ZoneInfo
 from core.official_finance import date_value
 from core.db import evidence
@@ -75,8 +75,10 @@ def exact_join(tenders,awards):
         if t[k][0]["deadline"]<=a[k][0]["award_date"]:pairs.append((t[k][0],a[k][0]))
     return pairs,ambiguous
 
-def evaluate(c,run,report,latest,record):
-    rows={};checks=[];today=datetime.now(ZoneInfo("Asia/Taipei")).date().isoformat()
+def evaluate(c,run,report,latest,record,*,as_of=None):
+    today=as_of or datetime.now(ZoneInfo("Asia/Taipei")).date().isoformat()
+    cutoff=date.fromisoformat(today).toordinal()
+    rows={};checks=[]
     for key in URLS:
         rows[key]=[]
         if report.get(key,{}).get("status")!="OBSERVED":continue
@@ -84,28 +86,31 @@ def evaluate(c,run,report,latest,record):
         for sec,loc,raw in c.execute("SELECT id,locator,text FROM document_sections WHERE document_id=?",(doc,)):
             r=json.loads(raw);rows[key].append({**r,"evidence_id":evidence(c,doc,loc,raw,sec)})
     pairs,ambiguous=exact_join(rows["procurement_gpa_tender"],rows["procurement_gpa_award"])
-    observations=[(a,[t["evidence_id"],a["evidence_id"]]) for t,a in pairs]
-    observations.extend((r,[r["evidence_id"]]) for r in rows["procurement_mof_award"])
-    seen=set();bounded=[]
-    for r,ev in observations:
-        key=(r["agency"],r["case"],r["award_date"],r["award_sequence"],r["award_twd"])
-        if key in seen or r["award_date"]>today:continue
-        seen.add(key);bounded.append((r,ev))
-    # Retain all normalized observations; bounded model batches are explicit.
+    from core.procurement_award_timeline import eligible_award_observations,evaluate as evaluate_timeline
+    observed=[{**award,"related_evidence":[tender["evidence_id"]]} for tender,award in pairs]
+    observed.extend(rows["procurement_mof_award"])
+    bounded,excluded=eligible_award_observations(observed,today,require_budget=False)
+    # Keep the publication boundary in the persisted IR, not only in a report
+    # filter. Award amounts are neither cash receipts nor live bids.
     for offset in range(0,len(bounded),128):
         options=[];evs=[]
-        for i,(r,ev) in enumerate(bounded[offset:offset+128]):
-            evs.extend(ev);options.append(O("and",O("eq",V("selection"),N(i)),O("le",V("payment"),N(r["award_twd"]))))
-        ir=profit_ir(variables={"selection":"int","payment":"real","cost":"real"},constraints=[
-            C(O("or",*options),evs,"historical awarded amount, not payment confirmation"),
+        for i,r in enumerate(bounded[offset:offset+128]):
+            evs.extend(r["refs"])
+            options.append(O("and",O("eq",V("selection"),N(i)),
+                O("eq",V("publication_day"),N(r["notice"])),
+                O("le",V("payment"),N(r["award"]))))
+        ir=profit_ir(variables={"selection":"int","payment":"real","cost":"real","publication_day":"int"},constraints=[
+            C(O("or",*options),evs,"historical publicly posted awarded amount, not payment confirmation"),
+            C(O("le",V("publication_day"),N(cutoff)),assumption="as-of analysis cutoff"),
             C(O("ge",V("payment"),N(0)),assumption="nonnegative hypothetical receipts"),
             C(O("ge",V("cost"),N(0)),assumption="historical delivery costs unknown")],
             objective=O("sub",V("payment"),V("cost")),evidence=evs,scope="HISTORICAL",
             missing=["actual payment","delivery cost","contract performance and adjustments"])
         checks.extend(analyze(c,run,"procurement_history",str(offset//128),ir)["checks"])
-    from core.procurement_award_timeline import evaluate as evaluate_timeline
     timeline=evaluate_timeline(c,run,rows["procurement_mof_award"],today,record)
-    return {"status":"DIAGNOSTIC_Z3" if checks and all(x["matched"] for x in checks) else "FAILED",
+    status=("DIAGNOSTIC_Z3" if all(x["matched"] for x in checks) else "FAILED") if checks else (
+        "INVENTORY_ONLY" if any(rows.values()) else "FAILED")
+    return {"status":status,"as_of":today,"historical_awards_excluded":excluded,
        "mof_publication_timeline":timeline,
        "source_rows":{k:len(v) for k,v in rows.items()},"exact_tender_award_joins":len(pairs),
        "ambiguous_joins_excluded":ambiguous,"historical_awards_modeled":len(bounded),"checks":checks,

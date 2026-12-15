@@ -48,3 +48,54 @@ class ProcurementAwardTimelineTests(unittest.TestCase):
             self.assertEqual([k["status"] for k in out["checks"]],["SAT","UNSAT","UNSAT"])
             self.assertEqual(reload_solver_models(c,"tests")["reloaded"],3)
             check(c)
+
+    def test_primary_history_cannot_read_unpublished_award(self):
+        from core.procurement_history import evaluate as full_history
+        from core.decision import compile_ir
+        import json
+        import z3
+        from datetime import date
+        with tempfile.TemporaryDirectory() as d:
+            c=connect(Path(d)/"work.db");source(c,KEY,URLS[KEY],"procurement")
+            report={KEY:index(c,KEY,RAW,digest(RAW))}
+            before=full_history(c,"before",report,latest,record,as_of="2025-01-08")
+            self.assertEqual((before["status"],before["historical_awards_modeled"],before["checks"]),("INVENTORY_ONLY",0,[]))
+            self.assertEqual(before["historical_awards_excluded"],{"published_after_cutoff":1})
+            after=full_history(c,"after",report,latest,record,as_of="2025-01-09")
+            self.assertEqual((after["status"],after["historical_awards_modeled"]),("DIAGNOSTIC_Z3",1))
+            [row]=c.execute("SELECT payload FROM decision_ir WHERE run_id='after'").fetchall()
+            env,terms,_=compile_ir(json.loads(row[0]))
+            s=z3.Solver()
+            s.add(*terms,env["publication_day"]<=date(2025,1,8).toordinal())
+            self.assertEqual(s.check(),z3.unsat)
+            self.assertEqual(reload_solver_models(c,"after")["reloaded"],5)
+            check(c)
+
+    def test_amount_only_history_does_not_treat_missing_budget_as_zero(self):
+        r={**parse(RAW,KEY)[0],"budget_twd":None,"evidence_id":"fixture"}
+        self.assertEqual(eligible_award_observations([r],"2025-01-09"),([] ,{"missing_amounts":1}))
+        [award],exc=eligible_award_observations([r],"2025-01-09",require_budget=False)
+        self.assertIsNone(award["budget"])
+        self.assertEqual((award["award"],exc),(1200,{}))
+
+    def test_joined_gpa_rows_keep_both_evidence_refs_and_require_a_publication_date(self):
+        import json
+        from core.procurement_history import evaluate as full_history
+        tender="procurement_gpa_tender";award="procurement_gpa_award"
+        identity={"機關名稱":"測試機關","標案案號":"G01","標案名稱":"測試採購"}
+        td=json.dumps([{**identity,"截標日期":"114/01/06"}]).encode()
+        def raw(day):
+            return json.dumps([{**identity,"決標日期":"114/01/07","決標公告日期":day,
+                "決標/無法決標序號":"001","總決標金額(元)":"1,200"}]).encode()
+        with tempfile.TemporaryDirectory() as d:
+            c=connect(Path(d)/"work.db")
+            for key in (tender,award):source(c,key,URLS[key],"procurement")
+            report={tender:index(c,tender,td,digest(td)),award:index(c,award,raw(""),digest(raw("")))}
+            result=full_history(c,"unknown",report,latest,record,as_of="2025-01-09")
+            self.assertEqual((result["exact_tender_award_joins"],result["historical_awards_modeled"]),(1,0))
+            self.assertEqual(result["historical_awards_excluded"],{"missing_publication_date":1})
+            dated=raw("114/01/08")
+            report[award]=index(c,award,dated,digest(dated))
+            result=full_history(c,"after",report,latest,record,as_of="2025-01-09")
+            self.assertEqual(result["historical_awards_modeled"],1)
+            self.assertTrue(all(len(r["evidence"])==2 and not r["executable_profit"] for r in result["checks"]))
