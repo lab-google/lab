@@ -10,6 +10,7 @@ from core.planner import Action,Limit,plan
 DDL="""
 CREATE TABLE IF NOT EXISTS action_ir(id TEXT PRIMARY KEY,source_rule_id TEXT NOT NULL REFERENCES rules(id),payload TEXT NOT NULL,version_hash TEXT NOT NULL,created_at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS plan_dependencies(result_id TEXT NOT NULL REFERENCES solver_results(id),action_id TEXT NOT NULL REFERENCES action_ir(id),version_hash TEXT NOT NULL,PRIMARY KEY(result_id,action_id));
+CREATE TABLE IF NOT EXISTS opportunity_result(opportunity_id TEXT PRIMARY KEY REFERENCES opportunities(id),result_id TEXT NOT NULL REFERENCES solver_results(id));
 CREATE TABLE IF NOT EXISTS plan_invalidation(result_id TEXT NOT NULL REFERENCES solver_results(id),reason TEXT NOT NULL,detected_at TEXT NOT NULL,PRIMARY KEY(result_id,reason));
 CREATE TABLE IF NOT EXISTS statute_references(source_section TEXT NOT NULL REFERENCES document_sections(id),target_name TEXT NOT NULL,target_article TEXT NOT NULL,target_section TEXT REFERENCES document_sections(id),span TEXT NOT NULL,status TEXT NOT NULL,PRIMARY KEY(source_section,target_name,target_article,span));
 """
@@ -32,8 +33,8 @@ def market_actions(c,allowed_ids):
                  "minimum":obj["minimum"],"maximum":obj["capacity"],"limit":{"id":rid,"max_uses":obj["uses"],"max_volume":obj["capacity"]},
                  "opens":0,"closes":0,"requires":["market_execution_eligible"],"costs_known":False,"reviewed":False,
                  "exceptions_resolved":False,"validity_known":False}
-        h=digest(payload)
-        c.execute("INSERT OR IGNORE INTO action_ir VALUES(?,?,?,?,?)",(rid,rid,canonical(payload),h,now()))
+        from core.registry import register
+        register(c,rid,payload)
         ids.append(rid)
     return ids
 
@@ -61,6 +62,7 @@ def invalidate(c,run,current):
         if old!=current:
             cur=c.execute("INSERT OR IGNORE INTO plan_invalidation VALUES(?,?,?)",(res,"candidate universe changed",now()))
             invalidated+=cur.rowcount
+            c.execute("UPDATE opportunities SET status=\'STALE\' WHERE id IN (SELECT opportunity_id FROM opportunity_result WHERE result_id=?)",(res,))
     return invalidated
 
 def run_planner(c,run,market_report):
@@ -90,6 +92,7 @@ def run_planner(c,run,market_report):
             if result["status"]=="SAT":
                 oid=digest([run,"temporal",cash,strict])
                 c.execute("INSERT OR REPLACE INTO opportunities VALUES(?,?,?,?,?,?)",(oid,run,"CONDITIONAL","10000",result["net"],canonical(result)))
+                c.execute("INSERT OR REPLACE INTO opportunity_result VALUES(?,?)",(oid,rid))
                 for i,row in enumerate(result["trace"]):
                     c.execute("INSERT INTO opportunity_steps(opportunity_id,step,rule_id,details) VALUES(?,?,?,?)",(oid,i,row["id"],canonical(row)))
             results.append({"cash":cash,**result})

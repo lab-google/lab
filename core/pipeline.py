@@ -252,6 +252,8 @@ def main():
         report["source_coverage"]=coverage(c,run)
     check(c);c.commit()
     report["stored_models_reload"]=reload_solver_models(c,run)
+    from core.daily_report import write as write_daily
+    report["daily_research"]=write_daily(c,run,report,OUT)
     result={"run":run,"sources":report,"before":before,"after":counts(c),"confirmed_profit_count":0,"integrity":"ok","limitations":["law corpus indexed; only explicitly tested partial statutory predicates compiled","entry pages are not complete rules","market sample is gross conditional analysis, not bank cash","no complete cross-domain or legal validation"]}
     c.close()
     (OUT/"database_report.json").write_text(json.dumps(result,ensure_ascii=False,indent=2),encoding="utf-8")

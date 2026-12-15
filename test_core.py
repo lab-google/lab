@@ -267,4 +267,20 @@ class VerificationTests(unittest.TestCase):
         from dataclasses import replace
         b=replace(a,limit=Limit("a",1,F(1)))
         self.assertEqual(repeat([b],{"cash":10},"cash",[{"id":"a","time":0,"qty":"1"}],{},100,1)["completed"],1)
+class SemanticsTests(unittest.TestCase):
+    def test_three_value_and_explicit_exception(self):
+        from core.semantics import evaluate,assess
+        p={"id":"p","applies_to":["a"],"effect":"deny","when":{"op":"fact","name":"restricted"},
+           "exceptions":[{"op":"fact","name":"exception"}],"reviewed":True,"evidence":["fixture"]}
+        self.assertEqual(assess([p],"a",{"restricted":True})["status"],"UNKNOWN")
+        self.assertEqual(assess([p],"a",{"restricted":True,"exception":False})["status"],"FALSE")
+        self.assertEqual(assess([p],"a",{"restricted":True,"exception":True})["status"],"TRUE")
+        self.assertEqual(evaluate({"op":"le","name":"amount","value":"1/3"},{"amount":"1/4"}),"TRUE")
+    def test_missing_evidence_registration(self):
+        from core.registry import register
+        from core.action_store import init
+        with tempfile.TemporaryDirectory() as d:
+            c=connect(Path(d)/"x.sqlite");init(c)
+            with self.assertRaises(ValueError):register(c,"fake",{"id":"fake"})
+            c.close()
 if __name__=="__main__":unittest.main()
