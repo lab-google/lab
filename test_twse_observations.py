@@ -1,0 +1,52 @@
+import json
+import tempfile
+import unittest
+from datetime import date
+from fractions import Fraction
+from pathlib import Path
+from unittest.mock import patch
+from core.cross_source import stock_tax
+from core.db import connect,digest,source,document,section,evidence,canonical
+from core.pipeline import URLS,index
+from core.rehydrate import reload_solver_models
+from core.twse_observations import company,evaluate,quote
+from core.usability import latest,record
+
+ROW={"Date":"1151214","Code":"1101","OpeningPrice":"10","HighestPrice":"11","LowestPrice":"9",
+     "ClosingPrice":"10.50","TradeVolume":"1,000","Transaction":"20"}
+COMPANY={"公司代號":"1101","出表日期":"1151214","上市日期":"19620209"}
+
+class TWSEObservationTests(unittest.TestCase):
+    def test_observation_retains_exact_trade_date_and_rejects_untraded_or_bad_range(self):
+        r=quote(ROW);self.assertEqual((r["trading_date"],r["close"],r["volume"]),(date(2026,12,14),Fraction(21,2),1000))
+        self.assertEqual(company(COMPANY)["listed_date"],date(1962,2,9))
+        for edits in [{"TradeVolume":"0"},{"Transaction":"0"},{"TradeVolume":"1,00"},{"LowestPrice":"12"},{"Date":""}]:
+            with self.assertRaises(ValueError):quote({**ROW,**edits})
+    def test_latest_dated_group_only_and_conflicting_duplicate_not_used(self):
+        with tempfile.TemporaryDirectory() as d:
+            c=connect(Path(d)/"stock.sqlite")
+            rows=[ROW,{**ROW,"Code":"1102"},{**ROW,"Code":"1102","ClosingPrice":"10.25"},
+                  {**ROW,"Date":"1151213"},{**ROW,"Date":"1151216"}]
+            got=self.put(c,"stock",rows)
+            result=evaluate(c,"s",got,record,latest,as_of=date(2026,12,15))
+            self.assertEqual((result["valid_rows"],result["other_date_rows_excluded"],result["freshness"]),(1,1,"HISTORICAL"))
+            self.assertEqual(result["rejections"],{"conflicting_identity":1,"future_dated":1})
+            self.assertEqual(reload_solver_models(c,"s")["reloaded"],2)
+    def test_tax_reference_requires_actual_same_date_company_identity(self):
+        with tempfile.TemporaryDirectory() as d:
+            c=connect(Path(d)/"stock.sqlite")
+            st=self.put(c,"stock",[ROW])
+            cp=self.put(c,"stock_company",[{**COMPANY,"出表日期":"1151215"}])
+            source(c,"test-tax","https://example.invalid/tax","fixture")
+            tx,_=document(c,"test-tax","snapshot","hypothetical","synthetic");sec=section(c,tx,"test","sample")
+            ev=evidence(c,tx,"test","sample",sec)
+            report={"stock":st,"stock_company":cp}
+            with patch("core.cross_source.tax_rule",return_value={"rate":Fraction(3,1000),"evidence":ev}),patch("core.twse_observations.current_day",return_value=date(2026,12,15)):
+                self.assertEqual(stock_tax(c,"old",report,record,latest)["status"],"FAILED")
+                report["stock_company"]=self.put(c,"stock_company",[COMPANY])
+                out=stock_tax(c,"now",report,record,latest)
+                self.assertEqual((out["status"],out["trading_date"],out["exact_company_market_joins"]),("DIAGNOSTIC_Z3","2026-12-14",1))
+                self.assertEqual(reload_solver_models(c,"now")["status"],"PASS")
+    def put(self,c,key,rows):
+        source(c,key,URLS[key],"market");body=canonical(rows).encode()
+        return index(c,key,body,digest(body))

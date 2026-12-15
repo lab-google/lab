@@ -1,0 +1,90 @@
+"""Evidence-linked TWSE transaction-date observations. Never use fetch time as trade day."""
+from collections import Counter
+from datetime import date,datetime
+from fractions import Fraction as F
+from zoneinfo import ZoneInfo
+import json,re
+import z3
+from core.db import evidence
+from core.ir import q
+from core.official_finance import date_value
+
+OHLC=("OpeningPrice","HighestPrice","LowestPrice","ClosingPrice")
+
+def number(value,*,integer=False):
+    s=str(value).strip()
+    form=r"(?:[0-9]{1,18}|[0-9]{1,3}(?:,[0-9]{3}){1,5})"
+    if not re.fullmatch(form+("" if integer else r"(?:\.[0-9]{1,8})?"),s):
+        raise ValueError("invalid TWSE number")
+    return int(s.replace(",","")) if integer else F(s.replace(",",""))
+
+def quote(row):
+    code=str(row["Code"]).strip()
+    if not re.fullmatch(r"[0-9A-Z]{4,10}",code):raise ValueError("instrument code")
+    opened,high,low,closed=[number(row[k]) for k in OHLC]
+    volume,transactions=(number(row[k],integer=True) for k in ("TradeVolume","Transaction"))
+    if not (0<low<=opened<=high and low<=closed<=high and 0<transactions<=volume):
+        raise ValueError("missing completed trade or inconsistent OHLC")
+    return {"code":code,"trading_date":date_value(row["Date"]),"open":opened,"high":high,"low":low,
+            "close":closed,"volume":volume,"transactions":transactions}
+
+def company(row):
+    code=str(row["公司代號"]).strip()
+    if not re.fullmatch(r"[0-9]{4,6}",code):raise ValueError("company code")
+    raw_listed=str(row["上市日期"]).strip()
+    if not re.fullmatch(r"[0-9]{8}",raw_listed):raise ValueError("listing date")
+    listed=datetime.strptime(raw_listed,"%Y%m%d").date()
+    if listed.year<1900:raise ValueError("listing year")
+    out={"code":code,"directory_date":date_value(row["出表日期"]),"listed_date":listed}
+    if out["listed_date"]>out["directory_date"]:raise ValueError("future listing")
+    return out
+
+def read(c,doc,parse,identity,as_of,date_field):
+    result={};reasons=Counter()
+    for sec,loc,raw in c.execute("SELECT id,locator,text FROM document_sections WHERE document_id=? ORDER BY locator",(doc,)):
+        try:row=parse(json.loads(raw))
+        except (ValueError,KeyError,TypeError,ZeroDivisionError):
+            reasons["invalid_or_missing"]+=1;continue
+        if row[date_field]>as_of:
+            reasons["future_dated"]+=1;continue
+        key=tuple(row[k] for k in identity)
+        if key in result:
+            if result[key] and result[key][0]!=row:
+                reasons["conflicting_identity"]+=1;result[key]=None
+            continue
+        result[key]=(row,sec,loc,raw)
+    return [v for v in result.values() if v is not None],dict(reasons)
+
+def current_day():
+    return datetime.now(ZoneInfo("Asia/Taipei")).date()
+
+def evaluate(c,run,source_report,record,latest,*,as_of=None):
+    as_of=as_of or current_day()
+    if source_report.get("status")!="OBSERVED":
+        return {"status":"FAILED","missing":"TWSE daily trade snapshot"}
+    doc=latest(c,"stock")
+    rows,rejections=read(c,doc,quote,("trading_date","code"),as_of,"trading_date")
+    if not rows:return {"status":"FAILED","rejections":rejections,"missing":"complete dated OHLC with reported trades"}
+    day=max(r[0]["trading_date"] for r in rows)
+    batch_rows=[r for r in rows if r[0]["trading_date"]==day]
+    checks=[]
+    for start in range(0,len(batch_rows),100):
+        batch=batch_rows[start:start+100]
+        selected,volume,trades=z3.Ints("selected_quote published_volume published_trade_count")
+        opened,high,low,closed=z3.Reals("published_open published_high published_low published_close")
+        alternatives=[];ev=[]
+        for i,(r,sec,loc,raw) in enumerate(batch):
+            alternatives.append(z3.And(selected==i,opened==q(r["open"]),high==q(r["high"]),
+                low==q(r["low"]),closed==q(r["close"]),volume==r["volume"],trades==r["transactions"]))
+            ev.append(evidence(c,doc,loc,raw,sec))
+        for name,condition,expected in (
+          ("observed_quote",z3.BoolVal(True),"SAT"),
+          ("invalid_ohlc_or_volume",z3.Or(low<=0,opened<low,opened>high,closed<low,closed>high,trades<1,trades>volume),"UNSAT")):
+            s=z3.Solver();s.set(timeout=10000);s.add(z3.Or(*alternatives),condition)
+            checks.append(record(c,run,"stock",f"{day}:{start}:{name}",s,expected,ev,
+               "same-day reported trades and OHLC, not current order book or realized returns"))
+    return {"status":"DIAGNOSTIC_Z3" if all(x["matched"] for x in checks) else "FAILED",
+       "trading_date":day.isoformat(),"freshness":"TODAY" if day==as_of else "HISTORICAL",
+       "valid_rows":len(batch_rows),"other_date_rows_excluded":len(rows)-len(batch_rows),
+       "rejected_rows":sum(rejections.values()),"rejections":rejections,"checks":checks,
+       "missing":"executable order prices, trading rules, fees, settlement and corporate actions"}

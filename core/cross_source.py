@@ -10,22 +10,22 @@ def stock_tax(c,run,report,record,latest):
     tax=tax_rule(c)
     if not tax or any(report.get(k,{}).get("status")!="OBSERVED" for k in ("stock","stock_company")):
         return {"status":"FAILED","missing":"fresh tax text, company directory and market rows"}
-    company=latest(c,"stock_company");stocks=latest(c,"stock")
-    members={}
-    for sec,loc,raw in c.execute("SELECT id,locator,text FROM document_sections WHERE document_id=?",(company,)):
-        row=json.loads(raw);code=str(row.get("公司代號") or row.get("CompanyCode") or "")
-        if code:members[code]=(sec,loc,raw)
-    values=[];ignored=0
-    for sec,loc,raw in c.execute("SELECT id,locator,text FROM document_sections WHERE document_id=?",(stocks,)):
-        row=json.loads(raw);code=str(row.get("Code") or row.get("證券代號") or "")
-        if code not in members:continue
-        try:
-            a,b=[F(str(row[k]).replace(",","")) for k in ("OpeningPrice","ClosingPrice")]
-            if min(a,b)<=0:raise ValueError()
-        except (ValueError,KeyError,TypeError,ZeroDivisionError):ignored+=1;continue
+    company_doc=latest(c,"stock_company");stocks=latest(c,"stock")
+    from core.twse_observations import company,quote,read,current_day
+    cutoff=current_day()
+    directory,directory_rejected=read(c,company_doc,company,("directory_date","code"),cutoff,"directory_date")
+    prices,price_rejected=read(c,stocks,quote,("trading_date","code"),cutoff,"trading_date")
+    day=max((r[0]["trading_date"] for r in prices),default=None)
+    members={r[0]["code"]:r[1:] for r in directory if r[0]["directory_date"]==day}
+    values=[]
+    for row,sec,loc,raw in prices:
+        code=row["code"]
+        if row["trading_date"]!=day or code not in members:continue
+        a,b=row["open"],row["close"]
         delta=b*(1-tax["rate"])-a
         values.append((code,a,b,delta,sec,loc,raw))
-    if not values:return {"status":"FAILED","missing":"no exact code joins"}
+    if not values:return {"status":"FAILED","missing":"same trading-date company identity and completed prices",
+                          "trading_date":str(day) if day else None,"directory_rejections":directory_rejected}
     # Use all joined observations; symbolic fee budget and share count.
     # Only retrospective upper bound at two historical prices, ordinary tax case.
     # No assumption that these trades were executable or qualified for reduced tax.
@@ -35,18 +35,19 @@ def stock_tax(c,run,report,record,latest):
         subset=values[offset:offset+128];evs=[tax["evidence"]];options=[]
         for i,(code,a,b,delta,sec,loc,raw) in enumerate(subset):
             ms,ml,mr=members[code]
-            evs.extend([evidence(c,stocks,loc,raw,sec),evidence(c,company,ml,mr,ms)])
+            evs.extend([evidence(c,stocks,loc,raw,sec),evidence(c,company_doc,ml,mr,ms)])
             options.append(O("and",O("eq",V("selection"),N(i)),O("le",S(a,V("shares")),N(10000)),
                 O("eq",V("net"),O("sub",S(delta,V("shares")),V("cost")))))
         ir=profit_ir(variables={"selection":"int","shares":"int","cost":"real","net":"real"},constraints=[
             C(O("ge",V("shares"),N(1)),assumption="hypothetical positive integer shares"),
             C(O("ge",V("cost"),N(0)),assumption="actual costs not established"),
-            C(O("or",*options),evs,"historical open-close prices and ordinary sale tax; scenario principal 10000 TWD")],
+            C(O("or",*options),evs,"dated open-close quotes and conditional ordinary sale-tax reference; scenario principal 10000 TWD")],
             objective=V("net"),evidence=evs,scope="HISTORICAL",
-            missing=["actual execution","trade eligibility","fee schedule","tax exceptions","settlement"])
+            missing=["actual execution","trade eligibility","fee schedule","historical tax version and exceptions","settlement"])
         results.extend(analyze(c,run,"stock_tax_join",str(offset//128),ir)["checks"])
     return {"status":"DIAGNOSTIC_Z3" if all(x["matched"] for x in results) else "FAILED",
-            "exact_company_market_joins":len(values),"invalid_price_rows":ignored,"checks":results,
+            "exact_company_market_joins":len(values),"trading_date":day.isoformat(),
+            "invalid_price_rows":sum(price_rejected.values()),"directory_rejections":directory_rejected,"checks":results,
             "missing":"actual execution, trade eligibility, fee schedule, tax exceptions, settlement and other costs"}
 
 def invoice_face_values(c,run,record):

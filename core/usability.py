@@ -273,22 +273,8 @@ def bank(c,run):
             "bank":{"status":"PARTIAL_Z3" if offer_checks and all(x["matched"] for x in offer_checks) else "FAILED","offers_parsed":len(eligible),"partial_offers":len(partial),"rendered_pages":len(rendered),"checks":offer_checks,"missing":"complete actual qualifying costs, eligibility, settlement and tax"},"source_errors":errors}
 
 def stock(c,run,source_report):
-    if source_report.get("status")!="OBSERVED":return {"status":"FAILED","missing":"stock rows"}
-    doc=latest(c,"stock");valid=bad=0;sample=[]
-    for sec,loc,raw in c.execute("SELECT id,locator,text FROM document_sections WHERE document_id=?",(doc,)):
-        try:
-            row=json.loads(raw)
-            a,b,h,l=[F(str(row[k]).replace(",","")) for k in ("OpeningPrice","ClosingPrice","HighestPrice","LowestPrice")]
-            if min(a,b,h,l)<=0 or not l<=a<=h or not l<=b<=h:raise ValueError("OHLC")
-        except (ValueError,KeyError,TypeError,ZeroDivisionError):bad+=1;continue
-        valid+=1
-        if len(sample)<20:sample.append((sec,loc,raw,a,b,h,l))
-    checks=[]
-    for sec,loc,raw,a,b,h,l in sample:
-        ev=evidence(c,doc,loc,raw,sec);opening,closing=z3.Reals("open close");s=z3.Solver()
-        s.add(opening==q(a),closing==q(b),z3.Or(opening<q(l),opening>q(h),closing<q(l),closing>q(h)))
-        checks.append(record(c,run,"stock",loc,s,"UNSAT",[ev],"OHLC consistency only; no trade or return model"))
-    return {"status":"DIAGNOSTIC_Z3" if checks and all(x["matched"] for x in checks) else "FAILED","valid_rows":valid,"rejected_rows":bad,"checks":checks,"missing":"executable order prices, trading rules, fees, settlement, corporate actions"}
+    from core.twse_observations import evaluate
+    return evaluate(c,run,source_report,record,latest)
 
 
 def procurement(c,run):
