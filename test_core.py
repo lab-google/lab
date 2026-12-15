@@ -514,4 +514,19 @@ class WitnessDiagnosticsTests(unittest.TestCase):
         self.assertEqual(repeat([a],{"cash":F(10)},"cash",trace,{},2,1)["status"],"INVALID_CYCLE_WINDOW")
         p={"id":"p","applies_to":["a"],"effect":"deny","when":{"op":"fact","name":"restricted"},"reviewed":True,"evidence":["fixture"]}
         self.assertEqual(repeat([a],{"cash":F(10)},"cash",trace,{},2,2,[p],{"restricted":True})["completed"],0)
+class RelaxationTests(unittest.TestCase):
+    def test_negative_cycle_proved_by_relaxation(self):
+        import z3
+        from core.planner import Action,Limit,plan
+        a=Action("a","d",("fixture",),{"cash":F(2)},{"asset":F(1)},F(1),F(10),Limit("a",1,F(10)),closes=0)
+        b=Action("b","d",("fixture",),{"asset":F(1)},{"cash":F(1)},F(1),F(10),Limit("b",1,F(10)),closes=0)
+        r=plan([a,b],{"cash":F(20)},"cash",6,0,strict=False)
+        self.assertEqual(r["status"],"UNSAT")
+        self.assertEqual(r["proof_method"],"AGGREGATE_LINEAR_RELAXATION")
+        s=z3.Solver();s.from_string(r["model"]);self.assertEqual(s.check(),z3.unsat)
+    def test_relaxation_never_claims_sat(self):
+        from core.relaxation import prove_infeasible
+        from core.planner import Action,Limit
+        a=Action("a","d",("fixture",),{"cash":F(1)},{"cash":F(2)},F(1),F(1),Limit("a",1,F(1)),closes=0)
+        self.assertIsNone(prove_infeasible([a],{"cash":F(10)},"cash",1,0,F(1,100)))
 if __name__=="__main__":unittest.main()

@@ -153,6 +153,10 @@ def plan(actions,initial,cash,steps=6,horizon=30,facts=None,strict=True,min_gain
     for (lid,period),pair in prior.items():
         if lid not in limits or period<0 or pair[0]<0 or F(pair[1])<0:raise ValueError("invalid historical limit state")
         if pair[0]>limits[lid].max_uses or F(pair[1])>limits[lid].max_volume:raise ValueError("prior exceeds limit")
+    from core.relaxation import prove_infeasible
+    relaxed=prove_infeasible(eligible,initial,cash,steps,horizon,min_gain,target,max_spend,timeout=min(2000,timeout))
+    if relaxed is not None:
+        return {**relaxed,"strict":strict,"steps":steps,"horizon":horizon,"eligible":len(eligible),"input_actions":len(actions),"minimum_domains":min_domains,"minimum_source_hosts":min_sources,"objective":"NONCASH_GOAL" if target else "CASH_CLOSURE"}
     assets=sorted(set(initial)|{cash}|{k for a in eligible for k in input_keys(a)|output_keys(a)}|({target[0]} if target else set()))
     s=z3.Solver();s.set(timeout=timeout)
     action=[z3.Int("act_"+str(i)) for i in range(steps)]
@@ -175,7 +179,10 @@ def plan(actions,initial,cash,steps=6,horizon=30,facts=None,strict=True,min_gain
             opts.append(z3.And(*terms))
         s.add(z3.Or(*opts))
         for k in assets:
-            available=q(initial.get(k,0))+z3.Sum([z3.If(due[j]<=at[i],out[k][j],q(0))-inp[k][j] for j in range(i)])
+            if horizon==0:
+                available=q(initial.get(k,0))+z3.Sum([out[k][j]-inp[k][j] for j in range(i)])
+            else:
+                available=q(initial.get(k,0))+z3.Sum([z3.If(due[j]<=at[i],out[k][j],q(0))-inp[k][j] for j in range(i)])
             s.add(available>=inp[k][i])
     for lid,lim in limits.items():
         indices=[j for j,a in enumerate(eligible) if lid in {x.id for x in (a.limit,*a.shared_limits)}]
