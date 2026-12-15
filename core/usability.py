@@ -438,6 +438,10 @@ def audit(c,run,report):
     try:local=local_ordinance(c,run,report,record)
     except (ValueError,KeyError,TypeError) as e:local={"status":"FAILED","error":type(e).__name__}
     result["local_ordinance"]=local
+    from core.vat_threshold import evaluate as vat_threshold
+    try:vat=vat_threshold(c,run,report,record)
+    except (ValueError,KeyError,TypeError) as e:vat={"status":"FAILED","error":type(e).__name__}
+    result["vat_threshold"]=vat
     for k in ("invoice","sports","lottery_eligibility"):
         if k in result:result[k]["freshness_verified"]=fresh_laws
     result["lottery_draws"]=lottery(c,run,report.get("lottery",{}).get("observations",[]))

@@ -15,6 +15,7 @@ from core.sme_award_pairs import KEY as SME_AWARD_KEY,URL as SME_AWARD_URL,store
 
 from core.local_ordinance import (URLS as LOCAL_ORDINANCE_URLS,GAZ as LOCAL_GAZETTE_KEY,
                                   cached_issue,store as store_local_ordinance)
+from core.vat_threshold import URLS as VAT_THRESHOLD_URLS,store as store_vat_threshold
 from core.gazette_calendar import KEY as GAZETTE_KEY,URL as GAZETTE_URL,store as store_gazette
 from core.agri_trace import KEY as AGRI_TRACE_KEY,URL as AGRI_TRACE_URL,store as store_agri_trace
 
@@ -51,6 +52,7 @@ URLS={
 URLS[AGRI_TRACE_KEY]=AGRI_TRACE_URL
 URLS[GAZETTE_KEY]=GAZETTE_URL
 URLS.update(LOCAL_ORDINANCE_URLS)
+URLS.update(VAT_THRESHOLD_URLS)
 URLS.update(PROCUREMENT_HISTORY_URLS)
 URLS[SME_AWARD_KEY]=SME_AWARD_URL
 from core.taifex_public_costs import URLS as TAIFEX_COST_URLS
@@ -91,7 +93,7 @@ def failure_info(exc):
     if response is not None:out["http_status"]=response.status_code
     if isinstance(exc,ValueError):
         # Only parser errors with an explicitly known public-facing message.
-        if str(exc) in {"no quote date","no deposit rows","conflicting rates","invalid rate","unknown observation schema","insufficient text","unknown law schema","unexpected archive","invalid gazette XML","unknown gazette schema","unknown local ordinance inventory","unknown Taoyuan gazette PDF","historical gazette checksum mismatch"}:
+        if str(exc) in {"no quote date","no deposit rows","conflicting rates","invalid rate","unknown observation schema","insufficient text","unknown law schema","unexpected archive","invalid gazette XML","unknown gazette schema","unknown local ordinance inventory","unknown Taoyuan gazette PDF","historical gazette checksum mismatch","unverified VAT order"}:
             out["parser_reason"]=str(exc)
     return out
 
@@ -156,6 +158,7 @@ def index(c,key,raw,h):
             for item in result["observations"]:section(c,doc,item["game"]+":"+item["issue"],canonical(item))
         return dict(result,raw_sha256=h,semantic_rules=0)
     if key in LOCAL_ORDINANCE_URLS:return store_local_ordinance(c,key,raw,h)
+    if key in VAT_THRESHOLD_URLS:return store_vat_threshold(c,key,raw,h)
     if key==GAZETTE_KEY:return store_gazette(c,raw,h)
     if key==AGRI_TRACE_KEY:return store_agri_trace(c,decode_json(raw),h)
     if key==SME_AWARD_KEY:return store_sme_awards(c,decode_json(raw),h)
