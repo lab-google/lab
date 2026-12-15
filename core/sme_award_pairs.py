@@ -1,0 +1,81 @@
+"""Two official SME source snapshots, not a complete award or payment history."""
+from collections import Counter,defaultdict
+import json,re
+import z3
+from core.db import canonical,document,evidence,section
+
+KEY="procurement_sme_award"
+URL="https://pms.sme.gov.tw/PMSApi/v2/ODT/ATM"
+CATALOG="https://data.gov.tw/dataset/16371"
+SCOPE="One published planned amount and one listed award amount, neither actual payment nor profit; no award publication date in this source"
+
+def identity(row):
+    year,case,title=(row.get(k) for k in ("計畫年度","案號","計畫名稱"))
+    if not re.fullmatch(r"[1-9][0-9]{0,2}",str(year)):
+        raise ValueError("bad plan year")
+    if not isinstance(case,str) or not case.strip() or not isinstance(title,str) or not title.strip():
+        raise ValueError("empty case key")
+    return int(year),case.strip(),title.strip()
+
+def award_value(row):
+    raw=row.get("決標金額")
+    if not re.fullmatch(r"[0-9]+",str(raw)) or int(raw)<=0:raise ValueError("missing positive award amount")
+    return int(raw)
+
+def store(c,rows,h):
+    if not isinstance(rows,list) or not rows or not any(isinstance(r,dict) and "決標金額" in r for r in rows):
+        raise ValueError("unknown SME award schema")
+    doc,new=document(c,KEY,"snapshot",h,h,{"rows":len(rows),"catalog":CATALOG,"source_url":URL})
+    if new:
+        for i,r in enumerate(rows):
+            projected={k:r.get(k) for k in ("計畫年度","案號","計畫名稱","決標金額")} if isinstance(r,dict) else {}
+            section(c,doc,str(i),canonical(projected))
+    return {"status":"OBSERVED","rows":len(rows),"raw_sha256":h,"semantic_rules":0}
+
+def groups(c,doc,*,tender):
+    found=defaultdict(list);rejected=0
+    for sec,loc,raw in c.execute("SELECT id,locator,text FROM document_sections WHERE document_id=?",(doc,)):
+        row=json.loads(raw)
+        try:key=identity(row["original"] if tender else row)
+        except (AttributeError,ValueError,KeyError,TypeError):
+            rejected+=1;continue
+        found[key].append((row,sec,loc,raw))
+    return found,rejected
+
+def evaluate(c,run,report,latest,record):
+    tender_key="procurement_sme"
+    if any(report.get(k,{}).get("status")!="OBSERVED" for k in (KEY,tender_key)):
+        return {"status":"SOURCE_UNAVAILABLE","checks":[]}
+    td,ad=(latest(c,k) for k in (tender_key,KEY))
+    if not td or not ad:return {"status":"SOURCE_UNAVAILABLE","checks":[]}
+    tender,tr=groups(c,td,tender=True);award,ar=groups(c,ad,tender=False)
+    counts=Counter();pairs=[]
+    for key,ts in sorted(tender.items()):
+        ws=award.get(key,())
+        if not ws:counts["tender_without_exact_award_key"]+=1;continue
+        if len(ts)!=1 or len(ws)!=1:
+            counts["non_unique_exact_key"]+=1;continue
+        t,ident,loc,raw=ts[0];w,wid,wloc,wraw=ws[0]
+        try:
+            planned=t["planned_amount_twd"]
+            if type(planned) is not int or planned<=0:raise ValueError("missing planned amount")
+            awarded=award_value(w)
+        except (KeyError,ValueError):
+            counts["missing_amount"]+=1;continue
+        refs=[evidence(c,td,loc,raw,ident),evidence(c,ad,wloc,wraw,wid)]
+        pairs.append((planned,awarded,refs))
+    checks=[]
+    for offset in range(0,len(pairs),96):
+        batch=pairs[offset:offset+96]
+        item,planned,awarded,diff=z3.Ints("sme_pair planned_twd listed_award_twd difference")
+        terms=[z3.Or(*[z3.And(item==i,planned==p,awarded==a) for i,(p,a,_) in enumerate(batch)]),diff==awarded-planned]
+        wrong=z3.Or(*[z3.And(item==i,diff!=a-p) for i,(p,a,_) in enumerate(batch)])
+        refs=[ref for _,_,evs in batch for ref in evs]
+        for tag,q,want in (("evidenced_pair",z3.BoolVal(True),"SAT"),("cross_row_amount",wrong,"UNSAT")):
+            solver=z3.Solver();solver.set(timeout=10000);solver.add(*terms,q)
+            checks.append(record(c,run,"procurement_sme_award_pair",f"{offset}:{tag}",solver,want,refs,SCOPE))
+    return {"status":"DIAGNOSTIC_Z3" if checks and all(x["matched"] for x in checks) else ("FAILED" if checks else "NO_MODEL"),
+            "paired":len(pairs),"withheld":dict(counts),"unmatched_award_keys":len(set(award)-set(tender)),
+            "identity_rejections":{"tender":tr,"award":ar},
+            "amount_comparison":{"below":sum(a<p for p,a,_ in pairs),"equal":sum(a==p for p,a,_ in pairs),"above":sum(a>p for p,a,_ in pairs)},
+            "checks":checks,"scope":SCOPE,"publication_date_verified":False}
