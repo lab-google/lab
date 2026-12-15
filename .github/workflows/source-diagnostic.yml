@@ -1,0 +1,96 @@
+name: LAB source connectivity diagnostic
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/source-diagnostic.yml']
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Download and inspect public sources
+        run: |
+          python - <<'PY'
+          import urllib.request as u, json, csv, io, zipfile, re, hashlib
+          import xml.etree.ElementTree as ET
+          from concurrent.futures import ThreadPoolExecutor
+          from html.parser import HTMLParser
+          S = {
+            "gov_catalog":("csv","https://data.gov.tw/datasets/export/csv"),
+            "laws":("zip","https://sendlaw.moj.gov.tw/PublicData/GetFile.ashx?AuData=CF&DType=XML"),
+            "procurement":("json","https://pcc-api.openfun.app/api/listbydate?date=20261214"),
+            "twse":("json","https://openapi.twse.com.tw/v1/exchangeReport/STOCK_DAY_ALL"),
+            "twse_catalog":("json","https://openapi.twse.com.tw/v1/swagger.json"),
+            "bitopro":("json","https://api.bitopro.com/v3/provisioning/trading-pairs"),
+            "max":("json","https://max-api.maicoin.com/api/v3/markets"),
+            "bot":("html","https://rate.bot.com.tw/xrt?Lang=zh-TW"),
+            "fubon":("html","https://ebank.taipeifubon.com.tw/BFS/cdfqu/cdfqu006/CDFQU006_Home.faces"),
+            "landbank":("html","https://rate.landbank.com.tw/zh-TW/Foreign"),
+            "invoice":("html","https://www.etax.nat.gov.tw/etw-main/ETW183W2_11509/"),
+            "tax":("html","https://www.etax.nat.gov.tw/etwmain/tax-info/understanding/tax-saving-secret/qmJ2Q7p"),
+            "energy":("html","https://save3000.moeaea.gov.tw/subsidy02/tips/list.aspx"),
+            "rakuten":("html","https://www.rakuten-bank.com.tw/portal/campaign/overview"),
+            "taishin":("html","https://www.taishinbank.com.tw/TSB/personal/credit/intro/overview/cg038/card001/"),
+            "lottery_index":("html","https://apislb.taiwanlottery.com/lotto/history/result_download/"),
+            "lottery_manifest":("csv","https://gaze.nta.gov.tw/dntmb/OpenData/csvDw?ntaCode=D423F"),
+            "sports_rules":("html","https://article.sportslottery.com.tw/"),
+            "farm":("json","https://data.moa.gov.tw/Service/OpenData/FromM/FarmTransData.aspx?IsTransData=1&UnitId=037"),
+          }
+          class Text(HTMLParser):
+              def __init__(self):
+                  super().__init__();self.parts=[];self.skip=0
+              def handle_starttag(self,t,a):
+                  if t in ("script","style"):self.skip+=1
+              def handle_endtag(self,t):
+                  if t in ("script","style"):self.skip=max(0,self.skip-1)
+              def handle_data(self,d):
+                  if not self.skip and d.strip():self.parts.append(d.strip())
+          def probe(item):
+              name,(kind,url)=item
+              r={"source":name,"type":kind}
+              try:
+                  with u.urlopen(u.Request(url,headers={"User-Agent":"LAB public research/0.3"}),timeout=25) as f:
+                      r["http"]=f.status
+                      raw=f.read(128*1024*1024+1)
+                  if len(raw)>128*1024*1024:raise ValueError("size cap")
+                  r.update(bytes=len(raw),sha256=hashlib.sha256(raw).hexdigest())
+                  if kind=="json":
+                      obj=json.loads(raw)
+                      if isinstance(obj,list):rows=obj
+                      else:
+                          r["keys"]=list(obj)[:15]
+                          rows=next((obj[k] for k in ("records","data","markets","Data") if isinstance(obj.get(k),list)),[])
+                          if isinstance(obj.get("paths"),dict):r["api_paths"]=len(obj["paths"])
+                      r["rows"]=len(rows)
+                      if rows and isinstance(rows[0],dict):
+                          r["fields"]=list(rows[0])[:16]
+                          r["sample"]={k:str(rows[0][k])[:80] for k in list(rows[0])[:4] if isinstance(rows[0][k],(int,float,str))}
+                      r["status"]="PARSED" if rows or r.get("api_paths") else "EMPTY_OR_UNKNOWN_SCHEMA"
+                  elif kind=="csv":
+                      csv.field_size_limit(8*1024*1024)
+                      reader=csv.reader(io.StringIO(raw.decode("utf-8-sig")))
+                      header=next(reader)
+                      if len(header)<2:raise ValueError("not a CSV table")
+                      r.update(fields=header[:25],rows=sum(1 for row in reader if row),status="PARSED")
+                  elif kind=="zip":
+                      with zipfile.ZipFile(io.BytesIO(raw)) as z:
+                          r["files"]=z.namelist()[:10]
+                          for info in z.infolist():
+                              if info.filename.lower().endswith(".xml") and info.file_size<200*1024*1024:
+                                  root=ET.fromstring(z.read(info))
+                                  r.update(root=root.tag,root_children=len(root),law_names=sum(1 for e in root.iter() if e.tag=="法規名稱"),articles=sum(1 for e in root.iter() if e.tag=="條文內容"))
+                                  break
+                      r["status"]="PARSED" if "root" in r else "ZIP_ONLY"
+                  else:
+                      p=Text();p.feed(raw.decode("utf-8",errors="replace"))
+                      text=" ".join(p.parts)
+                      r.update(text_chars=len(text),matches={k:text.count(k) for k in ("回饋","優惠","匯率","買入","賣出","中獎","補助","活動","獎金") if k in text},status="HTML_READ" if len(text)>200 else "HTML_EMPTY")
+              except Exception as e:r.update(status="FAILED",error=str(e)[:160])
+              return r
+          with ThreadPoolExecutor(max_workers=8) as pool:
+              for r in pool.map(probe,S.items()):
+                  print("PROBE "+json.dumps(r,ensure_ascii=False),flush=True)
+          PY
