@@ -247,15 +247,21 @@ def main():
     from core.action_store import run_planner
     from core.references import scan as scan_references
     with c:
-        report["temporal_planner"]=run_planner(c,run,report["markets"],report["z3_input_audit"])
         report["statute_references"]=scan_references(c)
         from core.discovery import discover,coverage,fetch_discovered
         report["source_discovery"]=discover(c,run)
         report["discovered_fetch"]=fetch_discovered(c,run,OUT)
+        from core.public_sources import run as public_sources
+        report["public_source_expansion"]=public_sources(c,run,OUT)
         report["source_coverage"]=coverage(c,run)
     from core.semantic_queue import run as semantic_run
     from core.usability import record
     report["semantic_extraction"]=semantic_run(c,run,record,max(0,min(8,int(os.environ.get("LAB_SEMANTIC_LIMIT","0")))))
+    from core.action_proposals import compile_pending
+    with c:
+        report["action_proposals"]=compile_pending(c)
+        report["z3_input_audit"]["semantic_action_ids"]=report["action_proposals"]["action_ids"]
+        report["temporal_planner"]=run_planner(c,run,report["markets"],report["z3_input_audit"])
     check(c);c.commit()
     report["stored_models_reload"]=reload_solver_models(c,run)
     from core.daily_report import write as write_daily

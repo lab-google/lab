@@ -343,4 +343,17 @@ class DecisionIRTests(unittest.TestCase):
         self.assertEqual(r["expected_net"],"0")
         self.assertEqual(r["loss_probability"],"1/2")
         with self.assertRaises(ValueError):evaluate([{"probability":"1/2","payout":"2","cost":"0","evidence":["fixture"]}],1)
+class ActionProposalTests(unittest.TestCase):
+    def test_literal_and_source_scoped_exchange(self):
+        from core.action_proposals import validate,resource
+        text="甲點數100點可兌換乙點數50點。"
+        p={"quote":text,"verb":"兌換","input":{"label":"甲點數","amount":"100","unit":"點"},"output":{"label":"乙點數","amount":"50","unit":"點"},"conditions":[],"exceptions":[]}
+        self.assertEqual(validate(p,text)["status"],"UNKNOWN")
+        self.assertNotEqual(resource("a",p["input"]),resource("b",p["input"]))
+        with self.assertRaises(ValueError):validate({**p,"output":{**p["output"],"amount":"51"}},text)
+    def test_public_source_guard(self):
+        from core.public_sources import eligible
+        self.assertTrue(eligible("https://www.esunbank.com.tw/terms"))
+        self.assertFalse(eligible("https://www.esunbank.com.tw.evil.example/terms"))
+        self.assertFalse(eligible("https://www.esunbank.com.tw/login"))
 if __name__=="__main__":unittest.main()

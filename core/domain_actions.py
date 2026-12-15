@@ -12,8 +12,17 @@ def save(c,ev,kind,payload):
     if not row:raise ValueError("missing evidence")
     rid=digest([ev,kind,payload])
     body={"id":rid,"evidence":[ev],**payload}
-    c.execute("INSERT OR IGNORE INTO rules VALUES(?,?,?,?,?,?,?,?,?,?)",(rid,row[0],ev,"conditional_action",canonical(body),"UNKNOWN",now(),None,None,None))
-    return register(c,rid,body)
+    new=c.execute("INSERT OR IGNORE INTO rules VALUES(?,?,?,?,?,?,?,?,?,?)",(rid,row[0],ev,"conditional_action",canonical(body),"UNKNOWN",now(),None,None,None)).rowcount
+    result=register(c,rid,body)
+    if new:
+        for p in body.get("requires",[]):
+            c.execute("INSERT INTO rule_conditions(rule_id,predicate,status) VALUES(?,?,?)",(rid,p,"UNKNOWN"))
+        for role,key in (("INPUT","inputs"),("OUTPUT","outputs"),("FIXED_INPUT","fixed_inputs"),("FIXED_OUTPUT","fixed_outputs"),("COMPUTED_INPUT","computed_inputs"),("COMPUTED_OUTPUT","computed_outputs")):
+            for resource,value in body.get(key,{}).items():
+                c.execute("INSERT OR IGNORE INTO resources VALUES(?,NULL,?,?)",(resource,resource.split(":")[-1],canonical({"scope":"source-specific unless separately verified"})))
+                c.execute("INSERT INTO rule_effects(rule_id,resource_id,role,amount) VALUES(?,?,?,?)",(rid,resource,role,canonical(value) if isinstance(value,dict) else str(value)))
+        c.execute("INSERT INTO rule_restrictions(rule_id,kind,value) VALUES(?,?,?)",(rid,"action_limit",canonical(body["limit"])))
+    return result
 
 def fx_actions(c,records):
     # Physical banknote scenario only; spot bank deposits remain institution-scoped.

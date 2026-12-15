@@ -21,7 +21,7 @@ def enqueue(c):
     sql="""SELECT s.id,s.text FROM document_sections s JOIN documents d ON d.id=s.document_id
     JOIN sources x ON x.id=d.source_id WHERE d.system_to IS NULL AND
     (EXISTS(SELECT 1 FROM laws l WHERE l.latest_document_id=d.id AND l.status='LISTED')
-     OR (s.locator IN ('body','normalized_text') AND (x.domain IN ('bank','finance','points','payment') OR x.id IN ('credit_notice','bank_richart','payment_law','points_terms','credit_law'))))"""
+     OR ((s.locator IN ('body','normalized_text') OR s.locator LIKE 'page:%') AND (x.domain IN ('bank','finance','points','payment') OR x.id IN ('credit_notice','bank_richart','payment_law','points_terms','credit_law') OR x.id LIKE 'public:%')))"""
     for sid,text in c.execute(sql):
         if not MARKERS.search(text):continue
         priority=10+min(20,len(MARKERS.findall(text)))+20*bool(re.search(r"新[臺台]幣|回饋|補助|利率|費率",text))
@@ -124,6 +124,14 @@ def local_model_pass(c,limit=0):
                 if not isinstance(result,list) or len(result)>12:raise ValueError("output shape")
                 candidates.extend(result)
             for obj in candidates:store(c,sec,doc,loc,text,obj,model.identity)
+            from core.action_proposals import add
+            for chunk in chunks:
+                if not re.search(r"兌換|換購|換發|轉換|折抵",chunk):continue
+                proposals=model.extract_actions(chunk)
+                if not isinstance(proposals,list) or len(proposals)>12:raise ValueError("action proposal shape")
+                for obj in proposals:
+                    try:add(c,sec,doc,loc,text,obj,model.identity)
+                    except (ValueError,ZeroDivisionError):continue
             accepted+=len(candidates);processed+=1
             c.execute("UPDATE semantic_queue SET status='MODEL_PROPOSED',attempts=attempts+1,updated_at=?,reason=NULL WHERE section_id=?",(now(),sec))
             c.execute("RELEASE semantic_section")
@@ -135,7 +143,8 @@ def local_model_pass(c,limit=0):
     return {"status":"PARTIAL" if processed else "FAILED","processed":processed,"proposals":accepted,"failed":failed,"extractor":model.identity}
 
 def run(c,run_id,record,model_limit=0):
-    c.executescript(DDL);queued=enqueue(c);d=deterministic_pass(c);m=local_model_pass(c,model_limit)
+    from core.action_proposals import DDL as ACTION_PROPOSAL_DDL
+    c.executescript(DDL);c.executescript(ACTION_PROPOSAL_DDL);queued=enqueue(c);d=deterministic_pass(c);m=local_model_pass(c,model_limit)
     rows=c.execute("""SELECT p.id,p.payload,p.evidence_id,s.text FROM semantic_candidates p
        JOIN document_sections s ON s.id=p.section_id JOIN documents d ON d.id=s.document_id
        WHERE d.system_to IS NULL ORDER BY p.id""").fetchall()

@@ -83,6 +83,7 @@ def run_planner(c,run,market_report,audit=None):
         v=sid.split(":")[-1]
         if market_report.get(v,{}).get("stored_rules_loaded",0)>0:fresh.append(rid)
     fresh.extend(audit.get("fx_action_ids",[]))
+    fresh.extend(audit.get("semantic_action_ids",[]))
     fresh.extend(audit.get("bank_alternative",{}).get("action_ids",[]))
     fresh=list(dict.fromkeys(fresh))
     from core.review import resolve,context_hash,import_manifest
@@ -97,7 +98,7 @@ def run_planner(c,run,market_report,audit=None):
     # Joint universe is supplied to each query; source-scoped assets cannot cross
     # without explicit documented transfers. No inferred transfer at par.
     from core.planner import input_keys,output_keys
-    cash_assets=sorted({k for a in actions for k in input_keys(a)|output_keys(a) if k.endswith(":TWD") and k not in ("consumption:TWD","scenario:TWD")})
+    cash_assets=sorted({k for a in actions for k in input_keys(a)|output_keys(a) if k.endswith(":TWD") and k not in ("consumption:TWD","scenario:TWD")})[:24]
     for cash in cash_assets:
         for strict in (True,False):
             result=plan(actions,{cash:10000},cash,horizon=0,steps=4,strict=strict,policies=policies)
