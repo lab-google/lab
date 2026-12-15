@@ -9,7 +9,7 @@ TOPICS={"law":r"法規|法律|自治條例|函釋","market":r"成交|行情|報�
 def official(url):
     try:
         p=urlsplit(url);host=p.hostname or ""
-        return p.scheme=="https" and p.username is None and p.password is None and (p.port in (None,443)) and host.endswith(".gov.tw")
+        return p.scheme=="https" and p.username is None and p.password is None and (p.port in (None,443)) and host.endswith(".gov.tw") and not re.search(r"(?:token|key|password|signature|secret|auth)=",p.query,re.I)
     except ValueError:return False
 
 def discover(c,run):
@@ -66,6 +66,7 @@ def fetch_discovered(c,run,out,limit=6):
         try:
             with requests.get(url,stream=True,timeout=(5,12),allow_redirects=False,headers={"User-Agent":"LAB public data research/1.0"}) as response:
                 if response.status_code!=200:raise ValueError("HTTP_NOT_200")
+                mime=response.headers.get("Content-Type","").lower()
                 raw=bytearray()
                 for part in response.iter_content(65536):
                     raw.extend(part)
@@ -76,7 +77,10 @@ def fetch_discovered(c,run,out,limit=6):
                 obj=json.loads(text)
                 rows=obj if isinstance(obj,list) else next((obj[k] for k in ("data","Data","records","results") if isinstance(obj.get(k),list)),[])
             else:
-                rows=list(csv.DictReader(io.StringIO(text)))
+                if "html" in mime or text.lstrip().startswith("<"):raise ValueError("NOT_STRUCTURED_DATA")
+                reader=csv.DictReader(io.StringIO(text))
+                if not reader.fieldnames or len(reader.fieldnames)<2:raise ValueError("UNKNOWN_CSV_SCHEMA")
+                rows=list(reader)
             if not rows or not all(isinstance(x,dict) and x for x in rows):raise ValueError("UNKNOWN_SCHEMA")
             # Complete raw snapshot retained. Index at most 1,000 rows per new schema;
             # coverage is explicitly bounded and not a semantic conversion.
