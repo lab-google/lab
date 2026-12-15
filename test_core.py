@@ -205,7 +205,7 @@ class TemporalPlannerTests(unittest.TestCase):
     def test_guard_and_fixed_fee(self):
         from core.planner import plan,stress
         rules=[self.action("a","cash","asset",2,requires=("eligible",)),self.action("b","asset","cash",1)]
-        self.assertEqual(plan(rules,{"cash":10},"cash",2,2)["status"],"UNSAT")
+        self.assertEqual(plan(rules,{"cash":10},"cash",2,2)["status"],"NO_MODEL")
         x=plan(rules,{"cash":10},"cash",2,2,{"eligible":"TRUE"})
         self.assertEqual(x["status"],"SAT")
         self.assertEqual(stress(rules,{"cash":10},"cash",x["trace"],2,{"eligible":"TRUE"},{"lost":{"eligible":"FALSE"}})[0]["status"],"COUNTEREXAMPLE")
@@ -226,4 +226,12 @@ class ReferenceTests(unittest.TestCase):
         from core.references import article_key
         self.assertEqual(article_key("第 11-1 條"),"11-1")
         self.assertEqual(article_key("第十一條之一"),"11-1")
+class BlindWorldTests(unittest.TestCase):
+    def test_independent_oracle(self):
+        from core.blind import run_cases
+        x=run_cases(100)
+        print("TEMPORAL_BLIND_RESULTS",x,flush=True)
+        self.assertGreater(x["positive"],0)
+        self.assertGreater(x["negative"],0)
+        self.assertEqual(x["errors"],[])
 if __name__=="__main__":unittest.main()
