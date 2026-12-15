@@ -1,0 +1,127 @@
+name: LAB parallel semantic extraction
+on:
+  workflow_dispatch:
+    inputs:
+      batch_per_worker:
+        description: "Sections per worker (1-40)"
+        type: number
+        default: 8
+  schedule:
+    - cron: '0 4 * * *'
+permissions:
+  contents: read
+concurrency:
+  group: lab-persistent-database
+  cancel-in-progress: false
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: |
+          pip install -r requirements.txt
+          sudo apt-get update -qq && sudo apt-get install -y rclone
+      - name: Build immutable private task batches
+        env:
+          LAB_DRIVE_RCLONE_CONFIG: ${{ secrets.LAB_DRIVE_RCLONE_CONFIG }}
+          LAB_DRIVE_FOLDER_ID: ${{ secrets.LAB_DRIVE_FOLDER_ID }}
+          LAB_WORKER_SLOT: prepare
+          BATCH_SIZE: ${{ inputs.batch_per_worker || '8' }}
+        run: |
+          bash storage.sh prepare
+          bash database_store.sh restore
+          test -s state/lab.sqlite
+          python -m core.semantic_batch prepare --workers 12 --count "$BATCH_SIZE"
+          for i in $(seq 0 11); do bash semantic_transfer.sh send-input "$i"; done
+      - if: always()
+        run: bash storage.sh cleanup
+  worker:
+    needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      max-parallel: 12
+      matrix:
+        slot: [0,1,2,3,4,5,6,7,8,9,10,11]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: |
+          pip install -r requirements.txt
+          sudo apt-get update -qq && sudo apt-get install -y rclone
+      - name: Read assigned private batch
+        env:
+          LAB_DRIVE_RCLONE_CONFIG: ${{ secrets.LAB_DRIVE_RCLONE_CONFIG }}
+          LAB_DRIVE_FOLDER_ID: ${{ secrets.LAB_DRIVE_FOLDER_ID }}
+          LAB_WORKER_SLOT: worker-${{ matrix.slot }}
+          SLOT: ${{ matrix.slot }}
+        run: |
+          bash storage.sh prepare
+          bash semantic_transfer.sh get-input "$SLOT"
+      - name: Install local model runtime
+        run: |
+          pip install torch==2.6.0 --index-url https://download.pytorch.org/whl/cpu
+          pip install transformers==4.51.3
+      - name: Extract source-linked candidate rules
+        env:
+          SLOT: ${{ matrix.slot }}
+        run: python -m core.semantic_batch worker --input "batch/input-$SLOT.json" --output "batch/output-$SLOT.json"
+      - name: Publish completed checkpoint
+        if: always() && !cancelled()
+        env:
+          LAB_DRIVE_FOLDER_ID: ${{ secrets.LAB_DRIVE_FOLDER_ID }}
+          SLOT: ${{ matrix.slot }}
+        run: |
+          if test -f "batch/output-$SLOT.json"; then bash semantic_transfer.sh send-output "$SLOT"; fi
+      - if: always()
+        run: bash storage.sh cleanup
+  merge:
+    needs: [prepare,worker]
+    if: always() && !cancelled() && needs.prepare.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: |
+          pip install -r requirements.txt
+          sudo apt-get update -qq && sudo apt-get install -y rclone
+      - name: Restore, merge and verify
+        env:
+          LAB_DRIVE_RCLONE_CONFIG: ${{ secrets.LAB_DRIVE_RCLONE_CONFIG }}
+          LAB_DRIVE_FOLDER_ID: ${{ secrets.LAB_DRIVE_FOLDER_ID }}
+          LAB_WORKER_SLOT: merge
+        run: |
+          bash storage.sh prepare
+          bash database_store.sh restore
+          for i in $(seq 0 11); do
+              bash semantic_transfer.sh get-input "$i"
+              bash semantic_transfer.sh get-output "$i" || true
+          done
+          python -m core.semantic_batch merge --workers 12
+          COLLECT_OUTCOME=semantic bash storage.sh publish
+          bash database_store.sh publish
+      - name: Batch acceptance
+        run: |
+          python - <<'PY'
+          import json
+          a=json.load(open("out/semantic_batch_report.json"))
+          if a["status"]!="BATCH_COMPLETE":raise SystemExit("Incomplete semantic batch; missing and failed tasks remain queued")
+          PY
+      - if: always()
+        run: bash storage.sh cleanup

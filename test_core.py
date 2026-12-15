@@ -363,4 +363,15 @@ class CryptoActionTests(unittest.TestCase):
         self.assertEqual(lot,F(1,10000))
         self.assertEqual(minimum,F(1,100))
         with self.assertRaises(ValueError):size_rules("max",{},F(1))
+class SemanticBatchTests(unittest.TestCase):
+    def test_manifest_hash_and_segmentation(self):
+        from core.semantic_batch import envelope,write,segment
+        from core.db import digest
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d)/"p.json";payload={"run":"fixture","slot":0,"items":[]}
+            write(p,{"payload":payload,"sha256":digest(payload)})
+            self.assertEqual(envelope(p)["payload"],payload)
+            write(p,{"payload":payload,"sha256":"bad"})
+            with self.assertRaises(ValueError):envelope(p)
+        self.assertEqual("".join(segment("甲。乙；丙。")),"甲。乙；丙。")
 if __name__=="__main__":unittest.main()

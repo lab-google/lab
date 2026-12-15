@@ -18,7 +18,7 @@ fail() {
 
 if [[ "${1:-}" == cleanup ]]; then
   rm -f -- "$cfg" "$RUNNER_TEMP/lab-sa.json"
-  rm -rf -- "$scratch" "$RUNNER_TEMP/lab-db"
+  rm -rf -- "$scratch" "$RUNNER_TEMP/lab-db" "$RUNNER_TEMP/lab-semantic-transfer"
   exit 0
 fi
 
@@ -62,7 +62,9 @@ PY
     remote mkdir labdrive:state/latest ||
       fail 'Storage access or folder creation failed.'
     printf 'LAB storage verification %s-%s\n' "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" >"$scratch/probe.txt"
-    probe="labdrive:state/probes/$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT.txt"
+    slot="${LAB_WORKER_SLOT:-single}"
+    [[ "$slot" =~ ^[A-Za-z0-9_-]{1,32}$ ]] || fail 'Invalid worker slot.'
+    probe="labdrive:state/probes/$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$slot.txt"
     remote copyto "$scratch/probe.txt" "$probe" --immutable ||
       fail 'Storage write verification failed.'
     remote copyto "$probe" "$scratch/probe-return.txt" ||
