@@ -47,10 +47,9 @@ with open(sys.argv[1], encoding="utf-8") as f:
     p.read_file(f)
 assert p.sections() == ["labdrive"]
 assert p["labdrive"].get("type") == "drive"
-assert p["labdrive"].get("token")
+assert p["labdrive"].get("token") or p["labdrive"].get("service_account_credentials")
 assert not p["labdrive"].get("team_drive")
 assert not p["labdrive"].get("service_account_file")
-assert not p["labdrive"].get("service_account_credentials")
 PY
     remote mkdir labdrive:state/latest ||
       fail 'Storage access or folder creation failed.'
