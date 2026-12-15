@@ -22,7 +22,12 @@ def universe(c,run=None):
     ids=[x[0] for x in c.execute("SELECT action_id FROM run_action_set WHERE run_id=? ORDER BY action_id",(run,))]
     current=[]
     for a in load(c,ids):
-        if all(current_evidence(c,e)[0] for e in a.evidence):current.append(a)
+        if not all(current_evidence(c,e)[0] for e in a.evidence):continue
+        if a.domain in ("market","crypto_fee_scenario","fx_cash"):
+            from datetime import datetime,timezone
+            stamps=[c.execute("SELECT d.fetched_at FROM evidence e JOIN documents d ON d.id=e.document_id WHERE e.id=?",(e,)).fetchone()[0] for e in a.evidence]
+            if any(not 0<=(datetime.now(timezone.utc)-datetime.fromisoformat(t)).total_seconds()<=600 for t in stamps):continue
+        current.append(a)
     return run,current
 
 def main():

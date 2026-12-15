@@ -116,6 +116,9 @@ def run_planner(c,run,market_report,audit=None):
                 c.execute("INSERT OR REPLACE INTO opportunity_result VALUES(?,?)",(oid,rid))
                 for i,row in enumerate(result["trace"]):
                     c.execute("INSERT INTO opportunity_steps(opportunity_id,step,rule_id,details) VALUES(?,?,?,?)",(oid,i,row["id"],canonical(row)))
+                from core.opportunity_verifier import classify,persist
+                verification=classify(c,actions,{cash:10000},cash,result,0,{},policies,{},proofs)
+                result["verification"]=persist(c,oid,verification)["status"]
             results.append({"cash":cash,**result})
     # Consumption is a separately labelled objective; it can never become a profit opportunity.
     if audit.get("bank_alternative",{}).get("action_ids"):
@@ -127,7 +130,8 @@ def run_planner(c,run,market_report,audit=None):
             h=c.execute("SELECT version_hash FROM action_ir WHERE id=?",(aid,)).fetchone()[0]
             c.execute("INSERT OR IGNORE INTO plan_dependencies VALUES(?,?,?)",(rid,aid,h))
         results.append({"cash":"scenario:TWD",**r})
-    result={"status":"PARTIAL_Z3" if any(x["status"] in ("SAT","UNSAT") for x in results) else "FAILED",
+    from core.opportunity_verifier import summary as opportunity_summary
+    result={"opportunity_summary":opportunity_summary(c,run),"status":"PARTIAL_Z3" if any(x["status"] in ("SAT","UNSAT") for x in results) else "FAILED",
             "action_count":len(actions),"invalidated_previous_queries":invalidated,"queries":results,
             "domains":sorted({a.domain for a in actions}),"reviewed_actions":len(proofs),"policy_bindings":len(policies),"missing":"conditional market, physical FX and consumption mappings; verified transfers, legal permissions, settlement terms and other domains remain incomplete"}
     task(c,run,"temporal_planner",result["status"],result)

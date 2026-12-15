@@ -374,4 +374,17 @@ class SemanticBatchTests(unittest.TestCase):
             write(p,{"payload":payload,"sha256":"bad"})
             with self.assertRaises(ValueError):envelope(p)
         self.assertEqual("".join(segment("甲。乙；丙。")),"甲。乙；丙。")
+class TransferAndCashMetricsTests(unittest.TestCase):
+    def test_transfer_has_explicit_delay_and_fee(self):
+        from core.transfers import payload
+        from core.planner import Action,Limit
+        from core.opportunity_verifier import cash_metrics
+        p=payload(domain="test",source_resource="bank:TWD",destination_resource="wallet:TWD",minimum=100,maximum=1000,fixed_fee=30,proportional_fee=0,lot=1,duration=1,opens=0,closes=2,limit_id="x",limit_count=1,limit_volume=1000,evidence=["fixture"],conditions=["eligible"])
+        self.assertEqual(p["fixed_inputs"],{"bank:TWD":"30"})
+        self.assertEqual(p["duration"],1)
+        a=Action("a","test",("fixture",),{"bank:TWD":F(1)},{"bank:TWD":F(2)},F(1),F(1),Limit("a",1,F(1)),duration=1,closes=1)
+        x=cash_metrics([a],{"bank:TWD":10},[{"id":"a","time":0,"qty":"1"}],"bank:TWD",1)
+        self.assertEqual(x["net"],"1")
+        self.assertEqual(x["maximum_cash_draw"],"1")
+        self.assertEqual(x["last_cash_settlement"],1)
 if __name__=="__main__":unittest.main()

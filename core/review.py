@@ -112,5 +112,9 @@ def context_hash(c,ids):
         a=c.execute("SELECT version_hash FROM action_ir WHERE id=?",(aid,)).fetchone()
         rows=c.execute("SELECT id,review_id,payload FROM policy_bindings WHERE action_id=? ORDER BY id",(aid,)).fetchall()
         reviews=c.execute("SELECT id,valid_until FROM action_reviews WHERE action_id=? ORDER BY id",(aid,)).fetchall()
-        values.append([aid,a[0] if a else None,rows,reviews])
+        valid=[]
+        for rid,raw in c.execute("SELECT id,payload FROM action_reviews WHERE action_id=?",(aid,)):
+            try:validate_review(c,json.loads(raw));valid.append(rid)
+            except (ValueError,KeyError,TypeError):pass
+        values.append([aid,a[0] if a else None,rows,reviews,sorted(valid)])
     return digest(values)
