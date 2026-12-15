@@ -127,6 +127,16 @@ def commodity(c,run,report):
             g=groups[(dt,crop)]
             if market not in g:g[market]=(p,v,ev)
             elif g[market] and g[market][:2]!=(p,v):g[market]=None
+    historical=False
+    if valid==0 and report.get("commodity_historical",{}).get("status")=="OBSERVED":
+        doc=latest(c,"commodity_historical")
+        for sec,loc,raw in c.execute("SELECT id,locator,text FROM document_sections WHERE document_id=?",(doc,)):
+            try:dt,crop,market,p,v=crop_values(json.loads(raw))
+            except (ValueError,KeyError,TypeError,ZeroDivisionError):continue
+            ev=evidence(c,doc,loc,raw,sec);valid+=1;historical=True
+            g=groups[(dt,crop)]
+            if market not in g:g[market]=(p,v,ev)
+            elif g[market] and g[market][:2]!=(p,v):g[market]=None
     comparisons=[]
     for group,markets in groups.items():
         markets={k:v for k,v in markets.items() if v is not None}
@@ -140,7 +150,7 @@ def commodity(c,run,report):
         kg=z3.Real("kg");difference=z3.Real("historical_difference")
         s=z3.Solver();s.add(kg==1,difference==kg*q(b[0]-a[0]),difference>0)
         checks.append(record(c,run,"commodity",str(i),s,"SAT" if spread>0 else "UNSAT",[a[2],b[2]],"historical same-date exact-code average price difference; not executable bids or asks"))
-    return {"status":"DIAGNOSTIC_Z3" if checks and all(x["matched"] for x in checks) else "FAILED","valid_rows":valid,"comparable_groups":len(comparisons),"checks":checks,"missing":"executable quotes, quality matching, transport, tax and capacity"}
+    return {"status":"DIAGNOSTIC_Z3" if checks and all(x["matched"] for x in checks) else "FAILED","valid_rows":valid,"historical_third_party_only":historical,"comparable_groups":len(comparisons),"checks":checks,"missing":"current official data if historical fallback; executable quotes, quality matching, transport, tax and capacity"}
 
 def bank(c,run):
     import lab
@@ -359,6 +369,47 @@ def futures(c,run,report):
             checks.append(record(c,run,"futures",key+":"+loc,s,"UNSAT",[ev],"historical volume validation only; no executable prices or derivatives profit model"))
     return {"status":"DIAGNOSTIC_Z3" if checks and all(x["matched"] for x in checks) else "FAILED","parsed_rows":parsed,"rejected_rows":rejected,"checks":checks,"missing":"contract specs, verified quotes, margin, fees, expiry and settlement"}
 
+
+def deposit(c,run,report):
+    if report.get("bank_deposit",{}).get("status")!="OBSERVED":return {"status":"FAILED","missing":"deposit quote rows"}
+    doc=latest(c,"bank_deposit");checks=[]
+    for sec,loc,raw in c.execute("SELECT id,locator,text FROM document_sections WHERE document_id=?",(doc,)):
+        row=json.loads(raw);rate=F(row["annual_rate"])
+        ev=evidence(c,doc,loc,raw,sec)
+        principal,interest=z3.Reals("principal annual_simple_interest")
+        s=z3.Solver();s.add(principal==10000,interest==principal*q(rate),interest!=q(10000*rate))
+        checks.append(record(c,run,"bank_deposit",row["kind"],s,"UNSAT",[ev],"annual simple-interest illustration at published rate, not guaranteed future deposit yield"))
+    return {"status":"PARTIAL_Z3" if checks and all(x["matched"] for x in checks) else "FAILED","checks":checks,"missing":"actual account eligibility, daily interest convention, future rate, fees and tax"}
+
+def card_notice(c,run):
+    doc=latest(c,"credit_notice")
+    st=c.execute("SELECT status FROM sources WHERE id='credit_notice'").fetchone()
+    if not doc or not st or st[0]!="FETCHED":return {"status":"FAILED","missing":"current issuer notice"}
+    row=c.execute("SELECT id,text FROM document_sections WHERE document_id=? AND locator='body'",(doc,)).fetchone()
+    if not row:return {"status":"FAILED","missing":"issuer notice text"}
+    sec,text=row
+    # General non-reward policy only; do not infer exception treatment for specific cards.
+    compact=re.sub(r"\s+","",text)
+    dm=re.search(r"公告日期[：:]?(\d{4})年(\d{1,2})月(\d{1,2})日",compact)
+    clause=re.search(r"上述項目皆不提供玉山epoint、現金回饋",compact,re.I)
+    exclusions={"cash_advance":r"各類預借現金","electronic_payment_topup":r"電子支付儲值[（(]含自動儲值[）)]儲值金"}
+    if not dm or not clause or "一般消費項目不包含" not in compact:return {"status":"FAILED","missing":"dated exclusion policy"}
+    found={k:re.search(v,compact) for k,v in exclusions.items()}
+    if not all(found.values()):return {"status":"FAILED","missing":"exact excluded categories"}
+    from datetime import date
+    announced=date(*map(int,dm.groups()))
+    if announced>datetime.now(ZoneInfo("Asia/Taipei")).date():return {"status":"FAILED","missing":"future notice"}
+    # Store original source section and exact normalized spans, never treat missing
+    # card-specific exception as permission or as proof of no exception.
+    body={"normalized_spans":{k:m.group() for k,m in found.items()},"scope":clause.group(),"published":str(announced),"status":"UNKNOWN"}
+    ev=partial_rule(c,doc,sec,"body","credit_general_reward_exclusion",body,list(found))
+    checks=[]
+    for k in found:
+        excluded=z3.Bool(k);reward=z3.Real("general_reward")
+        s=z3.Solver();s.add(reward>=0,z3.Implies(excluded,reward==0),excluded,reward>0)
+        checks.append(record(c,run,"credit_card",k,s,"UNSAT",[ev],"issuer general reward policy only; card-specific exceptions and full terms still unknown"))
+    return {"status":"PARTIAL_Z3" if all(x["matched"] for x in checks) else "FAILED","checks":checks,"missing":"full current card-specific terms, qualification, exclusions and costs"}
+
 def audit(c,run,report):
     result=corpus(c,run,all(report.get(k,{}).get("status")=="IMPORTED" for k in ("law","order")))
     result["lottery_draws"]=lottery(c,run,report.get("lottery",{}).get("observations",[]))
@@ -372,7 +423,8 @@ def audit(c,run,report):
     except Exception as e:result["procurement"]={"status":"FAILED","error":type(e).__name__}
     result["points"]=explicit_terms(c,run,"points","points_terms",r"不得轉讓於任何人，且兌換人不得要求本公司將積點折換現金或其他非回饋項目之給付",["transfer_to_another_person","cash_redemption_request"])
     result["payment"]=explicit_terms(c,run,"payment","payment_law",r"對於以信用卡儲值之款項，限供代理收付實質交易款項使用，不得進\s*行國內外小額匯兌、提領、借貸款項及繳納信用卡帳款",["credit_funded_withdrawal","credit_funded_remittance","credit_funded_lending","credit_funded_card_payment"])
-    result["credit_card"]=explicit_terms(c,run,"credit_card","credit_law",r"發卡機構不得因提供信用卡預借現金功能而提高或另行核給持卡人信用額度",["increased_credit_due_to_cash_advance"])
+    result["credit_card"]=card_notice(c,run)
+    result["bank_deposit"]=deposit(c,run,report)
     result["futures"]=futures(c,run,report)
     result.setdefault("government_benefits",{"status":"FAILED","missing":"complete eligibility, current benefit funding, cost and repayment rules"})
     markets=report.get("markets",{})

@@ -107,4 +107,15 @@ class BankTermsTests(unittest.TestCase):
         self.assertIsNone(r["cost"])
         self.assertTrue(all(text[x["start"]:x["end"]]==x["text"] for x in r["spans"].values()))
         self.assertEqual(parse_offer(text,date(2027,1,1))["status"],"EXPIRED_OR_FUTURE")
+class FallbackSourcesTests(unittest.TestCase):
+    def test_deposit_row(self):
+        from core.fallback_sources import deposit_rows
+        raw=b"<p>Quoted Date: 2026/12/15</p><table><tr><td>Demand Deposits</td><td>0.705</td></tr></table>"
+        self.assertEqual(deposit_rows(raw)[0]["annual_rate"],"141/20000")
+    def test_historical_crop(self):
+        from core.fallback_sources import historical_crop
+        raw=("<p>資料截至日 2026-11-08 農業部農產品交易行情 snapshot：sha256:"+"a"*64+"</p><table><tr><th>市場</th><th>原始代碼</th><th>原始名稱</th><th>平均價</th><th>交易量</th><th>狀態</th></tr><tr><td>台北二（104）</td><td>A1</td><td>香蕉</td><td>NT$ 42.70/kg</td><td>1,000 kg</td><td>有效</td></tr></table>").encode()
+        r=historical_crop(raw)
+        self.assertEqual(r[0]["交易日期"],"2026-11-08")
+        self.assertEqual(r[0]["status"],"HISTORICAL_THIRD_PARTY")
 if __name__=="__main__":unittest.main()
