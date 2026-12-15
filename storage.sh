@@ -39,8 +39,8 @@ case "${1:-}" in
       fail 'Storage authorization secret is absent.'
     printf '%s\n' "$LAB_DRIVE_RCLONE_CONFIG" >"$cfg"
     unset LAB_DRIVE_RCLONE_CONFIG
-    # Accept only a dedicated, unencrypted Drive OAuth configuration.
-    python - "$cfg" >/dev/null 2>&1 <<'PY' || fail 'Storage configuration is invalid.'
+    # Accept only a dedicated, unencrypted Drive configuration.
+    python - "$cfg" "$RUNNER_TEMP/lab-sa.json" >/dev/null 2>&1 <<'PY' || fail 'Storage configuration is invalid.'
 import configparser, sys
 p = configparser.ConfigParser(interpolation=None)
 with open(sys.argv[1], encoding="utf-8") as f:
@@ -50,6 +50,14 @@ assert p["labdrive"].get("type") == "drive"
 assert p["labdrive"].get("token") or p["labdrive"].get("service_account_credentials")
 assert not p["labdrive"].get("team_drive")
 assert not p["labdrive"].get("service_account_file")
+sa = p["labdrive"].get("service_account_credentials")
+if sa:
+    with open(sys.argv[2], "w", encoding="utf-8") as sf:
+        sf.write(sa)
+    del p["labdrive"]["service_account_credentials"]
+    p["labdrive"]["service_account_file"] = sys.argv[2]
+    with open(sys.argv[1], "w", encoding="utf-8") as f:
+        p.write(f)
 PY
     remote mkdir labdrive:state/latest ||
       fail 'Storage access or folder creation failed.'
