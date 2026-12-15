@@ -14,7 +14,7 @@ class Extractor:
         # Never ask a small model to reproduce exact evidence or invent numbers.
         # The model can only select an existing source-grounded literal candidate.
         from core.literal_rules import enumerate_candidates
-        candidates=enumerate_candidates(text)
+        candidates=enumerate_candidates(text,limit=12)
         if not candidates:return []
         chosen=[]
         for i,obj in enumerate(candidates):

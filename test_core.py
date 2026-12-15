@@ -593,4 +593,26 @@ class LiteralAndRateTests(unittest.TestCase):
         out=enumerate_candidates(t)
         self.assertEqual([x["effect"] for x in out],["deny","require"])
         self.assertTrue(all(validate(x,t)["status"]=="UNKNOWN" for x in out))
+class LiteralBackfillTests(unittest.TestCase):
+    def test_exchange_requires_literal_resources(self):
+        from core.action_proposals import enumerate_exchanges
+        out=list(enumerate_exchanges("甲點數100點可兌換乙點數50點。"))
+        self.assertEqual(len(out),1)
+        self.assertEqual(out[0]["output"]["amount"],"50")
+        self.assertEqual(list(enumerate_exchanges("甲點數100點不得兌換乙點數50點。")),[])
+        self.assertEqual(list(enumerate_exchanges("點數可兌換現金。")),[])
+    def test_model_independent_backfill_is_incremental(self):
+        from core.semantic_batch import setup
+        from core.semantic_queue import enqueue,refresh_literal_scan
+        with tempfile.TemporaryDirectory() as d:
+            c=connect(Path(d)/"literal.sqlite");setup(c)
+            source(c,"public:fixture","https://example.org","bank")
+            doc,_=document(c,"public:fixture","a",{"v":1},"h")
+            section(c,doc,"body","申請人不得轉讓點數。甲點數100點可兌換乙點數50點。")
+            enqueue(c)
+            r=refresh_literal_scan(c)
+            self.assertEqual(r["new_rule_candidates"],1)
+            self.assertEqual(r["new_exchange_candidates"],1)
+            self.assertEqual(refresh_literal_scan(c)["scanned_sections"],0)
+            c.close()
 if __name__=="__main__":unittest.main()

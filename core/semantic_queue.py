@@ -11,6 +11,7 @@ CREATE TABLE IF NOT EXISTS semantic_queue(section_id TEXT PRIMARY KEY REFERENCES
 CREATE TABLE IF NOT EXISTS semantic_candidates(id TEXT PRIMARY KEY,section_id TEXT NOT NULL REFERENCES document_sections(id),evidence_id TEXT NOT NULL REFERENCES evidence(id),extractor TEXT NOT NULL,payload TEXT NOT NULL,status TEXT NOT NULL,created_at TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS semantic_queue_pending ON semantic_queue(status,priority DESC,section_id);
 CREATE INDEX IF NOT EXISTS semantic_candidates_section ON semantic_candidates(section_id);
+CREATE TABLE IF NOT EXISTS literal_scan_state(section_id TEXT PRIMARY KEY REFERENCES document_sections(id),version INTEGER NOT NULL,scanned_at TEXT NOT NULL);
 """
 FACT=re.compile(r"^[a-z][a-z0-9_]{0,63}$")
 MARKERS=re.compile(r"不得|應|得|但書|除.{0,60}外|為限|以上|以下|期限|資格|回饋|補助|給付|繳納|兌換|換購|換發|轉換|折抵")
@@ -80,6 +81,8 @@ def compile_candidate(obj,namespace):
 
 def store(c,sec,doc,locator,text,candidate,extractor):
     obj=validate(candidate,text);rid=digest([sec,extractor,obj])
+    previous=c.execute("SELECT id FROM semantic_candidates WHERE section_id=? AND payload=?",(sec,canonical(obj))).fetchone()
+    if previous:return previous[0]
     ev=evidence(c,doc,locator+":"+str(obj["offset"]),obj["quote"],sec)
     c.execute("INSERT OR IGNORE INTO semantic_candidates VALUES(?,?,?,?,?,'UNKNOWN',?)",(rid,sec,ev,extractor,canonical(obj),now()))
     return rid
@@ -96,6 +99,30 @@ def deterministic_pass(c,limit=20000):
             except (ValueError,ZeroDivisionError):continue
         c.execute("UPDATE semantic_queue SET status='MODEL_PENDING',updated_at=? WHERE section_id=?",(now(),sec))
     return {"processed":len(rows),"proposals":made}
+
+def refresh_literal_scan(c,limit=20000):
+    """Versioned backfill independent of the model queue. Never reset model attempts."""
+    from core.literal_rules import enumerate_candidates
+    from core.action_proposals import add,enumerate_exchanges
+    rows=c.execute("""SELECT q.section_id,s.document_id,s.locator,s.text FROM semantic_queue q
+       JOIN document_sections s ON s.id=q.section_id JOIN documents d ON d.id=s.document_id
+       JOIN sources x ON x.id=d.source_id LEFT JOIN literal_scan_state v ON v.section_id=q.section_id
+       WHERE COALESCE(v.version,0)<2 AND d.system_to IS NULL AND x.status='FETCHED'
+       AND (d.source_id NOT IN ('law','order') OR EXISTS(SELECT 1 FROM laws l WHERE l.latest_document_id=d.id AND l.status='LISTED'))
+       ORDER BY q.priority DESC,q.section_id LIMIT ?""",(limit,)).fetchall()
+    candidates=exchanges=0
+    before=c.execute("SELECT count(*) FROM semantic_candidates").fetchone()[0]
+    before_actions=c.execute("SELECT count(*) FROM action_proposals").fetchone()[0]
+    for sec,doc,loc,text in rows:
+        for obj in enumerate_candidates(text):
+            store(c,sec,doc,loc,text,obj,"explicit_literal_v2");candidates+=1
+        for obj in enumerate_exchanges(text):
+            add(c,sec,doc,loc,text,obj,"explicit_exchange_v2");exchanges+=1
+        c.execute("INSERT OR REPLACE INTO literal_scan_state VALUES(?,2,?)",(sec,now()))
+    return {"scanned_sections":len(rows),"candidate_observations":candidates,"exchange_observations":exchanges,
+            "new_rule_candidates":c.execute("SELECT count(*) FROM semantic_candidates").fetchone()[0]-before,
+            "new_exchange_candidates":c.execute("SELECT count(*) FROM action_proposals").fetchone()[0]-before_actions,
+            "version":2,"scope":"literal candidate backfill; full semantic and applicability review not established"}
 
 def local_model_pass(c,limit=0):
     if limit<=0:return {"status":"DISABLED_FOR_RUN","processed":0}
@@ -145,7 +172,7 @@ def local_model_pass(c,limit=0):
 
 def run(c,run_id,record,model_limit=0):
     from core.action_proposals import DDL as ACTION_PROPOSAL_DDL
-    c.executescript(DDL);c.executescript(ACTION_PROPOSAL_DDL);queued=enqueue(c);d=deterministic_pass(c);m=local_model_pass(c,model_limit)
+    c.executescript(DDL);c.executescript(ACTION_PROPOSAL_DDL);queued=enqueue(c);d=deterministic_pass(c);backfill=refresh_literal_scan(c);m=local_model_pass(c,model_limit)
     rows=c.execute("""SELECT p.id,p.payload,p.evidence_id,s.text FROM semantic_candidates p
        JOIN document_sections s ON s.id=p.section_id JOIN documents d ON d.id=s.document_id
        WHERE d.system_to IS NULL AND EXISTS(SELECT 1 FROM sources x WHERE x.id=d.source_id AND x.status='FETCHED') AND (d.source_id NOT IN ('law','order') OR EXISTS(SELECT 1 FROM laws l WHERE l.latest_document_id=d.id AND l.status='LISTED')) ORDER BY p.id""").fetchall()
@@ -164,7 +191,7 @@ def run(c,run_id,record,model_limit=0):
         checks.append(record(c,run_id,"semantic_proposals",str(offset//128),s,"UNSAT",evs,"guarded candidate compilation only; no applicability or legal accuracy certified"))
     status_counts=dict(c.execute("SELECT status,count(*) FROM semantic_queue GROUP BY status"))
     result={"status":"PARTIAL_Z3" if checks and not rejected and all(x["matched"] for x in checks) else "FAILED","new_queue":queued,
-            "deterministic":d,"local_model":m,"queue":status_counts,"candidate_count":len(rows),"rejected":rejected,"checks":checks,
+            "deterministic":d,"literal_backfill":backfill,"local_model":m,"queue":status_counts,"candidate_count":len(rows),"rejected":rejected,"checks":checks,
             "missing":"reviewed semantic applicability, full exceptions and complete real action mapping"}
     task(c,run_id,"semantic_extraction","INCOMPLETE",result)
     return result

@@ -42,6 +42,29 @@ def validate(obj,text):
     if norm(obj["input"]["label"])==norm(obj["output"]["label"]) and obj["input"]["unit"]==obj["output"]["unit"]:raise ValueError("same resource conversion")
     return {**obj,"offset":text.index(quote),"status":"UNKNOWN"}
 
+def enumerate_exchanges(text):
+    """Strict literal exchange grammar. Never infer a cash equivalence or redemption."""
+    number=r"(?:[0-9]{1,12}(?:\.[0-9]{1,6})?|"+NUM+r")"
+    unit=r"(元|點|哩|張|份|個|件|股|公斤|公克|次)"
+    # Two explicitly labelled and quantified resources with an affirmative verb.
+    # A long clause, multiple verbs or qualifiers is left for review, not guessed.
+    pattern=re.compile(r"^([\u4e00-\u9fffA-Za-z][\u4e00-\u9fffA-Za-z]{1,24}?)\s*("+number+r")\s*"+unit+r"\s*(?:可|得)?(兌換|換購|換發|轉換|折抵)\s*([\u4e00-\u9fffA-Za-z][\u4e00-\u9fffA-Za-z]{1,24}?)\s*("+number+r")\s*"+unit+r"[。；]?$")
+    for part in re.finditer(r"[^。；\n]+[。；]?",text):
+        quote=part.group().strip()
+        if UNSAFE_SCOPE.search(quote) or re.search(r"不得|不可|禁止|未滿|以上|以下|至少|最高|僅限|除外|不得超過",quote):continue
+        m=pattern.fullmatch(quote)
+        if not m:continue
+        left,n1,u1,verb,right,n2,u2=m.groups()
+        def amount(x):
+            if re.fullmatch(r"\d+(?:\.\d+)?",x):return x
+            return str(cnint(x))
+        try:
+            obj={"quote":quote,"verb":verb,"input":{"label":left,"amount":amount(n1),"unit":u1},
+                 "output":{"label":right,"amount":amount(n2),"unit":u2},"conditions":[],"exceptions":[]}
+            validate(obj,text)
+        except (ValueError,ZeroDivisionError):continue
+        yield obj
+
 def resource(source_id,item):
     # Currency remains issuer-scoped until a separately evidenced transfer is available.
     label=norm(item["label"]);unit=item["unit"]
@@ -51,6 +74,8 @@ def resource(source_id,item):
 
 def add(c,sec,doc,loc,text,obj,extractor):
     valid=validate(obj,text);pid=digest([sec,extractor,valid])
+    previous=c.execute("SELECT id FROM action_proposals WHERE section_id=? AND payload=?",(sec,canonical(valid))).fetchone()
+    if previous:return previous[0]
     ev=evidence(c,doc,loc+":"+str(valid["offset"]),valid["quote"],sec)
     c.execute("INSERT OR IGNORE INTO action_proposals VALUES(?,?,?,?,?,?,'UNKNOWN',NULL)",(pid,sec,ev,canonical(valid),extractor,now()))
     return pid
