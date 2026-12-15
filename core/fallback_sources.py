@@ -34,15 +34,18 @@ def historical_crop(raw):
 
 def deposit_rows(raw):
     soup=BeautifulSoup(raw,"html.parser");text=" ".join(soup.stripped_strings)
-    m=re.search(r"(?:Quoted Date|Quoted Time|掛牌日期|掛牌時間)[：:]?\s*(20\d{2}/\d{1,2}/\d{1,2})",text,re.I)
+    m=re.search(r"(?:Quoted\s+Date|Quoted\s+Time|掛牌日期|掛牌時間)\s*[：:]?\s*(20\d{2}[/.-]\d{1,2}[/.-]\d{1,2})",text,re.I)
     if not m:raise ValueError("no quote date")
-    dt=date(*map(int,m.group(1).split("/"))).isoformat()
+    dt=date(*map(int,re.split(r"[/.-]",m.group(1)))).isoformat()
     wanted={"Demand Deposits":"demand","Demand Savings Deposits":"savings","活期存款":"demand","活期儲蓄存款":"savings"}
     out={}
     for tr in soup.select("tr"):
-        cs=[x.get_text(" ",strip=True) for x in tr.find_all(["th","td"],recursive=False)]
+        cs=[re.sub(r"\s+"," ",x.get_text(" ",strip=True)).strip() for x in tr.find_all(["th","td"],recursive=False)]
+        cs=[x for x in cs if x]
         if len(cs)<2 or cs[0] not in wanted:continue
-        rate=F(cs[1].replace("%","").strip())/100
+        vals=[x for x in cs[1:] if re.fullmatch(r"[0-9]+(?:\.[0-9]+)?%?",x)]
+        if len(set(vals))!=1:continue
+        rate=F(vals[0].replace("%",""))/100
         if not 0<=rate<=1:raise ValueError("invalid rate")
         kind=wanted[cs[0]]
         if kind in out and out[kind]["annual_rate"]!=str(rate):raise ValueError("conflicting rates")

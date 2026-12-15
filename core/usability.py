@@ -426,6 +426,17 @@ def audit(c,run,report):
     result["credit_card"]=card_notice(c,run)
     result["bank_deposit"]=deposit(c,run,report)
     result["futures"]=futures(c,run,report)
+    from core.legal_numeric import store_caps,evaluate_caps
+    from core.cross_source import stock_tax,invoice_face_values
+    fresh_laws=all(report.get(k,{}).get("status")=="IMPORTED" for k in ("law","order"))
+    if fresh_laws:
+        result["legal_numeric_inventory"]=store_caps(c,run)
+        result["legal_numeric"]=evaluate_caps(c,run,record)
+        result["stock_tax_join"]=stock_tax(c,run,report,record,latest)
+        result["invoice_schedule"]=invoice_face_values(c,run,record)
+    else:
+        for k in ("legal_numeric","stock_tax_join","invoice_schedule"):
+            result[k]={"status":"FAILED","missing":"fresh statutory corpus"}
     result.setdefault("government_benefits",{"status":"FAILED","missing":"complete eligibility, current benefit funding, cost and repayment rules"})
     markets=report.get("markets",{})
     for venue in ("max","bitopro"):
@@ -433,7 +444,7 @@ def audit(c,run,report):
         usable=any(x.get("status") in ("SAT","UNSAT") for x in m.get("checks",[]) if not x.get("strict"))
         result["market_"+venue]={"status":"PARTIAL_Z3" if usable else "FAILED","rules":m.get("rules",0),"stored_rules_loaded":m.get("stored_rules_loaded",0),"checks":m.get("checks",[]),"missing":"complete fees, lot precision, applicable law, bank cash settlement and synchronous prices"}
     # No domain is certified completely usable by the partial diagnostic models.
-    statuses={k:v.get("status","INVENTORY_ONLY") for k,v in result.items() if isinstance(v,dict) and k!="source_errors"}
+    statuses={k:v.get("status","INVENTORY_ONLY") for k,v in result.items() if isinstance(v,dict) and k not in ("source_errors","legal_numeric_inventory")}
     result["acceptance"]={"domain_status":statuses,"fully_usable_domains":sum(v=="FULL_Z3" for v in statuses.values()),"partial_or_diagnostic_domains":sum(v in ("PARTIAL_Z3","DIAGNOSTIC_Z3") for v in statuses.values()),"failed_domains":sum(v=="FAILED" for v in statuses.values()),"criterion":"actual evidence-linked solver check plus complete decision-relevant terms required; partial models are not acceptance"}
     task(c,run,"z3_input_acceptance","INCOMPLETE",result["acceptance"])
     return result

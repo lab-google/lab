@@ -118,4 +118,46 @@ class FallbackSourcesTests(unittest.TestCase):
         r=historical_crop(raw)
         self.assertEqual(r[0]["交易日期"],"2026-11-08")
         self.assertEqual(r[0]["status"],"HISTORICAL_THIRD_PARTY")
+class LegalNumericTests(unittest.TestCase):
+    def test_number_and_source_bounds(self):
+        from core.legal_numeric import cnint,extract_bounds
+        self.assertEqual(cnint("二千四百萬元"[:-1]),24000000)
+        self.assertEqual(cnint("一億二千三百四十五萬六千七百八十九"),123456789)
+        self.assertEqual(cnint("１，２３４"),1234)
+        with self.assertRaises(ValueError):cnint("二三十")
+        t="但每一代徵人每年以新臺幣二千四百萬元為限。其餘另定。"
+        f=extract_bounds(t)[0]
+        self.assertEqual(f["limit"],24000000)
+        self.assertEqual(f["applicability"],"UNKNOWN")
+        self.assertEqual(t[f["start"]:f["end"]],f["quote"])
+        self.assertIn("每一代徵人",f["context"])
+        self.assertEqual(extract_bounds("以新臺幣一千元購買。"),[])
+    def test_guarded_facts_persist_and_reload(self):
+        import z3
+        from core.legal_numeric import store_caps,evaluate_caps
+        from core.usability import record
+        from core.rehydrate import reload_solver_models
+        with tempfile.TemporaryDirectory() as d:
+            c=connect(Path(d)/"x.sqlite");source(c,"law","https://example.org","law")
+            doc,_=document(c,"law","sample",{"x":1},"raw")
+            sec=section(c,doc,"1","每年以新臺幣五萬元為限。")
+            c.execute("INSERT INTO laws VALUES(?,?,?,?,?,?,?)",("l","law","sample","https://example.org",doc,"2026","LISTED"))
+            c.execute("INSERT INTO law_articles VALUES(?,?,?,?,?)",("a","l",doc,"第 1 條",sec))
+            self.assertEqual(store_caps(c,"x")["new"],1)
+            self.assertEqual(store_caps(c,"x")["new"],0)
+            x=evaluate_caps(c,"x",record)
+            self.assertEqual(x["guarded_facts_loaded"],1)
+            self.assertEqual(x["checks"][0]["status"],"UNSAT")
+            self.assertEqual(reload_solver_models(c,"x")["reloaded"],1)
+            check(c);c.close()
+    def test_tax_join_source(self):
+        from core.legal_numeric import tax_rule
+        with tempfile.TemporaryDirectory() as d:
+            c=connect(Path(d)/"x.sqlite");source(c,"law","https://example.org","law")
+            doc,_=document(c,"law","sample",{"x":1},"raw")
+            sec=section(c,doc,"2","公司發行之股票及表明股票權利之證書或憑證徵千分之三。")
+            c.execute("INSERT INTO laws VALUES(?,?,?,?,?,?,?)",("l","law","證券交易稅條例","https://example.org",doc,"2026","LISTED"))
+            c.execute("INSERT INTO law_articles VALUES(?,?,?,?,?)",("a","l",doc,"第 2 條",sec))
+            self.assertEqual(tax_rule(c)["rate"],F(3,1000))
+            c.close()
 if __name__=="__main__":unittest.main()
