@@ -564,10 +564,16 @@ class DailyResearchTraceTests(unittest.TestCase):
                 ("prior","r1","SAT","","{}"),("now","r2","UNSAT","","{}")])
             report={"temporal_planner":{"action_count":2,"horizon":6},"bank":{"status":"FAILED","error":"ConnectTimeout"},
                     "bad":{"status":"FAILED","error":"https://example.org/?secret=hidden"}}
-            with patch("core.opportunity_verifier.summary",return_value={"verified_bounded_models":0}),patch.dict("os.environ",{"GITHUB_SHA":"tested-sha"}):
-                write(c,"r2",report,d)
+            c.execute("INSERT INTO opportunities VALUES (?,?,?,?,?,?)",("bounded","r2","VERIFIED_BOUNDED_MODEL","100","1","{}"))
+            with patch.dict("os.environ",{"GITHUB_SHA":"tested-sha"}):
+                emitted=write(c,"r2",report,d)
+            from core.opportunity_verifier import summary
+            self.assertEqual(summary(c,"r2")["confirmed_profit_count"],0)
             result=json.loads((Path(d)/"daily_research.json").read_text())
             data=result["provenance"]
+            self.assertEqual(emitted["provenance"],data)
+            self.assertEqual(result["verified_bounded_models"],1)
+            self.assertEqual(result["confirmed_real_profit"],0)
             self.assertNotEqual(active,data["data_version"])
             self.assertEqual(trace(c,"r3",{})["data_version"],data["data_version"])
             self.assertEqual(data["active_source_documents"],1)

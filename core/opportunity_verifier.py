@@ -97,7 +97,8 @@ def persist(c,oid,verification):
     return verification
 
 def summary(c,run):
+    """This pipeline verifies bounded models, never realized cash flows."""
     c.execute(DDL.strip().rstrip(";"))
     return {"verified_bounded_models":c.execute("SELECT count(*) FROM opportunities WHERE run_id=? AND status='VERIFIED_BOUNDED_MODEL'",(run,)).fetchone()[0],
             "conditional_candidates":c.execute("SELECT count(*) FROM opportunities WHERE run_id=? AND status='CONDITIONAL'",(run,)).fetchone()[0],
-            "real_transactions_executed":0}
+            "real_transactions_executed":0,"confirmed_profit_count":0}

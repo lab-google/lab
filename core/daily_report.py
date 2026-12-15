@@ -33,7 +33,7 @@ def write(c,run,report,out):
     from core.opportunity_verifier import summary as opportunity_summary
     verified=opportunity_summary(c,run)
     provenance=trace(c,run,report)
-    result={"run":run,"commit":os.environ.get("GITHUB_SHA","LOCAL_UNKNOWN"),"provenance":provenance,"changes":report.get("changes",{}),"evidence_gap_research":report.get("evidence_gap_research",{}),"semantic_coverage":report.get("semantic_coverage",{}),"generated_at":now(),"status":"INCOMPLETE","confirmed_real_profit":0,"verified_bounded_models":verified["verified_bounded_models"],
+    result={"run":run,"commit":os.environ.get("GITHUB_SHA","LOCAL_UNKNOWN"),"provenance":provenance,"changes":report.get("changes",{}),"evidence_gap_research":report.get("evidence_gap_research",{}),"semantic_coverage":report.get("semantic_coverage",{}),"generated_at":now(),"status":"INCOMPLETE","confirmed_real_profit":verified["confirmed_profit_count"],"verified_bounded_models":verified["verified_bounded_models"],
             "conditional_candidates_this_run":fresh,"invalidated_query_count":invalidated,
             "active_rule_records":current,"historical_rule_records":hist,
             "source_coverage":report.get("source_coverage",{}),"domain_status":audit.get("acceptance",{}).get("domain_status",{}),
@@ -48,10 +48,10 @@ def write(c,run,report,out):
            "Planner scope: "+canonical(provenance["planner_scope"]),
            "Current-run solver outcomes: "+canonical(provenance["current_run_solver_outcomes"]),
            "Failed source categories: "+canonical(provenance["failed_sources"]),"",
-           "Real transactions executed: 0","Verified bounded models: "+str(verified["verified_bounded_models"]),"Conditional candidates: "+str(fresh),"","| Domain | Status | Missing |","| --- | --- | --- |"]
+           "Real transactions executed: "+str(verified["real_transactions_executed"]),"Verified bounded models: "+str(verified["verified_bounded_models"]),"Conditional candidates: "+str(fresh),"","| Domain | Status | Missing |","| --- | --- | --- |"]
     for k,v in sorted(result["domain_status"].items()):
         missing=str(result["missing"].get(k,"—")).replace("|","/").replace("\n"," ")
         lines.append("| "+k+" | "+v+" | "+missing+" |")
     lines.extend(["","Observed changes: "+canonical(result["changes"].get("counts",{})),"","Invalidated queries: "+str(invalidated),"","No incomplete model is a confirmed commercial opportunity."])
     (out/"daily_research.md").write_text("\n".join(lines)+"\n",encoding="utf-8")
-    return {"status":"WRITTEN","conditional_candidates":fresh,"invalidated_query_count":invalidated}
+    return {"status":"WRITTEN","conditional_candidates":fresh,"invalidated_query_count":invalidated,"provenance":provenance}

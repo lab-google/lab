@@ -303,7 +303,7 @@ def main():
     report["daily_research"]=write_daily(c,run,report,OUT)
     from core.opportunity_verifier import summary as opportunity_summary
     verification=opportunity_summary(c,run)
-    result={"run":run,"commit":os.environ.get("GITHUB_SHA","LOCAL_UNKNOWN"),"sources":report,"before":before,"after":counts(c),"confirmed_profit_count":verification["verified_bounded_models"],"opportunity_verification":verification,"integrity":"ok","limitations":["law corpus indexed; only explicitly tested partial statutory predicates compiled","entry pages are not complete rules","market sample is gross conditional analysis, not bank cash","no complete cross-domain or legal validation"]}
+    result={"run":run,"commit":os.environ.get("GITHUB_SHA","LOCAL_UNKNOWN"),"sources":report,"before":before,"after":counts(c),"confirmed_profit_count":verification["confirmed_profit_count"],"opportunity_verification":verification,"integrity":"ok","limitations":["law corpus indexed; only explicitly tested partial statutory predicates compiled","entry pages are not complete rules","market sample is gross conditional analysis, not bank cash","no complete cross-domain or legal validation"]}
     c.close()
     (OUT/"database_report.json").write_text(json.dumps(result,ensure_ascii=False,indent=2),encoding="utf-8")
     print("DATABASE_RESULT "+canonical(result),flush=True)
