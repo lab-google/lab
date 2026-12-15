@@ -61,3 +61,36 @@ class CBCTermDepositsTests(unittest.TestCase):
             self.assertEqual(reload_solver_models(c,"term-test")["reloaded"],3)
             self.assertEqual(c.execute("SELECT raw_sha256 FROM documents WHERE id=?",(latest(c,"bank_deposit_cbc"),)).fetchone(),(h,))
             check(c)
+
+    def test_overlapping_labels_keep_ambiguous_rates_without_inventing_priority(self):
+        data=make([row(lower="00090",upper="00120",label="3月",rate="00200"),
+                   row(lower="00120",upper="00150",label="4月",rate="00100"),
+                   row(lower="00091",upper="00110",label="另一3月",rate="00200"),
+                   row("定期儲蓄存款","40","00120","00150","4月",rate="00900")])
+        h=digest(data)
+        with tempfile.TemporaryDirectory() as d:
+            db=Path(d)/"proof.sqlite"
+            c=connect(db)
+            source(c,"bank_deposit_cbc",URL,"finance")
+            report={"bank_deposit_cbc":index(c,"bank_deposit_cbc",data,h)}
+            out=evaluate(c,"overlap",report,record,latest,as_of=date(2026,12,15))
+            result=out["term_overlap"]
+            self.assertEqual(result["same_rate_intervals"],1)
+            [issue]=result["ambiguous_intervals"]
+            self.assertEqual((issue["status"],issue["term_start_field"],issue["term_end_field"]),("AMBIGUOUS_TERM_RATE",120,120))
+            self.assertEqual({(a["label"],a["annual_rate"]) for a in issue["alternatives"]},{("3月","1/500"),("4月","1/1000")})
+            self.assertTrue(all(x["matched"] and not x["executable_profit"] and len(x["evidence"])==2 for x in result["checks"]))
+            c.commit();c.close()
+            with connect(db) as saved:
+                self.assertEqual(reload_solver_models(saved,"overlap")["reloaded"],len(out["checks"])+2)
+
+    def test_only_matching_product_and_mode_can_overlap(self):
+        data=make([row(rate="00100",floating="00050"),
+                   row("定期儲蓄存款","40","00030","00059","1月",rate="00900")])
+        h=digest(data)
+        with tempfile.TemporaryDirectory() as d:
+            c=connect(Path(d)/"proof.sqlite")
+            source(c,"bank_deposit_cbc",URL,"finance")
+            report={"bank_deposit_cbc":index(c,"bank_deposit_cbc",data,h)}
+            out=evaluate(c,"separate-products",report,record,latest,as_of=date(2026,12,15))
+            self.assertEqual(out["term_overlap"],{"same_rate_intervals":0,"ambiguous_intervals":[],"checks":[]})
