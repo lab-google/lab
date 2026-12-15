@@ -175,7 +175,18 @@ def bank(c,run):
         a,b=row["buy"],row["sell"];d=F(b["bid"])-F(a["ask"])
         gain=z3.Real("difference");s=z3.Solver();s.add(gain==q(d),gain>0)
         checks.append(record(c,run,"fx",row["currency"]+":"+row["kind"],s,"SAT" if d>0 else "UNSAT",[a["evidence_id"],b["evidence_id"]],"quoted difference only; time, transfer and transaction costs unverified"))
-    term=lab.evaluate_terms(texts,datetime.now(ZoneInfo("Asia/Taipei")).date(),lab.best_choice)
+    from core.bank_adapter import rendered_terms,parse_offer
+    from pathlib import Path
+    candidates={sid:lab.SOURCES[sid][1] for sid in ("s09","s10","s11","s12") if len(texts.get(sid,""))<150 or "活動期間" not in texts.get(sid,"")}
+    rendered=rendered_terms(candidates,Path("out/bank/rendered"))
+    for sid,r in rendered.items():
+        key="bank:"+sid
+        source(c,key,r["url"],"bank")
+        doc,new=document(c,key,"rendered",r["sha256"],r["sha256"],{"method":r["method"]})
+        texts[sid]=lab.compact(r["text"]);docs[sid]=doc
+        if new:section(c,doc,"normalized_text",texts[sid])
+    today=datetime.now(ZoneInfo("Asia/Taipei")).date()
+    term=lab.evaluate_terms(texts,today,lab.best_choice)
     offer_checks=[];eligible=[]
     for row in term["offers"]:
         if row.get("status")!="CONDITIONAL":continue
@@ -185,6 +196,20 @@ def bank(c,run):
         sec=c.execute("SELECT id FROM document_sections WHERE document_id=? AND locator='normalized_text'",(doc,)).fetchone()
         ev=evidence(c,doc,"normalized_text",canonical(evs),sec[0] if sec else None)
         eligible.append((row,ev))
+    # A source-specific strict parser can fail while a narrower clause is still useful.
+    # Preserve partial scope and unknown cost instead of manufacturing a complete offer.
+    existing={r["source"] for r,_ in eligible}
+    partial=[]
+    for sid in ("s09","s10","s11","s12"):
+        if sid in existing or sid not in docs:continue
+        row=parse_offer(texts.get(sid,""),today)
+        if row["status"]!="PARTIAL":continue
+        text=texts[sid];doc=docs[sid]
+        if not all(text[x["start"]:x["end"]]==x["text"] for x in row["spans"].values()):continue
+        sec=c.execute("SELECT id FROM document_sections WHERE document_id=? AND locator='normalized_text'",(doc,)).fetchone()
+        ev=partial_rule(c,doc,sec[0] if sec else None,"normalized_text","bank_offer",row,["one_time","mutually_exclusive","unknown_cost"])
+        partial.append((row,ev))
+        eligible.append(({"source":sid,"amount":row["amount"],"net_before_tax":None},ev))
     if eligible:
         picks=[z3.Bool("offer_"+str(i)) for i in range(len(eligible))]
         s=z3.Solver();s.add(z3.Sum([z3.If(x,1,0) for x in picks])<=1,z3.Sum([z3.If(x,1,0) for x in picks])>=2)
@@ -194,8 +219,40 @@ def bank(c,run):
             flags=[z3.Bool("known_"+str(i)) for i in range(len(known))]
             s=z3.Solver();s.add(z3.Sum([z3.If(x,1,0) for x in flags])<=1,z3.Sum([z3.If(x,r["net_before_tax"],0) for x,(r,_) in zip(flags,known)])>0)
             offer_checks.append(record(c,run,"bank","positive_direct_cost_bound",s,"SAT" if max(r["net_before_tax"] for r,_ in known)>0 else "UNSAT",[ev for _,ev in known],"conditional direct-cost comparison; no confirmed net profit"))
-    return {"fx":{"status":"DIAGNOSTIC_Z3" if checks and all(x["matched"] for x in checks) else "FAILED","quotes":len(records),"comparisons":fx["comparisons"],"checks":checks},
-            "bank":{"status":"PARTIAL_Z3" if offer_checks and all(x["matched"] for x in offer_checks) else "FAILED","offers_parsed":len(eligible),"checks":offer_checks,"missing":"complete actual qualifying costs, eligibility, settlement and tax"},"source_errors":errors}
+    # Z3 consumes actual bid/ask rates and chooses the two source records itself.
+    # This is a relaxed gross quoted-price model, not executable cash profit.
+    grouped=defaultdict(list)
+    for row in records:grouped[(row["currency"],row["kind"])].append(row)
+    joint=[]
+    for (currency,kind),rs in grouped.items():
+        if len({r["source"] for r in rs})<2:continue
+        buy,sell=z3.Ints("buy sell");quantity,gross=z3.Reals("quantity gross")
+        s=z3.Solver();s.add(quantity>0,quantity<=100000)
+        options=[]
+        for i,a in enumerate(rs):
+            for j,b in enumerate(rs):
+                if a["source"]==b["source"]:continue
+                options.append(z3.And(buy==i,sell==j,quantity*q(F(a["ask"]))<=10000,gross==quantity*q(F(b["bid"])-F(a["ask"]))))
+        if not options:continue
+        s.add(z3.Or(*options),gross>0)
+        expected="SAT" if any(F(b["bid"])>F(a["ask"]) for a in rs for b in rs if a["source"]!=b["source"]) else "UNSAT"
+        joint.append(record(c,run,"fx_joint",currency+":"+kind,s,expected,[r["evidence_id"] for r in rs],"solver chooses both institutions and quantity; hypothetical principal 10000 TWD, transfer and actual fees unknown"))
+    subsidy=lab.evaluate_rules(texts)
+    benefits={"status":"FAILED","missing":"complete actual subsidy conditions and costs"}
+    if subsidy.get("status")=="CONDITIONAL_COST_REDUCTION_BOUND" and all(k in docs for k in ("s05","s06","s07")):
+        # Only the cost reduction bound and explicit compatibility are modeled.
+        evs=[]
+        for sid in ("s05","s06","s07"):
+            doc=docs[sid];sec=c.execute("SELECT id,text FROM document_sections WHERE document_id=? AND locator='normalized_text'",(doc,)).fetchone()
+            if sec:evs.append(evidence(c,doc,"normalized_text",sec[1],sec[0]))
+        if len(evs)==3:
+            a,b=subsidy["amounts_twd"];x,y=z3.Bools("subsidy tax_reduction")
+            total=z3.Int("upper_bound")
+            s=z3.Solver();s.add(total==z3.If(x,a,0)+z3.If(y,b,0),total>a+b)
+            z=record(c,run,"government_benefits","combined_upper_bound",s,"UNSAT",evs,"genuine eligible purchase cost-reduction upper bound; no cash profit")
+            benefits={"status":"PARTIAL_Z3" if z["matched"] else "FAILED","checks":[z],"missing":"actual purchase price, eligibility, available program budget and payment"}
+    return {"government_benefits":benefits,"fx":{"status":"DIAGNOSTIC_Z3" if checks and joint and all(x["matched"] for x in checks+joint) else "FAILED","quotes":len(records),"comparisons":fx["comparisons"],"checks":checks+joint},
+            "bank":{"status":"PARTIAL_Z3" if offer_checks and all(x["matched"] for x in offer_checks) else "FAILED","offers_parsed":len(eligible),"partial_offers":len(partial),"rendered_pages":len(rendered),"checks":offer_checks,"missing":"complete actual qualifying costs, eligibility, settlement and tax"},"source_errors":errors}
 
 def stock(c,run,source_report):
     if source_report.get("status")!="OBSERVED":return {"status":"FAILED","missing":"stock rows"}
@@ -317,7 +374,7 @@ def audit(c,run,report):
     result["payment"]=explicit_terms(c,run,"payment","payment_law",r"對於以信用卡儲值之款項，限供代理收付實質交易款項使用，不得進\s*行國內外小額匯兌、提領、借貸款項及繳納信用卡帳款",["credit_funded_withdrawal","credit_funded_remittance","credit_funded_lending","credit_funded_card_payment"])
     result["credit_card"]=explicit_terms(c,run,"credit_card","credit_law",r"發卡機構不得因提供信用卡預借現金功能而提高或另行核給持卡人信用額度",["increased_credit_due_to_cash_advance"])
     result["futures"]=futures(c,run,report)
-    result["government_benefits"]={"status":"FAILED","missing":"complete eligibility, current benefit funding, cost and repayment rules"}
+    result.setdefault("government_benefits",{"status":"FAILED","missing":"complete eligibility, current benefit funding, cost and repayment rules"})
     markets=report.get("markets",{})
     for venue in ("max","bitopro"):
         m=markets.get(venue,{})

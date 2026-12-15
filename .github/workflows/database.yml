@@ -35,6 +35,7 @@ jobs:
           sudo apt-get install -y rclone
           bash -n database_store.sh
           python -m unittest -v test_core
+          python -m playwright install --with-deps chromium || echo "Browser fallback unavailable; affected sources remain failed"
       - name: Serialize legacy database runs
         env:
           GH_TOKEN: ${{ github.token }}

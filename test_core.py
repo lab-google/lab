@@ -97,4 +97,14 @@ class ReloadTests(unittest.TestCase):
             c=connect(Path(d)/"m.sqlite")
             self.assertEqual(reload_solver_models(c,"unit")["reloaded"],1)
             c.close()
+class BankTermsTests(unittest.TestCase):
+    def test_explicit_partial_terms(self):
+        from core.bank_adapter import parse_offer
+        from datetime import date
+        text="活動期間：2026/12/1~2026/12/31首次成功開戶且不限金額成功付款1次即可獲得新台幣300元現金回饋。不得與其他樂天國際銀行新戶活動併用。成功付款次數不包含「儲值」、「提領」"
+        r=parse_offer(text,date(2026,12,15))
+        self.assertEqual(r["status"],"PARTIAL")
+        self.assertIsNone(r["cost"])
+        self.assertTrue(all(text[x["start"]:x["end"]]==x["text"] for x in r["spans"].values()))
+        self.assertEqual(parse_offer(text,date(2027,1,1))["status"],"EXPIRED_OR_FUTURE")
 if __name__=="__main__":unittest.main()
