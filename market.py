@@ -14,7 +14,7 @@ from urllib.parse import urlsplit, urljoin
 
 import requests
 from bs4 import BeautifulSoup
-from engine import Edge, assess
+from engine import Edge, assess, enumerate_paths, solve
 
 OUT=Path("out")
 STATE=Path("state/catalog.json")
@@ -156,6 +156,31 @@ def book(row):
         return meta,None
 
 def fee_source(venue):
+    # Public structured fee schedules, no account endpoint or access circumvention.
+    url="https://max-api.maicoin.com/api/v2/vip_levels" if venue=="max" else B+"/provisioning/limitations-and-fees"
+    meta,raw=request(url,"fee_schedule");data=load(meta,raw)
+    try:
+        if venue=="max":
+            rows=data if isinstance(data,list) else data.get("data",data.get("vip_levels",[]))
+            candidates=[x for x in rows if str(x.get("level",x.get("vip_level",x.get("rank",x.get("id")))))=="0" and "taker_fee" in x]
+            field="taker_fee"
+        else:
+            d=data.get("data",data)
+            rows=d["tradingFeeRate"]
+            candidates=[x for x in rows if str(x.get("rank",x.get("level")))=="0" and "takerFee" in x]
+            field="takerFee"
+        if len(candidates)==1:
+            row=candidates[0];f=F(str(row[field]))
+            if 0<f<F("0.02"):
+                meta.update(status="PARSED",evidence={"tier":row,"field":field},fee_rate=str(f))
+                return [meta],f
+    except (TypeError,KeyError,AttributeError,ValueError):
+        pass
+    if meta["status"]=="FETCHED":meta["status"]="UNVERIFIED_TERMS"
+    html,f=fee_page(venue)
+    return [meta,html],f
+
+def fee_page(venue):
     meta,raw=request(FEES[venue],"fee_terms")
     if raw is None:return meta,None
     soup=BeautifulSoup(raw,"html.parser")
@@ -165,6 +190,12 @@ def fee_source(venue):
         if m:
             meta.update(status="PARSED",evidence=m.group(0),fee_rate=str(F(m.group(1))/100))
             return meta,F(m.group(1))/100
+    if venue=="bitopro":
+        m=re.search(r"VIP\s*0\s*<\s*[\d,]+\s*TWD\s*或\s*<\s*[\d,]+\s*BITO\s+([0-9.]+)%\s*/\s*([0-9.]+)%",t)
+        if m:
+            f=F(m.group(2))/100
+            meta.update(status="PARSED",evidence=m.group(0),fee_rate=str(f))
+            return meta,f
     # A rate without a verified tier, applicability and fee currency is not a usable rule.
     meta.update(status="UNVERIFIED_TERMS")
     return meta,None
@@ -176,18 +207,91 @@ def edges_from_books(venue,books,fee):
         bp,bn=b["bid"];ap,an=b["ask"]
         # BitoPro publishes minimum limit quantities; they are not assumed to
         # describe every market order. Use the minimum where explicitly known.
-        md=b["metadata"];minimum=F(str(md.get("minLimitBaseAmount") or "0"))
-        qmin=minimum*ap
+        md=b["metadata"]
+        minimum=F(str(md.get("minLimitBaseAmount") or md.get("min_base_amount") or "0"))
+        quote_min=F(str(md.get("min_quote_amount") or md.get("minMarketBuyQuoteAmount") or "0"))
+        qmin=max(minimum*ap,quote_min)
+        sellmin=max(minimum,quote_min/bp if venue=="max" else F(0))
+        digits=md.get("base_unit_precision") if venue=="max" else md.get("amountPrecision")
+        lot=F(1,10**int(digits)) if digits is not None and 0<=int(digits)<=18 else None
         # Fee mode is an output-deduction scenario, not proof of fee currency,
         # rounding, order-size precision, taxes or withdrawals.
         es.extend([
-            Edge(venue+":"+b["market"]+":sell",base,quote,bp,bn,b["evidence"],fee,minimum),
-            Edge(venue+":"+b["market"]+":buy",quote,base,1/ap,ap*an,b["evidence"],fee,qmin)])
+            Edge(venue+":"+b["market"]+":sell",base,quote,bp,bn,b["evidence"],fee,sellmin,lot_in=lot),
+            Edge(venue+":"+b["market"]+":buy",quote,base,1/ap,ap*an,b["evidence"],fee,qmin,lot_out=lot)])
     return es
+
+def withdrawal_source(venue):
+    url=M+"/currencies" if venue=="max" else B+"/provisioning/currencies"
+    meta,raw=request(url,"currency_rules");data=load(meta,raw)
+    try:
+        rows=data if isinstance(data,list) else data["data"]
+        rows=[x for x in rows if str(x.get("id",x.get("currency",x.get("code","")))).lower()=="twd"]
+        if len(rows)!=1:raise ValueError("TWD not unique")
+        row=rows[0]
+        if venue=="max":
+            ns=row.get("networks",[])
+            candidates=ns if ns else [row]
+            values={(str(x["withdrawal_fee"]),str(x["min_withdrawal_amount"])) for x in candidates
+                    if "withdrawal_fee" in x and "min_withdrawal_amount" in x}
+        else:
+            values={(str(row["withdrawFee"]),str(row["minWithdraw"]))}
+        if len(values)!=1:raise ValueError("ambiguous fee")
+        f,mi=map(F,next(iter(values)))
+        if f<0 or mi<0:raise ValueError("invalid withdrawal")
+        meta.update(status="PARSED",evidence=row,withdrawal_fee=str(f),min_withdrawal=str(mi))
+        return meta,f,mi
+    except (TypeError,KeyError,ValueError,AttributeError):
+        if meta["status"]=="FETCHED":meta["status"]="UNVERIFIED_TERMS"
+        return meta,None,None
+
+def epoch(x):
+    try:
+        a=float(x)
+        if a>1e12:a/=1000
+        return a if a>1e9 else None
+    except (TypeError,ValueError):return None
+
+def recheck_paths(venue,books,fee,withdrawal,withdraw_min):
+    metas=[];results=[];start=venue+":TWD";by_id={b["market"]:b for b in books}
+    paths,_,cut=enumerate_paths(edges_from_books(venue,books,fee),start,4)
+    paths=sorted((p for p in paths if p[0]>1),key=lambda p:p[0],reverse=True)
+    for factor,path in paths[:6]:
+        mids=list(dict.fromkeys(e.id.split(":")[1] for e in path))
+        with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
+            items=list(pool.map(book,[by_id[mid] for mid in mids]))
+        metas.extend(m for m,b in items);fresh=[b for m,b in items if b]
+        rec=dict(original_route=[e.id for e in path],original_gross_factor=str(factor),
+                 books=len(fresh),expected_books=len(mids),confirmed=0)
+        if len(fresh)!=len(mids):
+            rec["status"]="INCOMPLETE_RECHECK";results.append(rec);continue
+        stamps=[epoch(b["source_timestamp"]) for b in fresh]
+        receipt_skew=max(b["time"] for b in fresh)-min(b["started"] for b in fresh)
+        source_skew=max(stamps)-min(stamps) if all(x is not None for x in stamps) else None
+        source_fresh=all(x is not None and abs(b["time"]-x)<=5 for b,x in zip(fresh,stamps))
+        rec.update(receipt_skew=receipt_skew,source_skew=source_skew,source_fresh=source_fresh,
+                   status="NEAR_TIME_OBSERVATION" if source_fresh and source_skew<=2 and receipt_skew<=3 else "TIMING_UNKNOWN")
+        es=edges_from_books(venue,fresh,fee);lookup={e.id:e for e in es}
+        fac=F(1)
+        for e in path:fac*=lookup[e.id].rate
+        rec["new_gross_factor"]=str(fac)
+        rec["new_gross_percent"]=float((fac-1)*100)
+        rec["gross_check"]=solve(es,start,len(path),mode="gross")
+        if fee is not None:
+            rec["output_fee_scenario_percent"]=float((fac*(1-fee)**len(path)-1)*100)
+            rec["fee_check"]=solve(es,start,len(path),mode="fee")
+            if withdrawal is not None:
+                rec["fee_and_withdrawal_check"]=solve(es,start,len(path),mode="fee",cash_cost=withdrawal,
+                                                     minimum=max(F(1),withdraw_min or F(0)))
+        rec["evidence"]=[b["evidence"] for b in fresh];results.append(rec)
+        time.sleep(.5)
+    return dict(candidate_count=len(paths),selected=len(results),truncated=cut or len(paths)>6,results=results),metas
 
 def evaluate_venue(venue,previous):
     metas=[];cm,rows=catalog(venue);metas.append(cm)
-    fm,fee=fee_source(venue);metas.append(fm)
+    fms,fee=fee_source(venue);metas.extend(fms)
+    fm=fms[-1]
+    wm,withdrawal,withdraw_min=withdrawal_source(venue);metas.append(wm)
     seen=set(previous.get(venue,[])); current={r["market"] for r in rows}
     found,multi,topology_cut=structural_markets(rows)
     ordered=sorted([r for r in rows if r["market"] in found],
@@ -209,7 +313,8 @@ def evaluate_venue(venue,previous):
                 coverage_truncated=topology_cut or len(ordered)>len(selected),
                 coherent_subset=len(fresh),receipt_window_seconds=MAX_SKEW,
                 source_synchrony_verified=False,fee_evidence=fm.get("evidence"),
-                fee_rate=str(fee) if fee is not None else None,confirmed=0,
+                fee_rate=str(fee) if fee is not None else None,withdrawal_fee=str(withdrawal) if withdrawal is not None else None,
+                withdrawal_min=str(withdraw_min) if withdraw_min is not None else None,confirmed=0,
                 limitations=["snapshot observations, not simultaneous executable orders",
                              "fractional amount relaxation; exchange rounding, fee currency, tax and withdrawal unverified",
                              "no external transfers or identity eligibility assumed",
@@ -218,6 +323,7 @@ def evaluate_venue(venue,previous):
     # Entire snapshot is only a diagnostic; bounded window is evaluated separately.
     result["all_observed_diagnostic"]=assess(edges_from_books(venue,books,fee),venue+":TWD")
     result["receipt_window_diagnostic"]=assess(edges_from_books(venue,fresh,fee),venue+":TWD")
+    result["fresh_rechecks"],rm=recheck_paths(venue,books,fee,withdrawal,withdraw_min);metas.extend(rm)
     return result,metas,rows,books,sorted(current) if rows else sorted(seen)
 
 def discover_twse():
@@ -258,7 +364,7 @@ def discover_announcements():
             if p.scheme=="https" and p.hostname=="www.bitopro.com" and re.fullmatch(r"/ns/(?:[a-zA-Z-]+/)?announcements/\d+",p.path):
                 links.append("https://"+p.hostname+p.path)
         links=sorted(set(links),key=lambda u:int(u.rsplit("/",1)[1]),reverse=True)
-        meta.update(status="PARSED",discovered=len(links))
+        meta.update(status="PARSED" if links else "NO_INDEX_ITEMS",discovered=len(links))
     for link in links[:8]:
         m,_=request(link,"announcement_document");metas.append(m);time.sleep(.3)
     return dict(discovered=links,selected=links[:8],status="COLLECTED_NOT_SEMANTICALLY_COMPILED"),metas
@@ -299,7 +405,8 @@ def run():
                                   "z3_checks":len(d.get("checked",[])),
                                   "z3_sat":sum(x["status"]=="SAT" for x in d.get("checked",[])),
                                   "window_cycles":w.get("simple_cycles"),"window_positive":w.get("gross_positive_cycles"),
-                                  "window_z3":len(w.get("checked",[]))})
+                                  "window_z3":len(w.get("checked",[])),
+                                  "withdrawal_fee":v.get("withdrawal_fee"),"fresh_rechecks":v.get("fresh_rechecks")})
     print("LAB_SUMMARY "+json.dumps(summary,ensure_ascii=False,separators=(",",":")),flush=True)
     if not any(v.get("book_count",0) for v in venue_results):
         raise SystemExit("No usable order book data; see evidence artifact")

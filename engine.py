@@ -29,12 +29,16 @@ class Edge:
     max_uses: int | None = None
     eligible: bool | None = None
     fixed_out: F = F(0)
+    lot_in: F | None = None
+    lot_out: F | None = None
 
     def __post_init__(self):
         if not self.id or self.src==self.dst or self.rate<=0 or self.capacity<=0 or self.minimum<0 or self.fixed_out<0:
             raise ValueError("invalid transition")
         if self.fee is not None and not 0<=self.fee<1:
             raise ValueError("invalid fee")
+        if any(lot is not None and lot<=0 for lot in (self.lot_in,self.lot_out)):
+            raise ValueError("invalid lot")
         if self.max_uses is not None and self.max_uses<0:
             raise ValueError("invalid use limit")
 
@@ -77,6 +81,9 @@ def simulate(edges,initial,rounds,mode):
             totals[e.id]+=a; uses[e.id]+=1
             if a<e.minimum or totals[e.id]>e.capacity or (e.max_uses is not None and uses[e.id]>e.max_uses):
                 raise ValueError("capacity, minimum or use count")
+            if mode!="gross" and ((e.lot_in and (a/e.lot_in).denominator!=1) or
+                                   (e.lot_out and (a*e.rate/e.lot_out).denominator!=1)):
+                raise ValueError("lot precision")
             b=a*e.factor(mode)- (F(0) if mode=="gross" else e.fixed_out)
             if b<=0:
                 raise ValueError("negative output")
@@ -87,7 +94,7 @@ def simulate(edges,initial,rounds,mode):
         # Withdraw the increment; restore the same starting principal for next round.
     return rows,a-x
 
-def solve(edges,start,steps,rounds=2,budget=F(10000),minimum=F(1),mode="gross",timeout=5000):
+def solve(edges,start,steps,rounds=2,budget=F(10000),minimum=F(1),mode="gross",timeout=5000,cash_cost=F(0)):
     """Z3 jointly chooses actions, asset states and amount, not a precomputed payout list."""
     if mode not in ("gross","fee","strict"):
         raise ValueError("bad mode")
@@ -105,14 +112,16 @@ def solve(edges,start,steps,rounds=2,budget=F(10000),minimum=F(1),mode="gross",t
     v=[z3.Int(f"resource_{t}") for t in range(steps+1)]
     x=[z3.Real(f"amount_{t}") for t in range(steps+1)]
     s.add(v[0]==ids[start],v[-1]==ids[start],x[0]>=q(minimum),x[0]<=q(budget))
-    s.add(x[-1]>x[0])
+    s.add(rounds*(x[-1]-x[0])>q(cash_cost))
     s.add(*[u>0 for u in x])
     s.add(z3.Distinct(*v[:-1]))
     for t in range(steps):
         s.add(z3.Or(*[
             z3.And(a[t]==i,v[t]==ids[e.src],v[t+1]==ids[e.dst],
                    x[t]>=q(e.minimum),x[t+1]==x[t]*q(e.factor(mode))-
-                   q(0 if mode=="gross" else e.fixed_out))
+                   q(0 if mode=="gross" else e.fixed_out),
+                   z3.IsInt(x[t]/q(e.lot_in)) if mode!="gross" and e.lot_in else z3.BoolVal(True),
+                   z3.IsInt(x[t]*q(e.rate)/q(e.lot_out)) if mode!="gross" and e.lot_out else z3.BoolVal(True))
             for i,e in enumerate(edges)]))
     for i,e in enumerate(edges):
         s.add(rounds*z3.Sum(*[z3.If(a[t]==i,x[t],q(0)) for t in range(steps)])<=q(e.capacity))
@@ -128,9 +137,10 @@ def solve(edges,start,steps,rounds=2,budget=F(10000),minimum=F(1),mode="gross",t
     if verified!=gain:
         raise AssertionError("independent replay mismatch")
     return dict(status="SAT",mode=mode,principal=str(principal),gain_per_round=str(gain),
-                total_snapshot_gain=str(gain*rounds),rounds=rounds,steps=steps,
+                total_snapshot_gain=str(gain*rounds),cash_cost=str(cash_cost),
+                after_specified_cash_cost=str(gain*rounds-cash_cost),rounds=rounds,steps=steps,
                 route=[e.id for e in route],trace=rows,replay="MATCH",
-                executable=False,scope="finite snapshot, fractional quantities; external facts not verified")
+                executable=False,scope="finite snapshot; fee mode uses known lots, exact conversion without dust; external facts not verified")
 
 def assess(edges,start,depth=4):
     paths,expanded,truncated=enumerate_paths(edges,start,depth)

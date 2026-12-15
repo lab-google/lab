@@ -46,6 +46,14 @@ class EngineTests(unittest.TestCase):
         data={"data":[dict(pair="a_twd",base="a",quote="twd",maintain=False),
                       dict(pair="b_twd",base="b",quote="twd",maintain=True)]}
         self.assertEqual(len(extract_catalog("bitopro",data)),1)
+    def test_lot_and_withdrawal(self):
+        es=[e("a","T","A",2,fee=F(0),lot_out=F(1),minimum=F(5)),
+            e("b","A","T",1,fee=F(0),lot_in=F(1))]
+        r=solve(es,"T",2,mode="fee",budget=F(10),cash_cost=F(15))
+        self.assertEqual(r["status"],"SAT")
+        self.assertGreater(F(r["after_specified_cash_cost"]),0)
+        self.assertGreaterEqual(F(r["principal"]),5)
+        self.assertEqual(solve(es,"T",2,mode="fee",budget=F(10),cash_cost=F(20))["status"],"UNSAT")
     def test_no_positive(self):
         r=assess([e("a","T","A",1),e("b","A","T","9/10")],"T")
         self.assertEqual(r["gross_positive_cycles"],0)
