@@ -215,6 +215,93 @@ def stock(c,run,source_report):
         checks.append(record(c,run,"stock",loc,s,"UNSAT",[ev],"OHLC consistency only; no trade or return model"))
     return {"status":"DIAGNOSTIC_Z3" if checks and all(x["matched"] for x in checks) else "FAILED","valid_rows":valid,"rejected_rows":bad,"checks":checks,"missing":"executable order prices, trading rules, fees, settlement, corporate actions"}
 
+
+def procurement(c,run):
+    from research.mvp import BASE,TODAY,get,brief,amount
+    from datetime import timedelta
+    import time
+    from pathlib import Path
+    import gzip
+    checks=[];rows_seen=0;usable=0;errors=[]
+    # One bounded day at a time; no retry against an explicit rate limit.
+    for delta in range(1,4):
+        day=TODAY()-timedelta(days=delta)
+        url=BASE+"/api/listbydate?date="+day.strftime("%Y%m%d")
+        key="procurement:"+str(day)
+        try:
+            data,h=get(url);rows=data["records"]
+            if not isinstance(rows,list):raise ValueError("records")
+            source(c,key,url,"procurement")
+            doc,new=document(c,key,"notices",h,h,{"count":len(rows)})
+            rows_seen+=len(rows)
+            for i,row in enumerate(rows):
+                if not isinstance(row,dict):continue
+                title,kind=brief(row);budget=amount(row.get("budget_amount"))
+                if not budget or not title or not re.search("招標|公開取得",kind) or re.search("決標|撤銷|取消|無法",kind):continue
+                usable+=1
+                if new:section(c,doc,str(i),canonical(row))
+                if len(checks)>=12:continue
+                sec=c.execute("SELECT id,text FROM document_sections WHERE document_id=? AND locator=?",(doc,str(i))).fetchone()
+                if not sec:continue
+                ev=evidence(c,doc,str(i),sec[1],sec[0])
+                revenue,cost=z3.Reals("hypothetical_revenue delivery_cost")
+                # A published budget is NOT a guaranteed payment or necessarily a legal maximum.
+                # In a clearly labelled bounded scenario, unknown cost permits both outcomes.
+                for mode in ("positive","nonpositive"):
+                    s=z3.Solver()
+                    s.add(revenue>=0,revenue<=q(budget),cost>=0)
+                    s.add(revenue>cost if mode=="positive" else revenue<=cost)
+                    checks.append(record(c,run,"procurement",key+":"+str(i)+":"+mode,s,"SAT",[ev],
+                        "hypothetical bid within announced budget; unknown actual costs make profit indeterminate"))
+            time.sleep(1)
+        except Exception as exc:
+            errors.append({"date":str(day),"type":type(exc).__name__})
+            source(c,key,url,"procurement","FAILED")
+            if getattr(getattr(exc,"response",None),"status_code",None)==429:break
+    return {"status":"PARTIAL_Z3" if checks and all(x["matched"] for x in checks) else "FAILED","rows":rows_seen,"budget_rows":usable,"checks":checks,"errors":errors,"missing":"official detail, verified open deadline, award eligibility, delivery cost, actual payment"}
+
+def explicit_terms(c,run,domain,source_key,pattern,predicates):
+    doc=latest(c,source_key)
+    source_status=c.execute("SELECT status FROM sources WHERE id=?",(source_key,)).fetchone()
+    if not doc or not source_status or source_status[0]!="FETCHED":return {"status":"FAILED","missing":"fresh source"}
+    row=c.execute("SELECT id,text FROM document_sections WHERE document_id=? AND locator='body'",(doc,)).fetchone()
+    if not row:return {"status":"FAILED","missing":"source text"}
+    sec,text=row;match=re.search(pattern,text)
+    if not match:return {"status":"FAILED","missing":"exact clause not found"}
+    body={"domain":domain,"span":{"start":match.start(),"end":match.end(),"text":match.group()},"predicates":predicates,"status":"UNKNOWN"}
+    ev=partial_rule(c,doc,sec,"body",domain,body,predicates)
+    allowed=z3.Bool("authorized_claim")
+    facts=[z3.Bool(x) for x in predicates]
+    checks=[]
+    for name,fact in zip(predicates,facts):
+        s=z3.Solver();s.add(z3.Implies(allowed,z3.Not(fact)),allowed,fact)
+        checks.append(record(c,run,domain,name,s,"UNSAT",[ev],"narrow explicit published restriction; no affirmative eligibility"))
+    return {"status":"PARTIAL_Z3" if all(x["matched"] for x in checks) else "FAILED","checks":checks,"missing":"full contract and current qualification, exact costs and all exceptions"}
+
+def futures(c,run,report):
+    # Published historical rows only. Distinguish valid data from real execution.
+    checks=[];parsed=0;rejected=0
+    for key in ("futures_day","options_day"):
+        if report.get(key,{}).get("status")!="OBSERVED":continue
+        doc=latest(c,key)
+        for sec,loc,raw in c.execute("SELECT id,locator,text FROM document_sections WHERE document_id=?",(doc,)):
+            row=json.loads(raw)
+            try:
+                def num(*keys):
+                    for k in keys:
+                        if k in row:return F(str(row[k]).replace(",",""))
+                    raise ValueError("field absent")
+                v=num("Volume","TradingVolume","成交量")
+                if v<0:raise ValueError("negative volume")
+                parsed+=1
+            except (ValueError,KeyError,TypeError,ZeroDivisionError):rejected+=1;continue
+            if len(checks)>=20:continue
+            ev=evidence(c,doc,loc,raw,sec)
+            volume=z3.Real("volume")
+            s=z3.Solver();s.add(volume==q(v),volume<0)
+            checks.append(record(c,run,"futures",key+":"+loc,s,"UNSAT",[ev],"historical volume validation only; no executable prices or derivatives profit model"))
+    return {"status":"DIAGNOSTIC_Z3" if checks and all(x["matched"] for x in checks) else "FAILED","parsed_rows":parsed,"rejected_rows":rejected,"checks":checks,"missing":"contract specs, verified quotes, margin, fees, expiry and settlement"}
+
 def audit(c,run,report):
     result=corpus(c,run,all(report.get(k,{}).get("status")=="IMPORTED" for k in ("law","order")))
     result["lottery_draws"]=lottery(c,run,report.get("lottery",{}).get("observations",[]))
@@ -224,10 +311,20 @@ def audit(c,run,report):
         data=bank(c,run);result.update(data)
     except Exception as e:
         result["bank"]={"status":"FAILED","error":type(e).__name__};result["fx"]={"status":"FAILED","error":type(e).__name__}
-    for key in ("procurement","government_benefits","credit_card","payment","points","futures"):
-        result[key]={"status":"FAILED","missing":"complete domain-specific source-to-constraint adapter not implemented"}
+    try:result["procurement"]=procurement(c,run)
+    except Exception as e:result["procurement"]={"status":"FAILED","error":type(e).__name__}
+    result["points"]=explicit_terms(c,run,"points","points_terms",r"不得轉讓於任何人，且兌換人不得要求本公司將積點折換現金或其他非回饋項目之給付",["transfer_to_another_person","cash_redemption_request"])
+    result["payment"]=explicit_terms(c,run,"payment","payment_law",r"對於以信用卡儲值之款項，限供代理收付實質交易款項使用，不得進\s*行國內外小額匯兌、提領、借貸款項及繳納信用卡帳款",["credit_funded_withdrawal","credit_funded_remittance","credit_funded_lending","credit_funded_card_payment"])
+    result["credit_card"]=explicit_terms(c,run,"credit_card","credit_law",r"發卡機構不得因提供信用卡預借現金功能而提高或另行核給持卡人信用額度",["increased_credit_due_to_cash_advance"])
+    result["futures"]=futures(c,run,report)
+    result["government_benefits"]={"status":"FAILED","missing":"complete eligibility, current benefit funding, cost and repayment rules"}
+    markets=report.get("markets",{})
+    for venue in ("max","bitopro"):
+        m=markets.get(venue,{})
+        usable=any(x.get("status") in ("SAT","UNSAT") for x in m.get("checks",[]) if not x.get("strict"))
+        result["market_"+venue]={"status":"PARTIAL_Z3" if usable else "FAILED","rules":m.get("rules",0),"stored_rules_loaded":m.get("stored_rules_loaded",0),"checks":m.get("checks",[]),"missing":"complete fees, lot precision, applicable law, bank cash settlement and synchronous prices"}
     # No domain is certified completely usable by the partial diagnostic models.
     statuses={k:v.get("status","INVENTORY_ONLY") for k,v in result.items() if isinstance(v,dict) and k!="source_errors"}
-    result["acceptance"]={"domain_status":statuses,"fully_usable_domains":0,"partial_or_diagnostic_domains":sum(v in ("PARTIAL_Z3","DIAGNOSTIC_Z3") for v in statuses.values()),"failed_domains":sum(v=="FAILED" for v in statuses.values()),"criterion":"actual evidence-linked solver check plus complete decision-relevant terms required; partial models are not acceptance"}
+    result["acceptance"]={"domain_status":statuses,"fully_usable_domains":sum(v=="FULL_Z3" for v in statuses.values()),"partial_or_diagnostic_domains":sum(v in ("PARTIAL_Z3","DIAGNOSTIC_Z3") for v in statuses.values()),"failed_domains":sum(v=="FAILED" for v in statuses.values()),"criterion":"actual evidence-linked solver check plus complete decision-relevant terms required; partial models are not acceptance"}
     task(c,run,"z3_input_acceptance","INCOMPLETE",result["acceptance"])
     return result

@@ -7,6 +7,7 @@ from core.db import *
 from core.ir import Rule,solve
 from core.policy import extract_from_corpus
 from core.usability import audit,crop_parse
+from core.rehydrate import market_rules,reload_solver_models
 
 OUT=Path("out")
 RAW=OUT/"raw"
@@ -21,6 +22,11 @@ URLS={
  "sports":"https://www.sportslottery.com.tw/",
  "bank":"https://www.rakuten-bank.com.tw/portal/campaign/overview",
  "commodity":"https://data.moa.gov.tw/Service/OpenData/FromM/FarmTransData.aspx?IsTransData=1&UnitId=037",
+ "points_terms":"https://www.openpoint.com.tw/cdn/point_notice.html",
+ "payment_law":"https://law.fsc.gov.tw/LawContent.aspx?id=GL001543",
+ "credit_law":"https://law.fsc.gov.tw/LawContent.aspx?id=FL006433",
+ "futures_day":"https://openapi.taifex.com.tw/v1/DailyMarketReportFut",
+ "options_day":"https://openapi.taifex.com.tw/v1/DailyMarketReportOpt",
  "commodity_page":"https://data.moa.gov.tw/open_search.aspx?id=037",
  "commodity_csv":"https://data.moa.gov.tw/Service/OpenData/FromM/FarmTransData.aspx?FOTT=CSV&IsTransData=1&UnitId=037",
 }
@@ -90,7 +96,7 @@ def index(c,key,raw,h):
         if new:
             for item in result["observations"]:section(c,doc,item["game"]+":"+item["issue"],canonical(item))
         return dict(result,raw_sha256=h,semantic_rules=0)
-    if key in ("stock","commodity","commodity_csv","commodity_page"):
+    if key in ("stock","commodity","commodity_csv","commodity_page","futures_day","options_day"):
         if key=="commodity_page":
             rows=crop_parse(raw)
         elif key=="commodity_csv":
@@ -155,6 +161,9 @@ def market(c,run):
                             c.execute("INSERT INTO rule_effects(rule_id,resource_id,role,amount) VALUES(?,?,?,?)",(rid,a,role,str(v)))
                         c.execute("INSERT INTO rule_restrictions(rule_id,kind,value) VALUES(?,?,?)",(rid,"snapshot_capacity",str(cap)))
                     rules.append(rule)
+            # Solve from persisted rows, not directly from parser objects.
+            ids=[r.id for r in rules]
+            rules=market_rules(c,ids)
             all_rules.extend(rules)
             cash=venue+":TWD"
             checks=[]
@@ -167,7 +176,7 @@ def market(c,run):
                     c.execute("INSERT INTO opportunities VALUES(?,?,?,?,?,?)",(oid,run,"CONDITIONAL","10000",result["net"],canonical(result)))
                     for i,(rid,amount) in enumerate(result["trace"]):c.execute("INSERT INTO opportunity_steps(opportunity_id,step,rule_id,details) VALUES(?,?,?,?)",(oid,i,rid,canonical({"amount":amount})))
                 checks.append({k:v for k,v in result.items() if k!="trace"})
-            report[venue]={"catalog":len(rows),"sample":len(selected),"books":len(books),"rules":len(rules),"fee_observed":str(fee) if fee is not None else None,"coverage_truncated":cut or len(found)>len(selected),"checks":checks}
+            report[venue]={"catalog":len(rows),"sample":len(selected),"books":len(books),"rules":len(rules),"stored_rules_loaded":len(rules),"fee_observed":str(fee) if fee is not None else None,"coverage_truncated":cut or len(found)>len(selected),"checks":checks}
             c.commit()
         except Exception as e:
             c.rollback();report[venue]={"status":"FAILED","error":type(e).__name__}
@@ -197,6 +206,7 @@ def main():
     with c:
         report["z3_input_audit"]=audit(c,run,report)
     check(c);c.commit()
+    report["stored_models_reload"]=reload_solver_models(c,run)
     result={"run":run,"sources":report,"before":before,"after":counts(c),"confirmed_profit_count":0,"integrity":"ok","limitations":["law corpus indexed; only explicitly tested partial statutory predicates compiled","entry pages are not complete rules","market sample is gross conditional analysis, not bank cash","no complete cross-domain or legal validation"]}
     c.close()
     (OUT/"database_report.json").write_text(json.dumps(result,ensure_ascii=False,indent=2),encoding="utf-8")

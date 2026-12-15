@@ -84,4 +84,17 @@ class UsabilityTests(unittest.TestCase):
             self.assertEqual([x["status"] for x in report["invoice"]["checks"]],["UNSAT","UNSAT","UNSAT","SAT"])
             self.assertEqual(corpus(c,"test",False)["invoice"]["status"],"FAILED")
             check(c);c.close()
+class ReloadTests(unittest.TestCase):
+    def test_saved_smt_reloads(self):
+        import z3
+        from core.usability import record
+        from core.rehydrate import reload_solver_models
+        with tempfile.TemporaryDirectory() as d:
+            c=connect(Path(d)/"m.sqlite")
+            s=z3.Solver();x=z3.Int("x");s.add(x>1,x<1)
+            record(c,"unit","test","contradiction",s,"UNSAT",[],"synthetic")
+            c.commit();c.close()
+            c=connect(Path(d)/"m.sqlite")
+            self.assertEqual(reload_solver_models(c,"unit")["reloaded"],1)
+            c.close()
 if __name__=="__main__":unittest.main()
