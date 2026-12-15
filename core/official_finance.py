@@ -22,7 +22,7 @@ def rate_value(raw):
     if re.fullmatch(r"\d{1,2}(?:\.\d{1,3})?",raw):return F(raw)/100
     return None
 
-def parse(raw):
+def parse(raw,*,include_terms=False):
     # Strict decoding and exact documented column names; keep original cells.
     for codec in ("utf-8-sig","cp950"):
         try:text=raw.decode(codec);break
@@ -33,6 +33,7 @@ def parse(raw):
     if not reader.fieldnames:raise ValueError("no header")
     fields={name(k):k for k in reader.fieldnames}
     required=("資料日期","金融機構代號","金融機構名稱","牌告利率名稱","額度代碼","生效日期")
+    if include_terms:required+=("牌告利率項目","存期起日","存期迄日","存期中文","額度代碼中文","生效時間")
     if not all(k in fields for k in required):raise ValueError("unknown CBC header")
     rates={kind:next((original for key,original in fields.items() if key.startswith(label)),None) for kind,label in (("fixed","固定利率"),("floating","機動利率"))}
     if not all(rates.values()):raise ValueError("missing rate fields")
@@ -41,6 +42,17 @@ def parse(raw):
         def get(k):return unicodedata.normalize("NFKC",str(original[fields[k]] or "")).strip()
         label=get("牌告利率名稱")
         kind={"活期存款":"demand","活期儲蓄存款":"savings"}.get(label)
+        term=None
+        if include_terms and label in ("定期存款","定期儲蓄存款"):
+            kind,item={"定期存款":("term","30"),"定期儲蓄存款":("term_savings","40")}[label]
+            lo,hi,term_label=get("存期起日"),get("存期迄日"),get("存期中文")
+            if (get("牌告利率項目")!=item or get("額度代碼中文")!="一般"
+                or not all(re.fullmatch(r"[0-9]{5}",x) for x in (lo,hi))
+                or not 0<int(lo)<=int(hi) or not term_label):
+                continue
+            term={"item_code":item,"term_start_field":int(lo),"term_end_field":int(hi),
+                  "term_label":term_label,"tier_code":get("額度代碼"),
+                  "effective_time_field":get("生效時間")}
         if not kind or get("額度代碼") not in ("00","00000"):continue
         bank=get("金融機構代號")
         if not bank or not get("金融機構名稱"):continue
@@ -53,11 +65,13 @@ def parse(raw):
             rate=rate_value(raw_rate)
             if rate is None or not 0<rate<=1:continue
             key=(bank,kind,mode,dt.isoformat())
+            if term:key+=(term["term_start_field"],term["term_end_field"])
             if key in seen:
-                if seen[key]!=rate:raise ValueError("conflicting CBC rates")
+                if seen[key][0]!=rate or (term and seen[key][1:]!=(effective,term)):
+                    raise ValueError("conflicting CBC rates")
                 continue
-            seen[key]=rate
+            seen[key]=(rate,effective,term)
             rows.append({"bank_code":bank,"bank_name":get("金融機構名稱"),"kind":kind,"rate_mode":mode,
-                         "annual_rate":str(rate),"quoted_date":dt.isoformat(),"effective_date":effective.isoformat(),"original":original})
+                         "annual_rate":str(rate),"quoted_date":dt.isoformat(),"effective_date":effective.isoformat(),"original":original,**(term or {})})
     if not rows:raise ValueError("no ordinary deposit rate rows")
     return rows

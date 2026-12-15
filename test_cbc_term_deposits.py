@@ -1,0 +1,63 @@
+import csv
+from datetime import date
+import io
+from pathlib import Path
+import tempfile
+import unittest
+
+from core.db import canonical,connect,digest,document,section,source,check
+from core.official_finance import URL,parse
+from core.pipeline import index
+from core.cbc_term_deposits import evaluate
+from core.rehydrate import reload_solver_models
+from core.usability import latest,record
+
+HEADER=["0資料日期","1金融機構代號","2金融機構名稱","3牌告利率項目","4牌告利率名稱",
+        "5存期起日","6存期迄日","7存期中文","8額度代碼","9額度代碼中文","10生效日期",
+        "11生效時間","12固定利率(2位整數/3位小數)","13機動利率(2位整數/3位小數)"]
+def row(kind="定期存款",code="30",lower="00030",upper="00059",label="１月",tier="00000",
+        tier_label="一般",rate="01225",floating="00000",quoted="1151215",effective="1130325"):
+    return [quoted,"0040000","示例銀行",code,kind,lower,upper,label,tier,tier_label,effective,"0000",rate,floating]
+def make(rows):
+    f=io.StringIO();writer=csv.writer(f);writer.writerow(HEADER);writer.writerows(rows);return f.getvalue().encode("utf-8-sig")
+DEMAND=row("活期存款","10","00000","00000","",rate="00000",floating="00705")
+
+class CBCTermDepositsTests(unittest.TestCase):
+    def test_typed_terms_without_mixing_products_or_tiers(self):
+        source_bytes=make([DEMAND,row(),row(lower="00360",upper="00719",label="１年",rate="01700"),
+             row("定期儲蓄存款","40","00360","00719","１年",rate="01725",floating="01705"),
+             row(tier="00300",tier_label="大額",rate="09900"),row(tier_label="專案",rate="09900"),
+             row("無實體存單定期存款利率","50",rate="09900"),row(code="40",rate="09900"),
+             row(lower="00058",upper="00057",rate="09900"),row(effective="1151216",rate="09900")])
+        old,new=parse(source_bytes),parse(source_bytes,include_terms=True)
+        self.assertEqual(len(old),1)
+        self.assertEqual(len(new),5)
+        term=new[1]
+        self.assertEqual((term["term_start_field"],term["term_end_field"],term["term_label"]),(30,59,"1月"))
+        self.assertEqual((term["annual_rate"],term["effective_date"],term["quoted_date"]),("49/4000","2024-03-25","2026-12-15"))
+        self.assertEqual([x["kind"] for x in new].count("term_savings"),2)
+    def test_term_conflicts_fail_closed(self):
+        with self.assertRaisesRegex(ValueError,"conflicting CBC rates"):
+            parse(make([row(),row(rate="09900")]),include_terms=True)
+    def test_same_source_bytes_reindex_then_solve_and_reload(self):
+        data=make([DEMAND,row(),row(quoted="1151216",effective="1151216",rate="09900")])
+        h=digest(data)
+        with tempfile.TemporaryDirectory() as d:
+            c=connect(Path(d)/"proof.sqlite")
+            source(c,"bank_deposit_cbc",URL,"finance")
+            old,_=document(c,"bank_deposit_cbc","snapshot",h,h)
+            section(c,old,"0",canonical(parse(data)[0]))
+            report={"bank_deposit_cbc":index(c,"bank_deposit_cbc",data,h)}
+            self.assertNotEqual(old,latest(c,"bank_deposit_cbc"))
+            self.assertEqual(c.execute("SELECT count(*) FROM documents").fetchone(),(2,))
+            index(c,"bank_deposit_cbc",data,h)
+            self.assertEqual(c.execute("SELECT count(*) FROM documents").fetchone(),(2,))
+            out=evaluate(c,"term-test",report,record,latest,as_of=date(2026,12,15))
+            self.assertEqual(out["status"],"DIAGNOSTIC_Z3")
+            self.assertEqual(out["rows_by_kind_and_mode"],{"term:fixed":1})
+            self.assertEqual(out["observation_date"],"2026-12-15")
+            self.assertEqual([x["status"] for x in out["checks"]],["SAT","UNSAT","UNSAT"])
+            self.assertTrue(all(not x["executable_profit"] and len(x["evidence"])==1 for x in out["checks"]))
+            self.assertEqual(reload_solver_models(c,"term-test")["reloaded"],3)
+            self.assertEqual(c.execute("SELECT raw_sha256 FROM documents WHERE id=?",(latest(c,"bank_deposit_cbc"),)).fetchone(),(h,))
+            check(c)

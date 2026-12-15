@@ -372,6 +372,7 @@ def deposit(c,run,report):
         d=latest(c,key)
         for sec,loc,raw in c.execute("SELECT id,locator,text FROM document_sections WHERE document_id=?",(d,)):
             row=json.loads(raw)
+            if row.get("kind") in ("term","term_savings"):continue
             quoted=row.get("quoted_date")
             if not quoted or quoted>today:continue
             observed_dates.add(quoted)
@@ -461,6 +462,8 @@ def audit(c,run,report):
     result["payment"]=explicit_terms(c,run,"payment","payment_law",r"對於以信用卡儲值之款項，限供代理收付實質交易款項使用，不得進\s*行國內外小額匯兌、提領、借貸款項及繳納信用卡帳款",["credit_funded_withdrawal","credit_funded_remittance","credit_funded_lending","credit_funded_card_payment"])
     result["credit_card"]=card_notice(c,run)
     result["bank_deposit"]=deposit(c,run,report)
+    from core.cbc_term_deposits import evaluate as cbc_term_deposits
+    result["bank_deposit"]["cbc_term_reference"]=cbc_term_deposits(c,run,report,record,latest)
     from core.campaign import compute as campaign
     alternative=campaign(c,run,report,record,latest,partial_rule)
     result["bank_alternative"]=alternative

@@ -159,7 +159,7 @@ def index(c,key,raw,h):
             rows=deposit_rows(raw)
         elif key=="bank_deposit_cbc":
             from core.official_finance import parse
-            rows=parse(raw)
+            rows=parse(raw,include_terms=True)
         elif key=="procurement_sme":
             from core.official_procurement import rows_from
             rows=rows_from(decode_json(raw))
@@ -175,7 +175,9 @@ def index(c,key,raw,h):
         if key in ("bank_deposit_cbc","procurement_sme"):
             # These stable official URLs directly serve the indexed snapshot, not a directory.
             metadata["source_url"]=URLS[key]
-        doc,new=document(c,key,"snapshot",h,h,metadata)
+        # The same raw bytes must be re-indexed when the CBC section schema expands.
+        version={"raw_sha256":h,"parser":"cbc-term-snapshot-v1"} if key=="bank_deposit_cbc" else h
+        doc,new=document(c,key,"snapshot",version,h,metadata)
         if new:
             for i,row in enumerate(rows):section(c,doc,str(i),canonical(row))
         return {"status":"OBSERVED","rows":len(rows),"raw_sha256":h,"semantic_rules":0}
