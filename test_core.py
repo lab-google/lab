@@ -356,4 +356,11 @@ class ActionProposalTests(unittest.TestCase):
         self.assertTrue(eligible("https://www.esunbank.com.tw/terms"))
         self.assertFalse(eligible("https://www.esunbank.com.tw.evil.example/terms"))
         self.assertFalse(eligible("https://www.esunbank.com.tw/login"))
+class CryptoActionTests(unittest.TestCase):
+    def test_published_lot_and_minimum(self):
+        from core.crypto_actions import size_rules
+        lot,minimum=size_rules("max",{"base_unit_precision":4,"min_base_amount":"0.001","min_quote_amount":"10"},F(1000))
+        self.assertEqual(lot,F(1,10000))
+        self.assertEqual(minimum,F(1,100))
+        with self.assertRaises(ValueError):size_rules("max",{},F(1))
 if __name__=="__main__":unittest.main()

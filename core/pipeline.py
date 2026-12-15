@@ -163,6 +163,7 @@ def market(c,run):
             cm,rows=m.catalog(venue)
             if not rows:raise ValueError("no catalog")
             fm,fee=m.fee_source(venue)
+            wm,withdrawal,withdraw_min=m.withdrawal_source(venue)
             # Bounded public sample; no claim of full market coverage or execution.
             # Select via existing structural reachability rather than hardcoded symbols.
             found,multi,cut=m.structural_markets(rows)
@@ -173,11 +174,16 @@ def market(c,run):
                 if b is None:continue
                 books.append(b)
                 import time;time.sleep(.25)
-            rules=[];entity=venue
+            rules=[];book_sources=[];entity=venue
             c.execute("INSERT OR IGNORE INTO entities VALUES(?,?,?,?)",(entity,"market",venue,"{}"))
             for b in books:
                 doc,new=document(c,sid,b["market"],b,b["evidence"],{"snapshot":b["time"]})
-                ev=evidence(c,doc,"best bid and ask")
+                text=canonical(b)
+                sec=section(c,doc,"book",text) if new else c.execute("SELECT id FROM document_sections WHERE document_id=? AND locator=\'book\'",(doc,)).fetchone()
+                if isinstance(sec,tuple):sec=sec[0]
+                if sec is None:sec=section(c,doc,"book",text)
+                ev=evidence(c,doc,"best bid and ask",text,sec)
+                book_sources.append((b,doc,ev))
                 for side,src,dst,rate,cap in (
                     ("sell",b["base"],b["quote"],b["bid"][0],b["bid"][1]),
                     ("buy",b["quote"],b["base"],1/b["ask"][0],b["ask"][0]*b["ask"][1])):
@@ -213,7 +219,9 @@ def market(c,run):
                     c.execute("INSERT INTO opportunities VALUES(?,?,?,?,?,?)",(oid,run,"CONDITIONAL","10000",result["net"],canonical(result)))
                     for i,(rid,amount) in enumerate(result["trace"]):c.execute("INSERT INTO opportunity_steps(opportunity_id,step,rule_id,details) VALUES(?,?,?,?)",(oid,i,rid,canonical({"amount":amount})))
                 checks.append({k:v for k,v in result.items() if k!="trace"})
-            report[venue]={"catalog":len(rows),"sample":len(selected),"books":len(books),"rules":len(rules),"stored_rules_loaded":len(rules),"current_rule_ids":[r.id for r in rules],"fee_observed":str(fee) if fee is not None else None,"coverage_truncated":cut or len(found)>len(selected),"checks":checks}
+            from core.crypto_actions import compile_books
+            fee_actions=compile_books(c,venue,book_sources,fee,fm,wm)
+            report[venue]={"fee_actions":fee_actions,"withdrawal_fee":str(withdrawal) if withdrawal is not None else None,"withdrawal_min":str(withdraw_min) if withdraw_min is not None else None,"catalog":len(rows),"sample":len(selected),"books":len(books),"rules":len(rules),"stored_rules_loaded":len(rules),"current_rule_ids":[r.id for r in rules],"fee_observed":str(fee) if fee is not None else None,"coverage_truncated":cut or len(found)>len(selected),"checks":checks}
             c.commit()
         except Exception as e:
             c.rollback();report[venue]={"status":"FAILED","error":type(e).__name__}
@@ -239,9 +247,9 @@ def main():
                 report[key]={"status":"FAILED",**failure_info(e)}
     with c:
         report["policy"]=extract_from_corpus(c,run)
-    report["markets"]=market(c,run)
     from core.action_store import init as init_action_store
     init_action_store(c)
+    report["markets"]=market(c,run)
     with c:
         report["z3_input_audit"]=audit(c,run,report)
     from core.action_store import run_planner

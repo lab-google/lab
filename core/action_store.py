@@ -82,6 +82,7 @@ def run_planner(c,run,market_report,audit=None):
         sid=c.execute("SELECT source_id FROM rules WHERE id=?",(rid,)).fetchone()[0]
         v=sid.split(":")[-1]
         if market_report.get(v,{}).get("stored_rules_loaded",0)>0:fresh.append(rid)
+    fresh.extend(rid for item in market_report.values() for rid in item.get("fee_actions",{}).get("action_ids",[]))
     fresh.extend(audit.get("fx_action_ids",[]))
     fresh.extend(audit.get("semantic_action_ids",[]))
     fresh.extend(audit.get("bank_alternative",{}).get("action_ids",[]))
