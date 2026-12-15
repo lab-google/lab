@@ -11,7 +11,6 @@ from zoneinfo import ZoneInfo
 
 import requests
 from bs4 import BeautifulSoup
-from ortools.sat.python import cp_model
 
 SOURCES = {
     "s01": ("BOT", "https://rate.bot.com.tw/xrt?Lang=zh-TW", "cash_first"),
@@ -51,6 +50,10 @@ def fetch(item):
             raw = bytes(data)
             meta.update(final_url=resp.url, sha256=hashlib.sha256(raw).hexdigest(),
                         fetched_at=now(), http_status=resp.status_code)
+        path=OUT/"raw"/(meta["sha256"]+".html")
+        path.parent.mkdir(parents=True,exist_ok=True)
+        path.write_bytes(raw)
+        meta["snapshot"]=str(path)
         soup = BeautifulSoup(raw, "html.parser")
         text = soup.get_text(" ", strip=True)
         meta["source_time"] = (STAMP.search(text).group(0) if STAMP.search(text) else None)
@@ -106,24 +109,13 @@ def quotes(meta, soup):
     return list(records.values())
 
 def best_choice(values):
-    """Exact discrete selection with CP-SAT and independent enumeration."""
+    """Legacy baseline; direct selection, not symbolic search."""
     if not values:
         return None
     if any(abs(v) >= 10**12 for v in values):
         raise ValueError("coefficient outside MVP bound")
-    model = cp_model.CpModel()
-    x = [model.NewBoolVar("v"+str(i)) for i in range(len(values))]
-    model.AddExactlyOne(x)
-    model.Maximize(sum(v*y for v,y in zip(values,x)))
-    solver = cp_model.CpSolver()
-    solver.parameters.max_time_in_seconds = 5
-    solver.parameters.num_search_workers = 1
-    status = solver.Solve(model)
-    if status != cp_model.OPTIMAL:
-        return {"solver_status": solver.StatusName(status)}
-    i = next(i for i,y in enumerate(x) if solver.Value(y))
-    assert values[i] == max(values), "independent enumeration disagreement"
-    return {"index":i, "value":values[i], "solver_status":"OPTIMAL", "oracle":"MATCH"}
+    i = max(range(len(values)), key=values.__getitem__)
+    return {"index":i,"value":values[i],"solver_status":"ENUMERATED","oracle":"DIRECT"}
 
 def compare_rates(records):
     groups = {}

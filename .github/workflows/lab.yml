@@ -4,9 +4,7 @@ on:
   push:
     branches: [main]
     paths:
-      - 'lab.py'
-      - 'test_lab.py'
-      - 'terms.py'
+      - '*.py'
       - 'requirements.txt'
       - '.github/workflows/lab.yml'
   schedule:
@@ -19,19 +17,25 @@ concurrency:
 jobs:
   evaluate:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
           cache: pip
+      - uses: actions/cache@v4
+        with:
+          path: state
+          key: lab-catalog-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            lab-catalog-v1-
       - run: pip install -r requirements.txt
       - run: python -m unittest -v
-      - run: python lab.py
+      - run: python market.py
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: lab-result
-          path: out/result.json
+          path: out/
           retention-days: 7
