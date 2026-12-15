@@ -10,11 +10,9 @@ on:
     branches: [main]
     paths:
       - 'core/**'
-      - 'test_core.py'
-      - 'test_run_acceptance.py'
-      - 'test_references.py'
-      - 'test_citation_dependencies.py'
-      - 'test_semantic_ir.py'
+      - 'test_*.py'
+      - 'tools/run_regressions.py'
+      - 'requirements.txt'
       - 'database_store.sh'
       - 'semantic_transfer.sh'
       - '.github/workflows/database.yml'
@@ -49,7 +47,7 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y rclone
           bash -n database_store.sh
-          python -m unittest -v test_core test_run_acceptance test_references test_citation_dependencies test_semantic_ir test_rehydrate_receipts
+          python -m tools.run_regressions
           python -m playwright install --with-deps chromium || echo "Browser fallback unavailable; affected sources remain failed"
       - name: Serialize legacy database runs
         env:

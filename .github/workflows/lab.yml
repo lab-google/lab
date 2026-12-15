@@ -5,6 +5,8 @@ on:
     branches: [main]
     paths:
       - '*.py'
+      - 'core/**'
+      - 'tools/run_regressions.py'
       - 'mvp/**'
       - 'research/**'
       - 'requirements.txt'
@@ -37,7 +39,7 @@ jobs:
       - name: Test
         run: |
           bash -n storage.sh
-          python -m unittest -v
+          python -m tools.run_regressions
           python mvp/discover_government.py --self-test
           python -m py_compile research/mvp.py
       - name: Verify storage and restore state
