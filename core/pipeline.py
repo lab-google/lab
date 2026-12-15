@@ -1,0 +1,185 @@
+"""Daily durable ingest and bounded research. Evidence and failures are retained."""
+import argparse, concurrent.futures as cf, csv, gzip, io, json, os, re, zipfile
+from pathlib import Path
+from fractions import Fraction as F
+import requests
+from core.db import *
+from core.ir import Rule,solve
+
+OUT=Path("out")
+RAW=OUT/"raw"
+MAX=160_000_000
+URLS={
+ "law":"https://law.moj.gov.tw/api/ch/law/json",
+ "order":"https://law.moj.gov.tw/api/ch/order/json",
+ "government":"https://data.gov.tw/datasets/export/csv",
+ "stock":"https://openapi.twse.com.tw/v1/exchangeReport/STOCK_DAY_ALL",
+ "invoice":"https://invoice.etax.nat.gov.tw/",
+ "lottery":"https://www.taiwanlottery.com/",
+ "sports":"https://www.sportslottery.com.tw/",
+ "bank":"https://www.rakuten-bank.com.tw/portal/campaign/overview",
+ "commodity":"https://data.moa.gov.tw/Service/OpenData/FromM/FarmTransData.aspx?IsTransData=1&UnitId=037",
+}
+def fetch(url):
+    with requests.get(url,stream=True,timeout=(10,45),headers={"User-Agent":"LAB public data research/1.0"}) as r:
+        r.raise_for_status();buf=bytearray()
+        for b in r.iter_content(65536):
+            buf.extend(b)
+            if len(buf)>MAX:raise ValueError("response limit")
+    raw=bytes(buf);h=digest(raw);RAW.mkdir(parents=True,exist_ok=True)
+    (RAW/(h+".gz")).write_bytes(gzip.compress(raw,mtime=0))
+    return raw,h
+
+def decode_json(raw):
+    if raw[:2]==b"PK":
+        with zipfile.ZipFile(io.BytesIO(raw)) as z:
+            infos=[i for i in z.infolist() if i.filename.lower().endswith(".json") and i.file_size<=300_000_000]
+            if len(infos)!=1:raise ValueError("unexpected archive")
+            raw=z.read(infos[0])
+    return json.loads(raw.decode("utf-8-sig"))
+
+def laws(c,kind,raw,h):
+    obj=decode_json(raw);rows=obj if isinstance(obj,list) else obj.get("Laws",obj.get("laws",[]))
+    if not isinstance(rows,list) or not rows:raise ValueError("unknown law schema")
+    articles=changed=empty=0;seen=set()
+    for law in rows:
+        name=law.get("LawName");url=law.get("LawURL")
+        code=law.get("LawPCode") or law.get("PCode") or url
+        if not name or not code:raise ValueError("law without identifier")
+        id=digest([kind,code])
+        if id in seen:raise ValueError("duplicate law")
+        seen.add(id)
+        doc,new=document(c,kind,id,law,h,{"law_name":name,"source_url":url,"source_modified":law.get("LawModifiedDate")})
+        status="REPEALED_OR_UNKNOWN" if law.get("LawAbandonNote") else "LISTED"
+        c.execute("INSERT INTO laws VALUES(?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,url=excluded.url,latest_document_id=excluded.latest_document_id,last_seen=excluded.last_seen,status=excluded.status",(id,kind,name,url or URLS[kind],doc,now(),status))
+        arr=law.get("LawArticles") or []
+        if not isinstance(arr,list):raise ValueError("invalid article list")
+        for j,a in enumerate(arr):
+            t=a.get("ArticleContent") or "";no=str(a.get("ArticleNo") or j)
+            if not t:empty+=1;continue
+            articles+=1
+            if new:
+                sid=section(c,doc,f"{j}:{no}",t)
+                c.execute("INSERT INTO law_articles VALUES(?,?,?,?,?)",(digest([doc,j]),id,doc,no,sid))
+        changed+=new
+    # Missing is not proof of repeal. Preserve the previous version and flag.
+    for (id,) in c.execute("SELECT id FROM laws WHERE kind=?",(kind,)).fetchall():
+        if id not in seen:c.execute("UPDATE laws SET status='NOT_SEEN' WHERE id=?",(id,))
+    return {"status":"IMPORTED","laws":len(rows),"articles":articles,"empty_sections":empty,"new_versions":changed,"raw_sha256":h,"semantic_rules":0}
+
+def index(c,key,raw,h):
+    if key=="government":
+        rows=list(csv.DictReader(io.StringIO(raw.decode("utf-8-sig"))))
+        if not rows or not any("http" in str(v) for v in rows[0].values()):raise ValueError("unknown catalog")
+        doc,new=document(c,key,"catalog",h,h,{"rows":len(rows)})
+        links=0
+        for row in rows:
+            title=next((v for k,v in row.items() if k and ("名稱" in k or "name" in k.lower())),None)
+            for v in row.values():
+                if not isinstance(v,str):continue
+                for url in re.findall(r"https?://[^\s,;\"<>]+",v):
+                    c.execute("INSERT INTO source_links VALUES(?,?,?,?,?) ON CONFLICT(source_id,url) DO UPDATE SET last_seen=excluded.last_seen",(key,url,title,now(),now()));links+=1
+        return {"status":"INDEXED","rows":len(rows),"links_observed":links,"new_version":new,"raw_sha256":h}
+    if key in ("stock","commodity"):
+        obj=decode_json(raw);rows=obj if isinstance(obj,list) else obj.get("Data",obj.get("data",[]))
+        if not isinstance(rows,list) or not rows:raise ValueError("unknown observation schema")
+        doc,new=document(c,key,"snapshot",h,h,{"rows":len(rows)})
+        if new:
+            for i,row in enumerate(rows):section(c,doc,str(i),canonical(row))
+        return {"status":"OBSERVED","rows":len(rows),"raw_sha256":h,"semantic_rules":0}
+    from bs4 import BeautifulSoup
+    soup=BeautifulSoup(raw,"html.parser");t=" ".join(soup.stripped_strings)
+    if len(t)<50:raise ValueError("insufficient text")
+    doc,new=document(c,key,"entry",h,h,{"title":soup.title.get_text(strip=True) if soup.title else None})
+    if new:section(c,doc,"body",t)
+    return {"status":"FETCHED_ENTRY_ONLY","characters":len(t),"raw_sha256":h,"semantic_rules":0}
+
+def market(c,run):
+    import market as m
+    report={};all_rules=[]
+    for venue in ("max","bitopro"):
+        sid="market:"+venue
+        source(c,sid,m.M if venue=="max" else m.B,"market")
+        try:
+            cm,rows=m.catalog(venue)
+            if not rows:raise ValueError("no catalog")
+            fm,fee=m.fee_source(venue)
+            # Bounded public sample; no claim of full market coverage or execution.
+            # Select via existing structural reachability rather than hardcoded symbols.
+            found,multi,cut=m.structural_markets(rows)
+            selected=sorted([r for r in rows if r["market"] in found],key=lambda r:(r["market"] not in multi,r["market"]))[:12]
+            books=[]
+            for row in selected:
+                bm,b=m.book(row)
+                if b is None:continue
+                books.append(b)
+                import time;time.sleep(.25)
+            rules=[];entity=venue
+            c.execute("INSERT OR IGNORE INTO entities VALUES(?,?,?,?)",(entity,"market",venue,"{}"))
+            for b in books:
+                doc,new=document(c,sid,b["market"],b,b["evidence"],{"snapshot":b["time"]})
+                ev=evidence(c,doc,"best bid and ask")
+                for side,src,dst,rate,cap in (
+                    ("sell",b["base"],b["quote"],b["bid"][0],b["bid"][1]),
+                    ("buy",b["quote"],b["base"],1/b["ask"][0],b["ask"][0]*b["ask"][1])):
+                    src=venue+":"+src;dst=venue+":"+dst
+                    for a in (src,dst):c.execute("INSERT OR IGNORE INTO resources VALUES(?,?,?,?)",(a,entity,a.split(":")[-1],"{}"))
+                    pid=digest([doc,side])
+                    c.execute("INSERT OR IGNORE INTO market_prices VALUES(?,?,?,?,?,?)",(pid,src,ev,str(b["time"]),str(rate),side))
+                    c.execute("INSERT OR IGNORE INTO market_depth VALUES(?,?,?)",(pid,pid,str(cap)))
+                    # Fee, legal eligibility, settlement, rounding, and cash withdrawal unverified:
+                    # gross observation only, not an executable or strict rule.
+                    rid=digest([doc,side]);minimum=min(cap,F(1,100000000))
+                    rule=Rule(rid,{src:F(1)},{dst:rate},minimum,cap,1,ev,"UNKNOWN",False)
+                    if not c.execute("SELECT 1 FROM rules WHERE id=?",(rid,)).fetchone():
+                        c.execute("UPDATE rules SET system_to=? WHERE source_id=? AND system_to IS NULL AND kind=? AND id IN (SELECT rules.id FROM rules JOIN evidence ON rules.evidence_id=evidence.id JOIN documents ON evidence.document_id=documents.id WHERE documents.external_id=? )",(now(),sid,side,b["market"]))
+                        c.execute("INSERT INTO rules VALUES(?,?,?,?,?,?,?,?,?,?)",(rid,sid,ev,side,canonical(rule.__dict__),"UNKNOWN",now(),None,None,None))
+                        c.execute("INSERT INTO rule_conditions(rule_id,predicate,status) VALUES(?,?,?)",(rid,"real_world_eligibility_and_costs","UNKNOWN"))
+                        for role,a,v in (("INPUT",src,1),("OUTPUT",dst,rate)):
+                            c.execute("INSERT INTO rule_effects(rule_id,resource_id,role,amount) VALUES(?,?,?,?)",(rid,a,role,str(v)))
+                        c.execute("INSERT INTO rule_restrictions(rule_id,kind,value) VALUES(?,?,?)",(rid,"snapshot_capacity",str(cap)))
+                    rules.append(rule)
+            all_rules.extend(rules)
+            cash=venue+":TWD"
+            checks=[]
+            for strict in (True,False):
+                result=solve(rules,{cash:10000},cash,steps=4,strict=strict)
+                model=result.pop("model","")
+                c.execute("INSERT INTO solver_results VALUES(?,?,?,?,?)",(digest([run,venue,strict]),run,result["status"],model,canonical(result)))
+                if result["status"]=="SAT":
+                    oid=digest([run,venue,strict,"candidate"])
+                    c.execute("INSERT INTO opportunities VALUES(?,?,?,?,?,?)",(oid,run,"CONDITIONAL","10000",result["net"],canonical(result)))
+                    for i,(rid,amount) in enumerate(result["trace"]):c.execute("INSERT INTO opportunity_steps(opportunity_id,step,rule_id,details) VALUES(?,?,?,?)",(oid,i,rid,canonical({"amount":amount})))
+                checks.append({k:v for k,v in result.items() if k!="trace"})
+            report[venue]={"catalog":len(rows),"sample":len(selected),"books":len(books),"rules":len(rules),"fee_observed":str(fee) if fee is not None else None,"coverage_truncated":cut or len(found)>len(selected),"checks":checks}
+            c.commit()
+        except Exception as e:
+            c.rollback();report[venue]={"status":"FAILED","error":type(e).__name__}
+    return report
+
+def main():
+    p=argparse.ArgumentParser();p.add_argument("--db",default="state/lab.sqlite");a=p.parse_args()
+    OUT.mkdir(exist_ok=True);run=os.environ.get("GITHUB_RUN_ID","local")+"-"+os.environ.get("GITHUB_RUN_ATTEMPT","1")
+    c=connect(a.db);before=counts(c);report={}
+    with cf.ThreadPoolExecutor(max_workers=4) as pool:
+        jobs={key:pool.submit(fetch,url) for key,url in URLS.items()}
+        for key,job in jobs.items():
+            try:
+                raw,h=job.result()
+                with c:
+                    source(c,key,URLS[key],key,license="OGDL-1.0" if key in ("law","order","government") else None)
+                    result=laws(c,key,raw,h) if key in ("law","order") else index(c,key,raw,h)
+                    task(c,run,key,result["status"],result)
+                report[key]=result
+            except Exception as e:
+                with c:
+                    source(c,key,URLS[key],key,"FAILED");task(c,run,key,"FAILED",{"error":type(e).__name__})
+                report[key]={"status":"FAILED","error":type(e).__name__}
+    report["markets"]=market(c,run)
+    check(c);c.commit()
+    result={"run":run,"sources":report,"before":before,"after":counts(c),"confirmed_profit_count":0,"integrity":"ok","limitations":["law corpus indexed only, not semantically compiled","entry pages are not complete rules","market sample is gross conditional analysis, not bank cash","no complete cross-domain or legal validation"]}
+    c.close()
+    (OUT/"database_report.json").write_text(json.dumps(result,ensure_ascii=False,indent=2),encoding="utf-8")
+    print("DATABASE_RESULT "+canonical(result),flush=True)
+    if any(report[x]["status"]=="FAILED" for x in ("law","order","government")):raise SystemExit(2)
+if __name__=="__main__":main()

@@ -1,0 +1,61 @@
+name: LAB persistent database
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'core/**'
+      - 'test_core.py'
+      - 'database_store.sh'
+      - '.github/workflows/database.yml'
+  schedule:
+    - cron: '0 22 * * *'
+permissions:
+  contents: read
+concurrency:
+  group: lab-validation
+  cancel-in-progress: false
+jobs:
+  database:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - name: Install and verify
+        run: |
+          pip install -r requirements.txt
+          sudo apt-get update -qq
+          sudo apt-get install -y rclone
+          bash -n database_store.sh
+          python -m unittest -v test_core
+      - name: Verify Drive and restore database
+        id: restore
+        env:
+          LAB_DRIVE_RCLONE_CONFIG: ${{ secrets.LAB_DRIVE_RCLONE_CONFIG }}
+          LAB_DRIVE_FOLDER_ID: ${{ secrets.LAB_DRIVE_FOLDER_ID }}
+        run: |
+          bash storage.sh prepare
+          bash database_store.sh restore
+      - name: Import and solve
+        id: collect
+        run: python -m core.pipeline
+      - name: Archive source evidence
+        if: ${{ !cancelled() && steps.restore.outcome == 'success' && (steps.collect.outcome == 'success' || steps.collect.outcome == 'failure') }}
+        env:
+          LAB_DRIVE_FOLDER_ID: ${{ secrets.LAB_DRIVE_FOLDER_ID }}
+          COLLECT_OUTCOME: database
+        run: bash storage.sh publish
+      - name: Publish verified database
+        if: ${{ success() && steps.collect.outcome == 'success' }}
+        env:
+          LAB_DRIVE_FOLDER_ID: ${{ secrets.LAB_DRIVE_FOLDER_ID }}
+        run: bash database_store.sh publish
+      - name: Remove temporary credentials
+        if: always()
+        run: bash storage.sh cleanup
