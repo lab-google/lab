@@ -356,6 +356,8 @@ def futures(c,run,report):
     from core.taifex_public_costs import evaluate as evaluate_costs
     history=evaluate(c,run,report,record,latest)
     history["published_cost_inputs"]=evaluate_costs(c,run,report,record,latest)
+    from core.taifex_contract_links import evaluate as evaluate_links
+    history["dated_margin_reference"]=evaluate_links(c,run,report,history["published_cost_inputs"],record,latest)
     return history
 
 

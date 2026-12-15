@@ -45,6 +45,8 @@ URLS={
 URLS.update(PROCUREMENT_HISTORY_URLS)
 from core.taifex_public_costs import URLS as TAIFEX_COST_URLS
 URLS.update(TAIFEX_COST_URLS)
+from core.taifex_contract_links import KEY as TAIFEX_CODE_KEY,URL as TAIFEX_CODE_URL,store as store_taifex_codes
+URLS[TAIFEX_CODE_KEY]=TAIFEX_CODE_URL
 
 def fetch_once(url):
     with requests.get(url,stream=True,timeout=(10,45),headers={"User-Agent":"LAB public data research/1.0"}) as r:
@@ -121,6 +123,7 @@ def laws(c,kind,raw,h):
     return {"status":"IMPORTED","laws":len(rows),"articles":articles,"empty_sections":empty,"new_versions":changed,"raw_sha256":h,"semantic_rules":0}
 
 def index(c,key,raw,h):
+    if key==TAIFEX_CODE_KEY:return store_taifex_codes(c,raw,h)
     if key=="government":
         rows=list(csv.DictReader(io.StringIO(raw.decode("utf-8-sig"))))
         if not rows or not any("http" in str(v) for v in rows[0].values()):raise ValueError("unknown catalog")

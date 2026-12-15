@@ -1,0 +1,116 @@
+"""Exact official code/name links for dated index-futures diagnostics."""
+from fractions import Fraction
+import json
+import re
+
+from bs4 import BeautifulSoup
+import z3
+
+from core.db import canonical,document,evidence,section
+from core.taifex_observations import parse as parse_quote
+
+KEY="taifex_index_contract_codes"
+URL="https://www.taifex.com.tw/cht/4/contractName1"
+
+
+def rows_from(html):
+    soup=BeautifulSoup(html,"html.parser")
+    matches=[]
+    for table in soup.select("table"):
+        heading=table.find_previous_sibling()
+        if heading and "股價指數期貨類" in heading.get_text(" ",strip=True):
+            matches.append(table)
+    if len(matches)!=1:
+        raise ValueError("missing unambiguous official index-futures table")
+    pairs=[]
+    for i,tr in enumerate(matches[0].select("tr")):
+        cells=[td.get_text(" ",strip=True) for td in tr.find_all(["th","td"],recursive=False)]
+        if len(cells)!=2:
+            continue
+        name,code=cells
+        # Rows with a week suffix may inherit an HTML rowspan, so they do
+        # not provide an explicit two-cell instrument/collateral identity.
+        if not name.endswith("期貨") or not re.fullmatch(r"[A-Z0-9]{2,16}",code):
+            continue
+        pairs.append({"name":name,"code":code,"table_row":i})
+    if not pairs or len({p["code"] for p in pairs})!=len(pairs) or len({p["name"] for p in pairs})!=len(pairs):
+        raise ValueError("empty or ambiguous official index-futures map")
+    return pairs
+
+
+def store(c,raw,raw_sha):
+    rows=rows_from(raw)
+    doc,new=document(c,KEY,"index-futures-product-codes",rows,raw_sha,{"source_url":URL,"rows":len(rows)})
+    if new:
+        for row in rows:section(c,doc,str(row["table_row"]),canonical(row))
+    return {"status":"OBSERVED","rows":len(rows),"raw_sha256":raw_sha}
+
+
+def evaluate(c,run,report,costs,record,latest):
+    """No matching day/name, no numerical combination or guessed alias."""
+    result={"status":"NO_MODEL","linked_contract_dates":[],"checks":[],
+            "scope":"same report date; posted exchange collateral benchmark only",
+            "unmatched_name":0,"unmatched_quote":0}
+    mapsrc=latest(c,KEY) if report.get(KEY,{}).get("status")=="OBSERVED" else None
+    quotesrc=latest(c,"futures_day") if report.get("futures_day",{}).get("status")=="OBSERVED" else None
+    margins=costs.get("sources",{}).get("taifex_index_margin",{})
+    if not mapsrc or not quotesrc or margins.get("status")!="DIAGNOSTIC_Z3":
+        return result
+    symbols={}
+    for sec,loc,raw in c.execute("SELECT id,locator,text FROM document_sections WHERE document_id=?",(mapsrc,)):
+        row=json.loads(raw)
+        symbols[row["name"]]=(row["code"],sec,loc,raw)
+
+    quotes={}
+    for sec,loc,raw in c.execute("SELECT id,locator,text FROM document_sections WHERE document_id=? ORDER BY locator",(quotesrc,)):
+        row=json.loads(raw)
+        code=row.get("Contract")
+        if not isinstance(code,str) or not re.fullmatch(r"[0-9]{6}",str(row.get("ContractMonth(Week)",""))):
+            continue
+        try:
+            dt,_,qty,prices=parse_quote(row,"futures_day")
+        except (ValueError,KeyError,TypeError,ZeroDivisionError):
+            continue
+        if not qty or not all(p is not None for p in prices):
+            continue
+        opening,closing,high,low=prices
+        if not low<=opening<=high or not low<=closing<=high:
+            continue
+        key=(code,dt.isoformat())
+        # Keep the most active evidence row on the exact date, not a
+        # synthetic merged price or a quote chosen to optimize profit.
+        if key not in quotes or quotes[key][0]<qty:
+            quotes[key]=(qty,sec,loc,raw)
+
+    for row in margins["normalized_rows"]:
+        if row["kind"]!="published_margin_levels":
+            continue
+        symbol=symbols.get(row["contract"])
+        if not symbol:
+            result["unmatched_name"]+=1;continue
+        code,ms,ml,mraw=symbol
+        day=row["report_date"]
+        best=quotes.get((code,day))
+        if not best:
+            result["unmatched_quote"]+=1;continue
+        _,qs,ql,qraw=best
+        init=Fraction(row["published"]["InitialMargin"])
+        if init<=0:continue
+        ev=[evidence(c,mapsrc,ml,mraw,ms),evidence(c,quotesrc,ql,qraw,qs),row["evidence_id"]]
+        capital=z3.Real("capital")
+        lots=z3.Int("lots")
+        initial=z3.RealVal(str(init))
+        base=(lots>=1,capital>=lots*initial)
+        checks=[]
+        for tag,condition,expected in (
+            ("below_published_initial",capital<initial,"UNSAT"),
+            ("one_published_initial",z3.And(lots==1,capital==initial),"SAT"),
+        ):
+            solver=z3.Solver();solver.add(*base,condition)
+            checks.append(record(c,run,"futures","index-margin:"+code+":"+day+":"+tag,
+                                 solver,expected,ev,"published collateral threshold only; no transaction or account qualification"))
+        result["checks"].extend(checks)
+        result["linked_contract_dates"].append({"contract":code,"reported_on":day,"evidence_ids":ev})
+    if result["checks"]:
+        result["status"]="DIAGNOSTIC_Z3" if all(x["matched"] for x in result["checks"]) else "FAILED"
+    return result
