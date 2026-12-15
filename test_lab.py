@@ -6,8 +6,8 @@ class Tests(unittest.TestCase):
     def test_solver(self):
         self.assertEqual(best_choice([-2,3,1])["value"],3)
     def test_comparison(self):
-        rows=[dict(source="a",currency="USD",kind="spot",bid="30",ask="31"),
-              dict(source="b",currency="USD",kind="spot",bid="32",ask="33")]
+        rows=[dict(source="a",currency="USD",kind="spot",bid="30",ask="31",source_time="2026/12/15 10:01"),
+              dict(source="b",currency="USD",kind="spot",bid="32",ask="33",source_time="2026/12/15 10:05")]
         r=compare_rates(rows)
         self.assertEqual(r["comparisons"],2)
         self.assertEqual(r["results"][0]["difference_per_unit"],"1")

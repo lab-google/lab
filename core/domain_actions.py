@@ -24,13 +24,15 @@ def save(c,ev,kind,payload):
         c.execute("INSERT INTO rule_restrictions(rule_id,kind,value) VALUES(?,?,?)",(rid,"action_limit",canonical(body["limit"])))
     return result
 
-def fx_actions(c,records):
+def fx_actions(c,records,*,at=None):
+    from core.fx_quote_time import live_quote_time
+    at=at or datetime.now(timezone.utc)
     # Physical banknote scenario only; spot bank deposits remain institution-scoped.
     # 10,000 TWD/foreign quantity caps are research limits, not verified bank capacity.
     ids=[]
     for row in records:
         if row.get("kind")!="cash":continue
-        if not row.get("source_time"):continue
+        if not live_quote_time(row.get("source_time"),at):continue
         bid,ask=F(row["bid"]),F(row["ask"])
         if not 0<bid<=ask:continue
         cash="physical_cash:TWD";foreign="physical_cash:"+row["currency"]

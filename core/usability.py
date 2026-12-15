@@ -160,6 +160,7 @@ def commodity(c,run,report):
 
 def bank(c,run):
     import lab
+    from core.fx_quote_time import MARKER,pair_candidates,quote_instant,quote_inventory,MAX_QUOTE_GAP_SECONDS
     from pathlib import Path
     lab.OUT=Path("out/bank")
     records=[];texts={};docs={};errors={}
@@ -170,7 +171,10 @@ def bank(c,run):
             source(c,key,meta["url"],"bank",meta["status"])
             if soup is None:errors[sid]=meta["status"];continue
             raw=Path(meta["snapshot"]).read_bytes()
-            doc,new=document(c,key,"snapshot",meta["sha256"],meta["sha256"],{"source_time":meta.get("source_time")})
+            version=meta["sha256"] if meta["layout"]=="text" else {"raw_sha256":meta["sha256"],"parser":MARKER,"source_time":meta.get("source_time")}
+            doc,new=document(c,key,"snapshot",version,meta["sha256"],
+                {"source_url":meta["url"],"source_time":meta.get("source_time"),
+                 "time_parser":MARKER if meta["layout"]!="text" else None})
             docs[sid]=doc
             try:
                 if meta["layout"]=="text":
@@ -244,15 +248,17 @@ def bank(c,run):
         if len({r["source"] for r in rs})<2:continue
         buy,sell=z3.Ints("buy sell");quantity,gross=z3.Reals("quantity gross")
         s=z3.Solver();s.add(quantity>0,quantity<=100000)
-        options=[]
-        for i,a in enumerate(rs):
-            for j,b in enumerate(rs):
-                if a["source"]==b["source"]:continue
-                options.append(z3.And(buy==i,sell==j,quantity*q(F(a["ask"]))<=10000,gross==quantity*q(F(b["bid"])-F(a["ask"]))))
-        if not options:continue
+        pairs=pair_candidates(rs)
+        if not pairs:continue
+        options=[];selected=set()
+        for i,j in pairs:
+            a,b=rs[i],rs[j]
+            selected.update((i,j))
+            options.append(z3.And(buy==i,sell==j,quantity*q(F(a["ask"]))<=10000,gross==quantity*q(F(b["bid"])-F(a["ask"]))))
         s.add(z3.Or(*options),gross>0)
-        expected="SAT" if any(F(b["bid"])>F(a["ask"]) for a in rs for b in rs if a["source"]!=b["source"]) else "UNSAT"
-        joint.append(record(c,run,"fx_joint",currency+":"+kind,s,expected,[r["evidence_id"] for r in rs],"solver chooses both institutions and quantity; hypothetical principal 10000 TWD, transfer and actual fees unknown"))
+        expected="SAT" if any(F(rs[j]["bid"])>F(rs[i]["ask"]) for i,j in pairs) else "UNSAT"
+        joint.append(record(c,run,"fx_joint",currency+":"+kind,s,expected,
+            [rs[i]["evidence_id"] for i in sorted(selected)],"same-day bank-published quotes within the configured gap; not simultaneous execution; transfer and fees unknown"))
     subsidy=lab.evaluate_rules(texts)
     benefits={"status":"FAILED","missing":"complete actual subsidy conditions and costs"}
     if subsidy.get("status")=="CONDITIONAL_COST_REDUCTION_BOUND" and all(k in docs for k in ("s05","s06","s07")):
@@ -269,7 +275,10 @@ def bank(c,run):
             benefits={"status":"PARTIAL_Z3" if z["matched"] else "FAILED","checks":[z],"missing":"actual purchase price, eligibility, available program budget and payment"}
     from core.domain_actions import fx_actions
     fx_ids=fx_actions(c,records)
-    return {"fx_action_ids":fx_ids,"government_benefits":benefits,"fx":{"status":"DIAGNOSTIC_Z3" if checks and joint and all(x["matched"] for x in checks+joint) else "FAILED","quotes":len(records),"comparisons":fx["comparisons"],"checks":checks+joint},
+    return {"fx_action_ids":fx_ids,"government_benefits":benefits,"fx":{"status":"DIAGNOSTIC_Z3" if checks and joint and all(x["matched"] for x in checks+joint) else "INVENTORY_ONLY" if records and not fx["comparisons"] else "FAILED",
+            "quotes":len(records),"dated_quotes":sum(quote_instant(r.get("source_time")) is not None for r in records),
+            "max_time_gap_seconds":MAX_QUOTE_GAP_SECONDS,"comparisons":fx["comparisons"],"checks":checks+joint,
+            "single_source_reference":quote_inventory(c,run,records,record)},
             "bank":{"status":"PARTIAL_Z3" if offer_checks and all(x["matched"] for x in offer_checks) else "FAILED","offers_parsed":len(eligible),"partial_offers":len(partial),"rendered_pages":len(rendered),"checks":offer_checks,"missing":"complete actual qualifying costs, eligibility, settlement and tax"},"source_errors":errors}
 
 def stock(c,run,source_report):

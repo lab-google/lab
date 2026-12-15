@@ -1,0 +1,44 @@
+import tempfile
+import unittest
+from pathlib import Path
+from core.action_store import init,current_actions
+from core.db import connect,digest,document,evidence,section,source
+from core.domain_actions import fx_actions
+from core.fx_quote_time import explicit_quote_time,live_quote_time,quote_instant,quote_inventory,MARKER
+from core.rehydrate import reload_solver_models
+from core.usability import record
+from lab import compare_rates
+
+def row(source,stamp,bid="31",ask="32"):
+    return {"source":source,"source_time":stamp,"currency":"USD","kind":"cash","bid":bid,"ask":ask}
+
+class FXQuoteTimeTests(unittest.TestCase):
+    def test_unlabelled_or_conflicting_timestamps_not_used(self):
+        self.assertIsNone(explicit_quote_time("s01","新聞時間 2026/12/15 08:55"))
+        self.assertEqual(explicit_quote_time("s01","新聞 2026/12/15 08:55 牌價最新掛牌時間：2026/12/15 09:00"),"2026/12/15 09:00")
+        self.assertIsNone(explicit_quote_time("s03","更新時間：2026/12/15 09:00 更新時間：2026/12/15 10:00"))
+    def test_stale_different_day_and_missing_are_not_paired(self):
+        a=row("a","2026/12/16 00:01")
+        for stamp in (None,"2026/12/15 23:59","2026/12/16 00:11:01","invalid"):
+            b=row("b",stamp,"33","34")
+            self.assertEqual(compare_rates([a,b])["comparisons"],0)
+        b=row("b","2026/12/16 00:11","33","34")
+        self.assertEqual(compare_rates([a,b])["results"][0]["difference_per_unit"],"1")
+    def test_fetch_timestamp_does_not_make_an_old_published_quote_current(self):
+        at=quote_instant("2026/12/16 00:50")
+        self.assertFalse(live_quote_time("2026/12/15 23:59",at))
+        with tempfile.TemporaryDirectory() as d:
+            c=connect(Path(d)/"fx.db");init(c);source(c,"fixture","https://example.invalid","fx")
+            params={"source_time":"2026/12/16 00:43","time_parser":MARKER}
+            doc,_=document(c,"fixture","quote","row","synthetic",params)
+            c.execute("UPDATE documents SET fetched_at=? WHERE id=?",(at.isoformat(),doc))
+            sec=section(c,doc,"USD","fixture")
+            r={**row("s01",params["source_time"]),"evidence_id":evidence(c,doc,"USD","fixture",sec)}
+            ids=fx_actions(c,[r],at=at);self.assertEqual(len(ids),2)
+            self.assertEqual(len(current_actions(c,ids,at)),2)
+            self.assertEqual(current_actions(c,ids,quote_instant("2026/12/16 00:54")),[])
+            c.execute("UPDATE documents SET metadata='{}' WHERE id=?",(doc,))
+            self.assertEqual(current_actions(c,ids,at),[])
+            inv=quote_inventory(c,"fx",[r],record)
+            self.assertEqual(inv["status"],"DIAGNOSTIC_Z3")
+            self.assertEqual(reload_solver_models(c,"fx")["reloaded"],2)

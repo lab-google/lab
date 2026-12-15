@@ -70,9 +70,14 @@ def action_is_current(c,action,at=None):
             except ValueError:return False
     for ev in action.evidence:
         if not current_evidence(c,ev)[0]:return False
-        doc=c.execute("""SELECT d.fetched_at,s.id FROM evidence e JOIN documents d ON d.id=e.document_id
+        doc=c.execute("""SELECT d.fetched_at,s.id,d.metadata FROM evidence e JOIN documents d ON d.id=e.document_id
               JOIN sources s ON s.id=d.source_id WHERE e.id=?""",(ev,)).fetchone()
         if not doc:return False
+        if action.domain=="fx_cash":
+            from core.fx_quote_time import live_quote_time,MARKER
+            try:meta=json.loads(doc[2])
+            except (ValueError,TypeError):return False
+            if not isinstance(meta,dict) or meta.get("time_parser")!=MARKER or not live_quote_time(meta.get("source_time"),at):return False
         # Only live quote documents expire in minutes. Fee schedules are
         # independently versioned and reviewed; do not confuse them with ticks.
         if action.domain in ("market","crypto_fee_scenario","fx_cash") and not doc[1].startswith("market_terms:"):

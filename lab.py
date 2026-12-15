@@ -1,6 +1,5 @@
 import concurrent.futures
 import hashlib
-import itertools
 import json
 import re
 import sys
@@ -11,6 +10,7 @@ from zoneinfo import ZoneInfo
 
 import requests
 from bs4 import BeautifulSoup
+from core.fx_quote_time import explicit_quote_time,quote_instant,pair_candidates,MAX_QUOTE_GAP_SECONDS
 
 SOURCES = {
     "s01": ("BOT", "https://rate.bot.com.tw/xrt?Lang=zh-TW", "cash_first"),
@@ -25,7 +25,6 @@ from terms import SOURCES as TERM_SOURCES, evaluate as evaluate_terms
 SOURCES.update(TERM_SOURCES)
 NUM = re.compile(r"^\d+(?:\.\d+)?$")
 CCY = re.compile(r"[\(（]([A-Z]{3})[\)）]")
-STAMP = re.compile(r"20\d{2}[/.-]\d{1,2}[/.-]\d{1,2}\s+\d{1,2}:\d{2}(?::\d{2})?")
 MISSING = {"-", "--", "---", "—", "－", ""}
 OUT = Path("out")
 
@@ -56,7 +55,9 @@ def fetch(item):
         meta["snapshot"]=str(path)
         soup = BeautifulSoup(raw, "html.parser")
         text = soup.get_text(" ", strip=True)
-        meta["source_time"] = (STAMP.search(text).group(0) if STAMP.search(text) else None)
+        quoted = explicit_quote_time(sid,text) if layout!="text" else None
+        stamp = quote_instant(quoted)
+        meta["source_time"] = quoted if stamp and stamp<=datetime.fromisoformat(meta["fetched_at"]) else None
         meta["status"] = "FETCHED"
         return meta, soup
     except Exception as exc:
@@ -127,11 +128,11 @@ def compare_rates(records):
         if len({r["source"] for r in rs}) < 2:
             continue
         pairs = []
-        for buy, sell in itertools.product(rs, repeat=2):
-            if buy["source"] == sell["source"]:
-                continue
+        for i,j in pair_candidates(rs):
+            buy,sell=rs[i],rs[j]
             d = Decimal(sell["bid"]) - Decimal(buy["ask"])
             pairs.append((d,buy,sell))
+        if not pairs:continue
         examined += len(pairs)
         scale = max(0, max(-p[0].as_tuple().exponent for p in pairs))
         coeff = [int(p[0] * 10**scale) for p in pairs]
@@ -146,7 +147,7 @@ def compare_rates(records):
                             status="CONDITIONAL" if d>0 else "NO_POSITIVE_QUOTED_DIFFERENCE",
                             limitations=["not simultaneous executable quotes", "transfer/transaction costs and eligibility not verified",
                                          "no transaction performed"]))
-    return {"comparisons":examined,"groups":len(results),
+    return {"comparisons":examined,"groups":len(results),"max_time_gap_seconds":MAX_QUOTE_GAP_SECONDS,
             "positive_groups":sum(r.get("status")=="CONDITIONAL" for r in results),"results":results}
 
 def extract_text(meta, soup):
