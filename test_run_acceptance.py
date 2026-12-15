@@ -1,0 +1,39 @@
+import unittest
+from core.run_acceptance import failures, summarize
+
+def good():
+    return {"integrity":"ok","sources":{
+        "law":{"status":"IMPORTED"},"order":{"status":"IMPORTED"},
+        "government":{"status":"INDEXED"},
+        "corpus_reconciliation":{"status":"MATCH"},
+        "stored_models_reload":{"status":"PASS","reloaded":1,"failed":0,"unknown":0},
+        "temporal_planner":{"status":"FULL_Z3"},
+        "z3_input_audit":{"acceptance":{"domain_status":{"coverage":"INVENTORY_ONLY","invoice":"FULL_Z3"}}},
+    }}
+
+class RunAcceptance(unittest.TestCase):
+    def test_complete(self):
+        self.assertEqual(failures(good()), [])
+    def test_source_outage_not_acceptance(self):
+        report = good()
+        report["sources"]["law"]["status"] = "FAILED"
+        report["sources"]["order"]["status"] = "FAILED"
+        report["sources"]["corpus_reconciliation"]["status"] = "INCOMPLETE"
+        self.assertEqual(failures(report), ["source:law","source:order","corpus_reconciliation"])
+        self.assertEqual(summarize(report)["integrity"], "ok")
+    def test_partial_model_and_missing_report_fail(self):
+        report = good()
+        report["sources"]["z3_input_audit"]["acceptance"]["domain_status"]["invoice"]="PARTIAL_Z3"
+        self.assertIn("domain:invoice", failures(report))
+        self.assertIn("missing_domain_audit", failures({}))
+    def test_reload_zero_and_unknown_fail(self):
+        report = good()
+        report["sources"]["stored_models_reload"]["reloaded"]=0
+        self.assertIn("stored_models_reload", failures(report))
+        report["sources"]["stored_models_reload"]["reloaded"]=1
+        report["sources"]["stored_models_reload"]["unknown"]=1
+        self.assertIn("stored_models_reload", failures(report))
+    def test_summary_omits_large_model_details(self):
+        report=good()
+        report["sources"]["stored_models_reload"]["details"]=["large"]
+        self.assertNotIn("details", summarize(report)["reload"])

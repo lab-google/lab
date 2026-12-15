@@ -326,6 +326,8 @@ def main():
     result={"run":run,"commit":os.environ.get("GITHUB_SHA","LOCAL_UNKNOWN"),"sources":report,"before":before,"after":counts(c),"confirmed_profit_count":verification["confirmed_profit_count"],"opportunity_verification":verification,"integrity":"ok","limitations":["law corpus indexed; only explicitly tested partial statutory predicates compiled","entry pages are not complete rules","market sample is gross conditional analysis, not bank cash","no complete cross-domain or legal validation"]}
     c.close()
     (OUT/"database_report.json").write_text(json.dumps(result,ensure_ascii=False,indent=2),encoding="utf-8")
-    print("DATABASE_RESULT "+canonical(result),flush=True)
-    if any(report[x]["status"]=="FAILED" for x in ("law","order","government")):raise SystemExit(2)
+    # A completed, integrity-checked snapshot must survive a source outage.
+    # The separate post-publication acceptance step still fails on missing data.
+    from core.run_acceptance import summarize
+    print("DATABASE_RESULT "+canonical(summarize(result)),flush=True)
 if __name__=="__main__":main()

@@ -11,6 +11,7 @@ on:
     paths:
       - 'core/**'
       - 'test_core.py'
+      - 'test_run_acceptance.py'
       - 'database_store.sh'
       - 'semantic_transfer.sh'
       - '.github/workflows/database.yml'
@@ -45,7 +46,7 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y rclone
           bash -n database_store.sh
-          python -m unittest -v test_core
+          python -m unittest -v test_core test_run_acceptance
           python -m playwright install --with-deps chromium || echo "Browser fallback unavailable; affected sources remain failed"
       - name: Serialize legacy database runs
         env:
@@ -108,16 +109,7 @@ jobs:
       - name: Z3 data acceptance
         if: success()
         run: |
-          python - <<'PY'
-          import json
-          r=json.load(open("out/database_report.json"))
-          a=r["sources"]["z3_input_audit"]["acceptance"]
-          reload=r["sources"]["stored_models_reload"]
-          print("Z3_INPUT_GATE "+json.dumps({"domains":a["domain_status"],"fully_usable_domains":a["fully_usable_domains"],"reload":reload},ensure_ascii=False))
-          planner=r["sources"].get("temporal_planner",{})
-          if reload["status"]!="PASS" or planner.get("status") not in ("FULL_Z3",) or any(v!="FULL_Z3" for k,v in a["domain_status"].items() if k!="coverage"):
-              raise SystemExit("Z3 data acceptance incomplete; stored observations are not full usable models")
-          PY
+          python -m core.run_acceptance out/database_report.json
       - name: Remove temporary credentials
         if: always()
         run: bash storage.sh cleanup
