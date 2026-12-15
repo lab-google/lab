@@ -94,3 +94,23 @@ class CBCTermDepositsTests(unittest.TestCase):
             report={"bank_deposit_cbc":index(c,"bank_deposit_cbc",data,h)}
             out=evaluate(c,"separate-products",report,record,latest,as_of=date(2026,12,15))
             self.assertEqual(out["term_overlap"],{"same_rate_intervals":0,"ambiguous_intervals":[],"checks":[]})
+
+    def test_mode_comparison_requires_the_same_original_row(self):
+        data=make([row(rate="01100",floating="01000"),
+                   row(lower="00060",upper="00089",label="2月",rate="01200",floating="01200"),
+                   row(lower="00090",upper="00119",label="3月",rate="01300",floating="01400"),
+                   row(lower="00120",upper="00149",label="4月",rate="01110"),
+                   row(lower="00120",upper="00149",label="4月",rate="00000",floating="01200")])
+        with tempfile.TemporaryDirectory() as d:
+            c=connect(Path(d)/"terms.sqlite")
+            self.addCleanup(c.close)
+            source(c,"bank_deposit_cbc",URL,"finance")
+            h=digest(data)
+            result=evaluate(c,"pairs",{"bank_deposit_cbc":index(c,"bank_deposit_cbc",data,h)},
+                            record,latest,as_of=date(2026,12,15))
+            out=result["published_mode_comparison"]
+            self.assertEqual((out["paired_rows"],out["unpaired_rows"]),(3,2))
+            self.assertEqual(out["direction_counts"],{"FIXED_HIGHER":1,"EQUAL":1,"FLOATING_HIGHER":1})
+            self.assertEqual([x["status"] for x in out["checks"]],["SAT","UNSAT"])
+            self.assertTrue(all(len(x["evidence"])==6 and not x["executable_profit"] for x in out["checks"]))
+            self.assertEqual(reload_solver_models(c,"pairs")["status"],"PASS")
