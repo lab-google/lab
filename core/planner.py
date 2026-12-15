@@ -52,9 +52,12 @@ class Action:
         if not set(self.obligation_resources)<=set(self.inputs)|set(self.outputs)|set(self.fixed_inputs)|set(self.fixed_outputs):raise ValueError("unrepresented obligation")
         if len({x.id for x in (self.limit,*self.shared_limits)})!=1+len(self.shared_limits):raise ValueError("duplicate limit")
 
-def qualification(a,facts):
+def qualification(a,facts,policies=(),policy_facts=None):
     # The user may declare factual context; absent facts stay UNKNOWN.
     vals=[facts.get(k,"UNKNOWN") for k in a.requires]+[{"TRUE":"FALSE","FALSE":"TRUE","UNKNOWN":"UNKNOWN"}[facts.get(k,"UNKNOWN")] for k in a.prohibits]
+    from core.semantics import assess
+    verdict=assess(policies,a.id,policy_facts or {})
+    vals.append(verdict["status"])
     if "FALSE" in vals:return "FALSE"
     if "UNKNOWN" in vals or not all((a.exceptions_resolved,a.costs_known,a.validity_known,a.reviewed)):return "UNKNOWN"
     return "TRUE"
@@ -80,7 +83,7 @@ def _limits(actions):
             limits[lim.id]=lim
     return limits
 
-def replay(actions,initial,trace,horizon,facts,strict=True,prior=None):
+def replay(actions,initial,trace,horizon,facts,strict=True,prior=None,policies=(),policy_facts=None):
     """Independent event ledger (no solver constraints reused)."""
     byid={a.id:a for a in actions};limits=_limits(actions)
     state=defaultdict(F,amounts(initial));pending=[];uses=defaultdict(int);vol=defaultdict(F);last=0
@@ -94,7 +97,7 @@ def replay(actions,initial,trace,horizon,facts,strict=True,prior=None):
         pending[:]=keep
     for row in trace:
         a=byid[row["id"]];t=int(row["time"]);x=F(row["qty"])
-        status=qualification(a,facts)
+        status=qualification(a,facts,policies,policy_facts)
         if status=="FALSE" or (strict and status!="TRUE"):raise ValueError("qualification")
         if not (last<=t<=horizon and a.opens<=t<=a.closes and t+a.duration<=horizon):raise ValueError("time")
         if not a.minimum<=x<=a.maximum or (a.lot and (x/a.lot).denominator!=1):raise ValueError("quantity")
@@ -112,12 +115,12 @@ def replay(actions,initial,trace,horizon,facts,strict=True,prior=None):
     if pending:raise ValueError("unsettled balance")
     return dict(state),{k:(uses[k],str(vol[k])) for k in uses}
 
-def plan(actions,initial,cash,steps=6,horizon=30,facts=None,strict=True,min_gain=F(1,100),timeout=8000,prior=None):
+def plan(actions,initial,cash,steps=6,horizon=30,facts=None,strict=True,min_gain=F(1,100),timeout=8000,prior=None,policies=(),policy_facts=None):
     facts=facts or {};prior=prior or {};initial=amounts(initial);min_gain=F(min_gain)
     if not 1<=steps<=6 or not 0<=horizon<=366 or min_gain<=0 or any(v<0 for v in initial.values()):raise ValueError("query bounds")
     if len({a.id for a in actions})!=len(actions):raise ValueError("duplicate action")
     if any(v not in ("TRUE","FALSE","UNKNOWN") for v in facts.values()):raise ValueError("fact status")
-    eligible=[a for a in actions if qualification(a,facts)!="FALSE" and (not strict or qualification(a,facts)=="TRUE")]
+    eligible=[a for a in actions if qualification(a,facts,policies,policy_facts)!="FALSE" and (not strict or qualification(a,facts,policies,policy_facts)=="TRUE")]
     eligible=reachability(eligible,initial)
     if not eligible:return {"status":"NO_MODEL","strict":strict,"eligible":0,"scope":"no eligible reachable action"}
     limits=_limits(eligible)
@@ -167,10 +170,10 @@ def plan(actions,initial,cash,steps=6,horizon=30,facts=None,strict=True,min_gain
     for i in range(steps):
         j=m.eval(action[i]).as_long()
         if j>=0:trace.append({"id":eligible[j].id,"time":m.eval(at[i]).as_long(),"qty":str(exact(m.eval(qty[i])))})
-    balance,ledger=replay(eligible,initial,trace,horizon,facts,strict,prior)
+    balance,ledger=replay(eligible,initial,trace,horizon,facts,strict,prior,policies,policy_facts)
     assert all(balance.get(k,0)==exact(m.eval(final[k])) for k in assets)
     report.update(trace=trace,net=str(balance[cash]-initial.get(cash,0)),replay="MATCH",executable=False,
-                  assumptions=sorted({r["id"] for r in trace if qualification(next(a for a in eligible if a.id==r["id"]),facts)!="TRUE"}))
+                  assumptions=sorted({r["id"] for r in trace if qualification(next(a for a in eligible if a.id==r["id"]),facts,policies,policy_facts)!="TRUE"}))
     return report
 
 def stress(actions,initial,cash,trace,horizon,facts,scenarios):

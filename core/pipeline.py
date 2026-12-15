@@ -247,8 +247,9 @@ def main():
     with c:
         report["temporal_planner"]=run_planner(c,run,report["markets"])
         report["statute_references"]=scan_references(c)
-        from core.discovery import discover,coverage
+        from core.discovery import discover,coverage,fetch_discovered
         report["source_discovery"]=discover(c,run)
+        report["discovered_fetch"]=fetch_discovered(c,run,OUT)
         report["source_coverage"]=coverage(c,run)
     check(c);c.commit()
     report["stored_models_reload"]=reload_solver_models(c,run)

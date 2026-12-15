@@ -283,4 +283,12 @@ class SemanticsTests(unittest.TestCase):
             c=connect(Path(d)/"x.sqlite");init(c)
             with self.assertRaises(ValueError):register(c,"fake",{"id":"fake"})
             c.close()
+class PlannerPolicyTests(unittest.TestCase):
+    def test_policy_guard_in_actual_solver(self):
+        from core.planner import Action,Limit,plan
+        a=Action("a","test",("fixture",),{"cash":F(1)},{"cash":F(2)},F(1),F(1),Limit("a",1,F(1)),lot=F(1),closes=0,reviewed=True,costs_known=True,validity_known=True,exceptions_resolved=True)
+        p={"id":"ban","applies_to":["a"],"effect":"deny","when":{"op":"fact","name":"restricted"},"exceptions":[{"op":"fact","name":"exception"}],"reviewed":True,"evidence":["fixture"]}
+        self.assertEqual(plan([a],{"cash":2},"cash",1,0,policies=[p],policy_facts={"restricted":True})["status"],"NO_MODEL")
+        self.assertEqual(plan([a],{"cash":2},"cash",1,0,policies=[p],policy_facts={"restricted":True,"exception":False})["status"],"NO_MODEL")
+        self.assertEqual(plan([a],{"cash":2},"cash",1,0,policies=[p],policy_facts={"restricted":True,"exception":True})["status"],"SAT")
 if __name__=="__main__":unittest.main()

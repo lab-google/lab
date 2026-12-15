@@ -38,3 +38,56 @@ def coverage(c,run):
         for sid,url,domain,status,stamp,docs,rules in rows]
     return {"sources":out,"status_counts":dict(Counter(x["status"] for x in out)),
             "scope":"source status is not proof of legal or economic applicability"}
+
+def fetch_discovered(c,run,out,limit=6):
+    """Bounded public structured datasets, not unrestricted web crawling.
+    New schemas are inventoried and kept out of executable action IR.
+    """
+    import csv,gzip,io,requests
+    from pathlib import Path
+    from datetime import datetime,timezone,timedelta
+    out=Path(out)/"raw";out.mkdir(parents=True,exist_ok=True)
+    # Only explicitly structured URLs. No login, query credentials or arbitrary redirects.
+    candidates=[]
+    for sid,url,status,updated in c.execute("SELECT id,url,status,updated_at FROM sources WHERE id LIKE 'discovered:%' ORDER BY updated_at,id"):
+        if status not in ("DISCOVERED","DISCOVERY_FAILED","DISCOVERY_PARSED"):continue
+        if status!="DISCOVERED":
+            try:
+                if datetime.now(timezone.utc)-datetime.fromisoformat(updated)<timedelta(days=1):continue
+            except ValueError:continue
+        if not official(url):continue
+        p=urlsplit(url)
+        if p.query and re.search(r"(?:token|key|password|signature|secret|auth)=",p.query,re.I):continue
+        if not re.search(r"(?:\.json|\.csv)$|(?:^|/)api(?:/|$)|openapi",p.path,re.I):continue
+        candidates.append((sid,url))
+        if len(candidates)>=limit:break
+    results=[]
+    for sid,url in candidates:
+        try:
+            with requests.get(url,stream=True,timeout=(5,12),allow_redirects=False,headers={"User-Agent":"LAB public data research/1.0"}) as response:
+                if response.status_code!=200:raise ValueError("HTTP_NOT_200")
+                raw=bytearray()
+                for part in response.iter_content(65536):
+                    raw.extend(part)
+                    if len(raw)>5_000_000:raise ValueError("SIZE_LIMIT")
+            raw=bytes(raw);h=digest(raw);(out/(h+".gz")).write_bytes(gzip.compress(raw,mtime=0))
+            text=raw.decode("utf-8-sig")
+            if text.lstrip().startswith(("[","{")):
+                obj=json.loads(text)
+                rows=obj if isinstance(obj,list) else next((obj[k] for k in ("data","Data","records","results") if isinstance(obj.get(k),list)),[])
+            else:
+                rows=list(csv.DictReader(io.StringIO(text)))
+            if not rows or not all(isinstance(x,dict) and x for x in rows):raise ValueError("UNKNOWN_SCHEMA")
+            # Complete raw snapshot retained. Index at most 1,000 rows per new schema;
+            # coverage is explicitly bounded and not a semantic conversion.
+            doc,new=document(c,sid,"discovered_snapshot",h,h,{"rows":len(rows),"indexed_rows":min(len(rows),1000)})
+            if new:
+                for i,row in enumerate(rows[:1000]):section(c,doc,str(i),canonical(row))
+            c.execute("UPDATE sources SET status='DISCOVERY_PARSED',updated_at=? WHERE id=?",(now(),sid))
+            results.append({"source":sid,"status":"INVENTORY_ONLY","rows":len(rows),"indexed_rows":min(len(rows),1000),"raw_sha256":h})
+        except Exception as e:
+            c.execute("UPDATE sources SET status='DISCOVERY_FAILED',updated_at=? WHERE id=?",(now(),sid))
+            results.append({"source":sid,"status":"FAILED","error":type(e).__name__})
+    summary={"attempted":len(results),"parsed":sum(x["status"]=="INVENTORY_ONLY" for x in results),"results":results,"scope":"structured public data ingestion; unknown schemas require semantic adapter before Z3"}
+    task(c,run,"discovered_fetch","INCOMPLETE",summary)
+    return summary
