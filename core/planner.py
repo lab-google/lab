@@ -6,6 +6,7 @@ from fractions import Fraction as F
 from collections import defaultdict
 import z3
 from core.ir import q,exact
+from core.formulas import validate as validate_formula,calc,smt
 
 def amounts(d):
     return {k:F(v) for k,v in d.items()}
@@ -44,13 +45,27 @@ class Action:
     reviewed:bool=False
     obligation_resources:tuple=()
     shared_limits:tuple=()
+    computed_inputs:dict=field(default_factory=dict)
+    computed_outputs:dict=field(default_factory=dict)
     def __post_init__(self):
-        if not self.id or not self.domain or not self.evidence or not self.inputs or not self.outputs:raise ValueError("incomplete action")
+        if not self.id or not self.domain or not self.evidence or not (self.inputs or self.fixed_inputs or self.computed_inputs) or not (self.outputs or self.fixed_outputs or self.computed_outputs):raise ValueError("incomplete action")
         if self.minimum<=0 or self.maximum<self.minimum or self.lot<0 or not 0<=self.opens<=self.closes or self.duration<0:raise ValueError("invalid bounds")
         if any(not k or F(v)<=0 for d in (self.inputs,self.outputs,self.fixed_inputs,self.fixed_outputs) for k,v in d.items()):raise ValueError("invalid resource")
+        for d in (self.computed_inputs,self.computed_outputs):
+            for k,v in d.items():
+                if not k:raise ValueError("formula resource")
+                validate_formula(v)
         if set(self.requires)&set(self.prohibits):raise ValueError("contradictory qualification")
-        if not set(self.obligation_resources)<=set(self.inputs)|set(self.outputs)|set(self.fixed_inputs)|set(self.fixed_outputs):raise ValueError("unrepresented obligation")
+        if not set(self.obligation_resources)<=set(self.inputs)|set(self.outputs)|set(self.fixed_inputs)|set(self.fixed_outputs)|set(self.computed_inputs)|set(self.computed_outputs):raise ValueError("unrepresented obligation")
         if len({x.id for x in (self.limit,*self.shared_limits)})!=1+len(self.shared_limits):raise ValueError("duplicate limit")
+
+def input_keys(a):return set(a.inputs)|set(a.fixed_inputs)|set(a.computed_inputs)
+def output_keys(a):return set(a.outputs)|set(a.fixed_outputs)|set(a.computed_outputs)
+def amount(a,k,x,output=False,symbolic=False):
+    linear,fixed,computed=(a.outputs,a.fixed_outputs,a.computed_outputs) if output else (a.inputs,a.fixed_inputs,a.computed_inputs)
+    if symbolic:
+        return q(linear.get(k,0))*x+q(fixed.get(k,0))+(smt(computed[k],x) if k in computed else q(0))
+    return F(linear.get(k,0))*x+F(fixed.get(k,0))+(calc(computed[k],x) if k in computed else F(0))
 
 def qualification(a,facts,policies=(),policy_facts=None):
     # The user may declare factual context; absent facts stay UNKNOWN.
@@ -71,8 +86,8 @@ def reachability(actions,initial):
         changed=False
         for a in actions:
             if a.id in chosen:continue
-            if (set(a.inputs)|set(a.fixed_inputs))<=available:
-                chosen[a.id]=a;available.update(a.outputs);available.update(a.fixed_outputs);changed=True
+            if input_keys(a)<=available:
+                chosen[a.id]=a;available.update(output_keys(a));changed=True
     return list(chosen.values())
 
 def _limits(actions):
@@ -106,18 +121,21 @@ def replay(actions,initial,trace,horizon,facts,strict=True,prior=None,policies=(
             key=(lim.id,t//lim.period if lim.period else 0)
             uses[key]+=1;vol[key]+=x
             if uses[key]>lim.max_uses or vol[key]>lim.max_volume:raise ValueError("limit")
-        for k in set(a.inputs)|set(a.fixed_inputs):
-            state[k]-=F(a.inputs.get(k,0))*x+F(a.fixed_inputs.get(k,0))
+        for k in input_keys(a):
+            state[k]-=amount(a,k,x)
             if state[k]<0:raise ValueError("insufficient balance")
-        outputs={k:F(a.outputs.get(k,0))*x+F(a.fixed_outputs.get(k,0)) for k in set(a.outputs)|set(a.fixed_outputs)}
+        outputs={k:amount(a,k,x,output=True) for k in output_keys(a)}
         pending.append((t+a.duration,outputs));last=t
     settle(horizon)
     if pending:raise ValueError("unsettled balance")
     return dict(state),{k:(uses[k],str(vol[k])) for k in uses}
 
-def plan(actions,initial,cash,steps=6,horizon=30,facts=None,strict=True,min_gain=F(1,100),timeout=8000,prior=None,policies=(),policy_facts=None):
+def plan(actions,initial,cash,steps=6,horizon=30,facts=None,strict=True,min_gain=F(1,100),timeout=8000,prior=None,policies=(),policy_facts=None,target=None,max_spend=None):
     facts=facts or {};prior=prior or {};initial=amounts(initial);min_gain=F(min_gain)
     if not 1<=steps<=6 or not 0<=horizon<=366 or min_gain<=0 or any(v<0 for v in initial.values()):raise ValueError("query bounds")
+    if target is not None:
+        target=(str(target[0]),F(target[1]))
+        if target[0]==cash or target[1]<=0 or max_spend is None or F(max_spend)<0 or target[0] in {k for a in actions for k in a.obligation_resources}:raise ValueError("noncash goal")
     if len({a.id for a in actions})!=len(actions):raise ValueError("duplicate action")
     if any(v not in ("TRUE","FALSE","UNKNOWN") for v in facts.values()):raise ValueError("fact status")
     eligible=[a for a in actions if qualification(a,facts,policies,policy_facts)!="FALSE" and (not strict or qualification(a,facts,policies,policy_facts)=="TRUE")]
@@ -127,7 +145,7 @@ def plan(actions,initial,cash,steps=6,horizon=30,facts=None,strict=True,min_gain
     for (lid,period),pair in prior.items():
         if lid not in limits or period<0 or pair[0]<0 or F(pair[1])<0:raise ValueError("invalid historical limit state")
         if pair[0]>limits[lid].max_uses or F(pair[1])>limits[lid].max_volume:raise ValueError("prior exceeds limit")
-    assets=sorted(set(initial)|{cash}|{k for a in eligible for d in (a.inputs,a.outputs,a.fixed_inputs,a.fixed_outputs) for k in d})
+    assets=sorted(set(initial)|{cash}|{k for a in eligible for k in input_keys(a)|output_keys(a)}|({target[0]} if target else set()))
     s=z3.Solver();s.set(timeout=timeout)
     action=[z3.Int("act_"+str(i)) for i in range(steps)]
     at=[z3.Int("time_"+str(i)) for i in range(steps)]
@@ -144,8 +162,8 @@ def plan(actions,initial,cash,steps=6,horizon=30,facts=None,strict=True,min_gain
             terms=[action[i]==j,qty[i]>=q(a.minimum),qty[i]<=q(a.maximum),at[i]>=a.opens,at[i]<=a.closes,due[i]==at[i]+a.duration]
             if a.lot:terms.extend([lots[i]>=1,qty[i]==q(a.lot)*lots[i]])
             for k in assets:
-                terms.extend([inp[k][i]==q(a.inputs.get(k,0))*qty[i]+q(a.fixed_inputs.get(k,0)),
-                              out[k][i]==q(a.outputs.get(k,0))*qty[i]+q(a.fixed_outputs.get(k,0))])
+                terms.extend([inp[k][i]==amount(a,k,qty[i],symbolic=True),
+                              out[k][i]==amount(a,k,qty[i],output=True,symbolic=True)])
             opts.append(z3.And(*terms))
         s.add(z3.Or(*opts))
         for k in assets:
@@ -160,10 +178,12 @@ def plan(actions,initial,cash,steps=6,horizon=30,facts=None,strict=True,min_gain
                   z3.Sum([z3.If(x,qty[i],q(0)) for i,x in enumerate(matches)])+q(volume)<=q(lim.max_volume))
     final={k:q(initial.get(k,0))+z3.Sum(out[k])-z3.Sum(inp[k]) for k in assets}
     for k in assets:
-        if k!=cash:s.add(final[k]==q(initial.get(k,0)))
-    s.add(final[cash]>=q(initial.get(cash,0)+min_gain))
+        if k!=cash and (not target or k!=target[0]):s.add(final[k]==q(initial.get(k,0)))
+    if target:
+        s.add(final[target[0]]>=q(initial.get(target[0],0)+target[1]),final[cash]>=q(initial.get(cash,0)-F(max_spend)))
+    else:s.add(final[cash]>=q(initial.get(cash,0)+min_gain))
     result=s.check()
-    report={"status":str(result).upper(),"strict":strict,"steps":steps,"horizon":horizon,"eligible":len(eligible),"input_actions":len(actions),"model":s.sexpr(),"optimality":"NOT_CLAIMED"}
+    report={"status":str(result).upper(),"strict":strict,"steps":steps,"horizon":horizon,"eligible":len(eligible),"input_actions":len(actions),"model":s.sexpr(),"optimality":"NOT_CLAIMED","objective":"NONCASH_GOAL" if target else "CASH_CLOSURE"}
     if result==z3.unknown:report["reason"]=s.reason_unknown()
     if result!=z3.sat:return report
     m=s.model();trace=[]
@@ -174,6 +194,7 @@ def plan(actions,initial,cash,steps=6,horizon=30,facts=None,strict=True,min_gain
     assert all(balance.get(k,0)==exact(m.eval(final[k])) for k in assets)
     report.update(trace=trace,net=str(balance[cash]-initial.get(cash,0)),replay="MATCH",executable=False,
                   assumptions=sorted({r["id"] for r in trace if qualification(next(a for a in eligible if a.id==r["id"]),facts,policies,policy_facts)!="TRUE"}))
+    if target:report["goal_delta"]=str(balance.get(target[0],0)-initial.get(target[0],0))
     return report
 
 def stress(actions,initial,cash,trace,horizon,facts,scenarios):

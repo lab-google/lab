@@ -261,7 +261,9 @@ def bank(c,run):
             s=z3.Solver();s.add(total==z3.If(x,a,0)+z3.If(y,b,0),total>a+b)
             z=record(c,run,"government_benefits","combined_upper_bound",s,"UNSAT",evs,"genuine eligible purchase cost-reduction upper bound; no cash profit")
             benefits={"status":"PARTIAL_Z3" if z["matched"] else "FAILED","checks":[z],"missing":"actual purchase price, eligibility, available program budget and payment"}
-    return {"government_benefits":benefits,"fx":{"status":"DIAGNOSTIC_Z3" if checks and joint and all(x["matched"] for x in checks+joint) else "FAILED","quotes":len(records),"comparisons":fx["comparisons"],"checks":checks+joint},
+    from core.domain_actions import fx_actions
+    fx_ids=fx_actions(c,records)
+    return {"fx_action_ids":fx_ids,"government_benefits":benefits,"fx":{"status":"DIAGNOSTIC_Z3" if checks and joint and all(x["matched"] for x in checks+joint) else "FAILED","quotes":len(records),"comparisons":fx["comparisons"],"checks":checks+joint},
             "bank":{"status":"PARTIAL_Z3" if offer_checks and all(x["matched"] for x in offer_checks) else "FAILED","offers_parsed":len(eligible),"partial_offers":len(partial),"rendered_pages":len(rendered),"checks":offer_checks,"missing":"complete actual qualifying costs, eligibility, settlement and tax"},"source_errors":errors}
 
 def stock(c,run,source_report):

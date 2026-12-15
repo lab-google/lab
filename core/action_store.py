@@ -65,7 +65,8 @@ def invalidate(c,run,current):
             c.execute("UPDATE opportunities SET status=\'STALE\' WHERE id IN (SELECT opportunity_id FROM opportunity_result WHERE result_id=?)",(res,))
     return invalidated
 
-def run_planner(c,run,market_report):
+def run_planner(c,run,market_report,audit=None):
+    audit=audit or {}
     init(c)
     # A failed venue may have left previously saved market rows; explicitly exclude.
     allowed={rid for item in market_report.values() for rid in item.get("current_rule_ids",[])}
@@ -75,11 +76,15 @@ def run_planner(c,run,market_report):
         sid=c.execute("SELECT source_id FROM rules WHERE id=?",(rid,)).fetchone()[0]
         v=sid.split(":")[-1]
         if market_report.get(v,{}).get("stored_rules_loaded",0)>0:fresh.append(rid)
+    fresh.extend(audit.get("fx_action_ids",[]))
+    fresh.extend(audit.get("bank_alternative",{}).get("action_ids",[]))
+    fresh=list(dict.fromkeys(fresh))
     invalidated=invalidate(c,run,fresh)
     actions=load(c,fresh);results=[]
     # Joint universe is supplied to each query; source-scoped assets cannot cross
     # without explicit documented transfers. No inferred transfer at par.
-    cash_assets=sorted({k for a in actions for k in set(a.inputs)|set(a.outputs) if k.endswith(":TWD")})
+    from core.planner import input_keys,output_keys
+    cash_assets=sorted({k for a in actions for k in input_keys(a)|output_keys(a) if k.endswith(":TWD") and k not in ("consumption:TWD","scenario:TWD")})
     for cash in cash_assets:
         for strict in (True,False):
             result=plan(actions,{cash:10000},cash,horizon=0,steps=4,strict=strict)
@@ -96,8 +101,17 @@ def run_planner(c,run,market_report):
                 for i,row in enumerate(result["trace"]):
                     c.execute("INSERT INTO opportunity_steps(opportunity_id,step,rule_id,details) VALUES(?,?,?,?)",(oid,i,row["id"],canonical(row)))
             results.append({"cash":cash,**result})
+    # Consumption is a separately labelled objective; it can never become a profit opportunity.
+    if audit.get("bank_alternative",{}).get("action_ids"):
+        r=plan(actions,{"scenario:TWD":10000},"scenario:TWD",steps=2,horizon=0,strict=False,target=("consumption:TWD",1000),max_spend=1000)
+        model=r.pop("model","");rid=digest([run,"consumption_goal"])
+        c.execute("INSERT OR REPLACE INTO solver_results VALUES(?,?,?,?,?)",(rid,run,r["status"],model,canonical(r)))
+        for aid in fresh:
+            h=c.execute("SELECT version_hash FROM action_ir WHERE id=?",(aid,)).fetchone()[0]
+            c.execute("INSERT OR IGNORE INTO plan_dependencies VALUES(?,?,?)",(rid,aid,h))
+        results.append({"cash":"scenario:TWD",**r})
     result={"status":"PARTIAL_Z3" if any(x["status"] in ("SAT","UNSAT") for x in results) else "FAILED",
             "action_count":len(actions),"invalidated_previous_queries":invalidated,"queries":results,
-            "missing":"only current market actions mapped; no verified cross-domain transfers, legal permissions or settlement terms"}
+            "domains":sorted({a.domain for a in actions}),"missing":"conditional market, physical FX and consumption mappings; verified transfers, legal permissions, settlement terms and other domains remain incomplete"}
     task(c,run,"temporal_planner",result["status"],result)
     return result

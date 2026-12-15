@@ -66,5 +66,7 @@ def compute(c,run,report,record,latest,partial_rule):
     ):
         s=z3.Solver();s.add(*base,test)
         checks.append(record(c,run,"bank_richart",name,s,expected,[ev],"consumption bonus subject to published eligibility, quota, posting and genuine payment; no guaranteed profit"))
-    return {"status":"PARTIAL_Z3" if all(x["matched"] for x in checks) else "FAILED","checks":checks,
+    from core.domain_actions import campaign_action
+    aid=campaign_action(c,ev,obj)
+    return {"status":"PARTIAL_Z3" if all(x["matched"] for x in checks) else "FAILED","checks":checks,"action_ids":[aid],
             "source_rule_count":1,"missing":"individual approval, current quota availability, full underlying card/account terms and tax"}

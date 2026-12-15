@@ -2,11 +2,11 @@
 from fractions import Fraction as F
 import z3
 from core.ir import q
-from core.planner import plan,replay,qualification
+from core.planner import plan,replay,qualification,amount
 
 def maximize_cents(actions,initial,cash,steps=6,horizon=30,facts=None,strict=True,timeout=8000):
     # At most steps actions. Ignoring all inputs yields a valid gross upper bound.
-    largest=max([F(a.outputs.get(cash,0))*a.maximum+F(a.fixed_outputs.get(cash,0)) for a in actions]+[F(0)])
+    largest=max([amount(a,cash,a.maximum,output=True) for a in actions]+[F(0)])
     upper=int(largest*steps*100);lo=0;hi=upper+1;best=None;queries=0;unknown=False
     while hi-lo>1:
         mid=(lo+hi)//2;queries+=1

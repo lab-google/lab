@@ -301,4 +301,18 @@ class SemanticQueueTests(unittest.TestCase):
         a,g,p=compile_candidate(v,"fixture")
         s=z3.Solver();s.add(a,g,z3.Not(p));self.assertEqual(s.check(),z3.unsat)
         with self.assertRaises(ValueError):validate({**obj,"value":"50001"},t)
+class FormulaGoalTests(unittest.TestCase):
+    def test_round_cap_and_goal(self):
+        from core.planner import Action,Limit,plan
+        from core.formulas import calc,smt
+        import z3
+        f={"op":"min","args":[{"op":"const","value":"300"},{"op":"half_up","unit":"1","arg":{"op":"scale","factor":"9/200","arg":{"op":"qty"}}}]}
+        self.assertEqual(calc(f,1000),45)
+        self.assertEqual(calc(f,10000),300)
+        a=Action("a","test",("fixture",),{"cash":F(1)},{"consumption":F(1)},F(1),F(10000),Limit("a",1,F(10000)),lot=F(1),closes=0,computed_outputs={"cash":f})
+        r=plan([a],{"cash":10000},"cash",1,0,strict=False,target=("consumption",1000),max_spend=1000)
+        self.assertEqual(r["status"],"SAT")
+        self.assertEqual(r["objective"],"NONCASH_GOAL")
+        self.assertEqual(r["replay"],"MATCH")
+        self.assertEqual(plan([a],{"cash":10000},"cash",1,0,strict=False)["status"],"UNSAT")
 if __name__=="__main__":unittest.main()

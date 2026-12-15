@@ -240,12 +240,14 @@ def main():
     with c:
         report["policy"]=extract_from_corpus(c,run)
     report["markets"]=market(c,run)
+    from core.action_store import init as init_action_store
+    init_action_store(c)
     with c:
         report["z3_input_audit"]=audit(c,run,report)
     from core.action_store import run_planner
     from core.references import scan as scan_references
     with c:
-        report["temporal_planner"]=run_planner(c,run,report["markets"])
+        report["temporal_planner"]=run_planner(c,run,report["markets"],report["z3_input_audit"])
         report["statute_references"]=scan_references(c)
         from core.discovery import discover,coverage,fetch_discovered
         report["source_discovery"]=discover(c,run)
