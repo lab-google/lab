@@ -64,4 +64,24 @@ class LotteryTests(unittest.TestCase):
         result=parse(raw)
         self.assertEqual(result["status"],"PARTIAL")
         self.assertEqual([x["awarded_before_tax"] for x in result["observations"]],[940,166])
+class UsabilityTests(unittest.TestCase):
+    def test_crop_header_and_exact_values(self):
+        from core.usability import crop_parse,crop_values
+        html="<table><tr><th>交易日期</th><th>作物代號</th><th>市場代號</th><th>平均價(元_公斤)</th><th>交易量(公斤)</th></tr><tr><td>115.12.09</td><td>A</td><td>M</td><td>12.50</td><td>1,000</td></tr></table>"
+        rows=crop_parse(html)
+        self.assertEqual(crop_values(rows[0]),("115.12.09","A","M",F(25,2),F(1000)))
+        with self.assertRaises(ValueError):crop_values({"交易日期":"115.12.09"})
+    def test_corpus_rule_uses_source(self):
+        from core.usability import corpus
+        with tempfile.TemporaryDirectory() as d:
+            c=connect(Path(d)/"a.sqlite");source(c,"law","https://example.org","law")
+            doc,_=document(c,"law","invoice",{"x":1},"raw")
+            sec=section(c,doc,"11","統一發票有下列各款情形之一，不適用本辦法給獎之規定：無金額，或金額載明為零或負數者。已註明作廢者。逾規定領獎期限未經領取獎金者。")
+            c.execute("INSERT INTO laws VALUES(?,?,?,?,?,?,?)",("l","law","統一發票給獎辦法","https://example.org",doc,"2026","LISTED"))
+            c.execute("INSERT INTO law_articles VALUES(?,?,?,?,?)",("a","l",doc,"第 11 條",sec))
+            report=corpus(c,"test",True)
+            self.assertEqual(report["invoice"]["status"],"PARTIAL_Z3")
+            self.assertEqual([x["status"] for x in report["invoice"]["checks"]],["UNSAT","UNSAT","UNSAT","SAT"])
+            self.assertEqual(corpus(c,"test",False)["invoice"]["status"],"FAILED")
+            check(c);c.close()
 if __name__=="__main__":unittest.main()

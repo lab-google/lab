@@ -6,6 +6,7 @@ import requests
 from core.db import *
 from core.ir import Rule,solve
 from core.policy import extract_from_corpus
+from core.usability import audit,crop_parse
 
 OUT=Path("out")
 RAW=OUT/"raw"
@@ -20,6 +21,7 @@ URLS={
  "sports":"https://www.sportslottery.com.tw/",
  "bank":"https://www.rakuten-bank.com.tw/portal/campaign/overview",
  "commodity":"https://data.moa.gov.tw/Service/OpenData/FromM/FarmTransData.aspx?IsTransData=1&UnitId=037",
+ "commodity_page":"https://data.moa.gov.tw/open_search.aspx?id=037",
  "commodity_csv":"https://data.moa.gov.tw/Service/OpenData/FromM/FarmTransData.aspx?FOTT=CSV&IsTransData=1&UnitId=037",
 }
 def fetch(url):
@@ -88,8 +90,10 @@ def index(c,key,raw,h):
         if new:
             for item in result["observations"]:section(c,doc,item["game"]+":"+item["issue"],canonical(item))
         return dict(result,raw_sha256=h,semantic_rules=0)
-    if key in ("stock","commodity","commodity_csv"):
-        if key=="commodity_csv":
+    if key in ("stock","commodity","commodity_csv","commodity_page"):
+        if key=="commodity_page":
+            rows=crop_parse(raw)
+        elif key=="commodity_csv":
             rows=list(csv.DictReader(io.StringIO(raw.decode("utf-8-sig"))))
             if not rows or "作物代號" not in rows[0]:raise ValueError("unknown crop CSV schema")
         else:
@@ -190,8 +194,10 @@ def main():
     with c:
         report["policy"]=extract_from_corpus(c,run)
     report["markets"]=market(c,run)
+    with c:
+        report["z3_input_audit"]=audit(c,run,report)
     check(c);c.commit()
-    result={"run":run,"sources":report,"before":before,"after":counts(c),"confirmed_profit_count":0,"integrity":"ok","limitations":["law corpus indexed only, not semantically compiled","entry pages are not complete rules","market sample is gross conditional analysis, not bank cash","no complete cross-domain or legal validation"]}
+    result={"run":run,"sources":report,"before":before,"after":counts(c),"confirmed_profit_count":0,"integrity":"ok","limitations":["law corpus indexed; only explicitly tested partial statutory predicates compiled","entry pages are not complete rules","market sample is gross conditional analysis, not bank cash","no complete cross-domain or legal validation"]}
     c.close()
     (OUT/"database_report.json").write_text(json.dumps(result,ensure_ascii=False,indent=2),encoding="utf-8")
     print("DATABASE_RESULT "+canonical(result),flush=True)
