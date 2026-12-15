@@ -1,0 +1,50 @@
+from pathlib import Path
+import tempfile
+import unittest
+from core.db import canonical,check,connect,digest,document,section,source
+from core.pipeline import index
+from core.procurement_award_timeline import eligible_award_observations,evaluate
+from core.procurement_history import URLS,parse,money
+from core.usability import latest,record
+from core.rehydrate import reload_solver_models
+
+KEY="procurement_mof_award"
+RAW=("機關名稱,標案案號,標案名稱,決標日期,決標公告日期,決標/無法決標序號,預算金額,總決標金額,底價金額\n"
+     "測試機關,A01,測試標案,2025/01/07,2025/01/09,001,1000,1200,\n").encode("utf-8-sig")
+
+class ProcurementAwardTimelineTests(unittest.TestCase):
+    def test_money_requires_real_grouping_and_no_rounding(self):
+        self.assertEqual(money("１２,０００.０"),12000)
+        for x in ["1,00","12,00,000","1,,000","1,000.01","$1000","未公開"]:
+            self.assertIsNone(money(x),x)
+    def test_availability_and_same_identity_conflicts(self):
+        r={**parse(RAW,KEY)[0],"evidence_id":"fixture-1"}
+        self.assertEqual(eligible_award_observations([r],"2025-01-08"),([],{"published_after_cutoff":1}))
+        self.assertEqual(eligible_award_observations([{**r,"publication_date":None}],"2025-01-09"),
+                         ([],{"missing_publication_date":1}))
+        self.assertEqual(eligible_award_observations([{**r,"publication_date":"2025-01-06"}],"2025-01-09"),
+                         ([],{"publication_before_award":1}))
+        self.assertEqual(eligible_award_observations([r,{**r,"budget_twd":700}],"2025-01-09"),([],{"ambiguous":2}))
+        a,exc=eligible_award_observations([r,{**r,"evidence_id":"fixture-2"}],"2025-01-09")
+        self.assertEqual(exc,{})
+        self.assertEqual(len(a),1)
+        self.assertEqual(a[0]["refs"],["fixture-1","fixture-2"])
+        self.assertIsNone(a[0]["reserve"])
+    def test_reindex_same_snapshot_and_verify_models(self):
+        with tempfile.TemporaryDirectory() as d:
+            c=connect(Path(d)/"work.db");source(c,KEY,URLS[KEY],"procurement")
+            h=digest(RAW);legacy,_=document(c,KEY,"snapshot",h,h)
+            section(c,legacy,"0",canonical({"budget_twd":1000,"award_twd":1200}))
+            self.assertEqual(index(c,KEY,RAW,h)["rows"],1)
+            self.assertNotEqual(latest(c,KEY),legacy)
+            self.assertEqual(c.execute("SELECT raw_sha256 FROM documents WHERE id=?",(latest(c,KEY),)).fetchone(),(h,))
+            r={**parse(RAW,KEY)[0],"evidence_id":"fixture-1"}
+            early=evaluate(c,"tests-early",[r],"2025-01-08",record)
+            self.assertEqual(early["status"],"NO_MODEL")
+            out=evaluate(c,"tests",[r],"2025-01-09",record)
+            self.assertEqual(out["award_vs_budget"],{"below":0,"equal":0,"above":1})
+            self.assertEqual(out["publication_lag_days"],{"min":2,"max":2})
+            self.assertEqual(out["unknown_reserve_price"],1)
+            self.assertEqual([k["status"] for k in out["checks"]],["SAT","UNSAT","UNSAT"])
+            self.assertEqual(reload_solver_models(c,"tests")["reloaded"],3)
+            check(c)

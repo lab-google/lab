@@ -451,7 +451,7 @@ def audit(c,run,report):
     if result["procurement"]["status"]=="FAILED" and official["status"] in ("PARTIAL_Z3","INVENTORY_ONLY"):
         result["procurement"]={"status":official["status"],"official_agency_source":official,"legacy_source_failure":result["procurement"],"missing":"nationwide coverage, official full tender terms, verified eligibility, costs and award"}
     from core.procurement_history import evaluate as historical_procurement
-    try:history=historical_procurement(c,run,report,latest)
+    try:history=historical_procurement(c,run,report,latest,record)
     except (ValueError,KeyError,TypeError) as e:history={"status":"FAILED","error":type(e).__name__,"missing":"official historical schema or data"}
     result["procurement"]["historical_award_source"]=history
     result["procurement"]["live_status"]=result["procurement"]["status"]

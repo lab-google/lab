@@ -1,0 +1,70 @@
+"""Point-in-time historical award references from the MOF published registers."""
+from collections import Counter,defaultdict
+from datetime import date
+import z3
+
+def eligible_award_observations(rows,as_of):
+    """Missing, conflicting or future publication evidence cannot be read as-of."""
+    cut=date.fromisoformat(as_of)
+    grouped=defaultdict(list); withheld=Counter()
+    for row in rows:
+        if not row.get("award_sequence") or not row.get("evidence_id"):
+            withheld["unknown_identity_or_evidence"]+=1
+            continue
+        identity=(row["agency"],row["case"],row["title"],row["award_date"],row["award_sequence"])
+        grouped[identity].append(row)
+    valid=[]
+    for identity,observations in sorted(grouped.items()):
+        versions={(r.get("publication_date"),r.get("budget_twd"),r.get("award_twd"),r.get("reserve_price_twd")) for r in observations}
+        if len(versions)!=1:
+            withheld["ambiguous"]+=len(observations)
+            continue
+        publication,budget,award,reserve=next(iter(versions))
+        try:notice_date=date.fromisoformat(publication or "")
+        except ValueError:
+            withheld["missing_publication_date"]+=len(observations);continue
+        awarded=date.fromisoformat(identity[3])
+        if notice_date<awarded:
+            withheld["publication_before_award"]+=len(observations);continue
+        if notice_date>cut:
+            withheld["published_after_cutoff"]+=len(observations);continue
+        if type(budget) is not int or type(award) is not int or min(budget,award)<=0:
+            withheld["missing_amounts"]+=len(observations);continue
+        valid.append({"notice":notice_date.toordinal(),"award_date":awarded.toordinal(),
+                      "budget":budget,"award":award,"reserve":reserve,
+                      "refs":sorted({r["evidence_id"] for r in observations})})
+    return valid,dict(withheld)
+
+def evaluate(c,run,rows,as_of,record):
+    eligible,excluded=eligible_award_observations(rows,as_of)
+    if not eligible:
+        return {"status":"NO_MODEL","as_of":as_of,"records":0,"excluded":excluded}
+    checks=[]
+    for start in range(0,len(eligible),128):
+        batch=eligible[start:start+128]
+        selected,known_day,award_day,budget,award,gap,publication_day,lag=z3.Ints(
+            "award_row known_day award_day published_budget published_award budget_minus_award publication_day publication_lag_days")
+        choices=[];ev=[]
+        for i,observed in enumerate(batch):
+            ev.extend(observed["refs"])
+            choices.append(z3.And(selected==i,
+                publication_day==observed["notice"],award_day==observed["award_date"],
+                budget==observed["budget"],award==observed["award"]))
+        terms=[z3.Or(*choices),known_day>=publication_day,known_day<=date.fromisoformat(as_of).toordinal(),
+               gap==budget-award,lag==publication_day-award_day]
+        scope="historical published amounts and notice dates only; not cash received, savings, live bidding or profit"
+        for k,query,want in (
+          ("published_to_cutoff",z3.BoolVal(True),"SAT"),
+          ("before_publication",known_day<publication_day,"UNSAT"),
+          ("mixed_budget_and_award",z3.Or(*[z3.And(selected==i,gap!=r["budget"]-r["award"])
+                for i,r in enumerate(batch)]),"UNSAT")):
+            s=z3.Solver();s.set(timeout=10000);s.add(*terms,query)
+            checks.append(record(c,run,"procurement_mof_publication",f"{as_of}:{start}:{k}",s,want,ev,scope))
+    lags=[r["notice"]-r["award_date"] for r in eligible]
+    return {"status":"DIAGNOSTIC_Z3" if all(k["matched"] for k in checks) else "FAILED","as_of":as_of,
+        "records":len(eligible),"excluded":excluded,"publication_lag_days":{"min":min(lags),"max":max(lags)},
+        "award_vs_budget":{"below":sum(r["award"]<r["budget"] for r in eligible),
+                           "equal":sum(r["award"]==r["budget"] for r in eligible),
+                           "above":sum(r["award"]>r["budget"] for r in eligible)},
+        "unknown_reserve_price":sum(r["reserve"] is None for r in eligible),"checks":checks,
+        "missing":"effective contract changes, qualification, actual payment timing and delivery costs"}

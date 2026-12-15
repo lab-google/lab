@@ -148,7 +148,8 @@ def index(c,key,raw,h):
     if key in PROCUREMENT_HISTORY_URLS:
         from core.procurement_history import parse,CATALOG
         rows=parse(raw,key)
-        doc,new=document(c,key,"snapshot",h,h,{"rows":len(rows),"catalog":CATALOG[key],"source_url":URLS[key]})
+        version={"raw_sha256":h,"parser":"official-award-publication-v2"} if key!="procurement_gpa_tender" else h
+        doc,new=document(c,key,"snapshot",version,h,{"rows":len(rows),"catalog":CATALOG[key],"source_url":URLS[key]})
         if new:
             for i,row in enumerate(rows):section(c,doc,str(i),canonical(row))
         return {"status":"OBSERVED","rows":len(rows),"raw_sha256":h,"semantic_rules":0}

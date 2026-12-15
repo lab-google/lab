@@ -16,8 +16,9 @@ CATALOG={"procurement_gpa_tender":"https://data.gov.tw/dataset/172020","procurem
 
 def clean(value):return unicodedata.normalize("NFKC",str(value or "")).strip()
 def money(value):
-    s=clean(value).replace(",","")
-    if not re.fullmatch(r"[0-9]{1,15}(?:\.0{1,2})?",s):return None
+    s=clean(value)
+    if not re.fullmatch(r"(?:[0-9]{1,15}|[0-9]{1,3}(?:,[0-9]{3}){1,4})(?:\.0{1,2})?",s):return None
+    s=s.replace(",","")
     v=int(s.split(".")[0])
     return v if v>0 else None
 def day(value):
@@ -53,7 +54,12 @@ def parse(raw,key):
         else:
             award=money(r.get("總決標金額(元)",r.get("總決標金額")))
             dt=day(r.get("決標日期"))
-            if award is not None and dt:rows.append({**base,"award_twd":award,"award_date":dt,"budget_twd":money(r.get("預算金額")),"kind":"award","award_sequence":clean(r.get("決標/無法決標序號"))})
+            if award is not None and dt:
+                rows.append({**base,"award_twd":award,"award_date":dt,
+                    "budget_twd":money(r.get("預算金額")),"kind":"award",
+                    "award_sequence":clean(r.get("決標/無法決標序號")),
+                    "publication_date":day(r.get("決標公告日期")),
+                    "reserve_price_twd":money(r.get("底價金額"))})
     if not rows:raise ValueError("no recognized procurement rows")
     return rows
 
@@ -69,7 +75,7 @@ def exact_join(tenders,awards):
         if t[k][0]["deadline"]<=a[k][0]["award_date"]:pairs.append((t[k][0],a[k][0]))
     return pairs,ambiguous
 
-def evaluate(c,run,report,latest):
+def evaluate(c,run,report,latest,record):
     rows={};checks=[];today=datetime.now(ZoneInfo("Asia/Taipei")).date().isoformat()
     for key in URLS:
         rows[key]=[]
@@ -97,7 +103,10 @@ def evaluate(c,run,report,latest):
             objective=O("sub",V("payment"),V("cost")),evidence=evs,scope="HISTORICAL",
             missing=["actual payment","delivery cost","contract performance and adjustments"])
         checks.extend(analyze(c,run,"procurement_history",str(offset//128),ir)["checks"])
+    from core.procurement_award_timeline import evaluate as evaluate_timeline
+    timeline=evaluate_timeline(c,run,rows["procurement_mof_award"],today,record)
     return {"status":"DIAGNOSTIC_Z3" if checks and all(x["matched"] for x in checks) else "FAILED",
+       "mof_publication_timeline":timeline,
        "source_rows":{k:len(v) for k,v in rows.items()},"exact_tender_award_joins":len(pairs),
        "ambiguous_joins_excluded":ambiguous,"historical_awards_modeled":len(bounded),"checks":checks,
        "tenders_with_future_deadline":sum(r["deadline"]>=today for r in rows["procurement_gpa_tender"]),
