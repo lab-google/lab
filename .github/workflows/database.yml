@@ -12,6 +12,7 @@ on:
     - cron: '0 22 * * *'
 permissions:
   contents: read
+  actions: read
 concurrency:
   group: lab-persistent-database
   cancel-in-progress: false
@@ -34,6 +35,23 @@ jobs:
           sudo apt-get install -y rclone
           bash -n database_store.sh
           python -m unittest -v test_core
+      - name: Serialize legacy database runs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python - <<'PY'
+          import json,os,time,urllib.request
+          url="https://api.github.com/repos/"+os.environ["GITHUB_REPOSITORY"]+"/actions/workflows/database.yml/runs?status=in_progress&per_page=100"
+          request=urllib.request.Request(url,headers={"Authorization":"Bearer "+os.environ["GH_TOKEN"],"Accept":"application/vnd.github+json"})
+          own=int(os.environ["GITHUB_RUN_ID"])
+          for i in range(36):
+              with urllib.request.urlopen(request,timeout=15) as response:
+                  runs=json.load(response)["workflow_runs"]
+              if not any(int(r["id"])<own for r in runs):break
+              time.sleep(10)
+          else:
+              raise SystemExit("Earlier database run still active; refusing concurrent publication")
+          PY
       - name: Verify Drive and restore database
         id: restore
         env:

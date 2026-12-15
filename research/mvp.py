@@ -84,6 +84,9 @@ def procurement():
         url=item.get("detail_url")
         if isinstance(url,str):
             try:
+                parsed=urlsplit(url)
+                if parsed.scheme=="http" and parsed.hostname=="pcc-api.openfun.app":
+                    url="https://"+parsed.netloc+parsed.path+("?" + parsed.query if parsed.query else "")
                 data,h=get(url);item["detail_hash"]=h
                 item["detail_keys"]=list(data)[:20] if isinstance(data,dict) else []
             except Exception as e:item["detail_error"]=str(e)[:150]

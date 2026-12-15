@@ -16,10 +16,11 @@ URLS={
  "government":"https://data.gov.tw/datasets/export/csv",
  "stock":"https://openapi.twse.com.tw/v1/exchangeReport/STOCK_DAY_ALL",
  "invoice":"https://invoice.etax.nat.gov.tw/",
- "lottery":"https://www.taiwanlottery.com/",
+ "lottery":"https://lotto.ctbcbank.com/result_all.htm",
  "sports":"https://www.sportslottery.com.tw/",
  "bank":"https://www.rakuten-bank.com.tw/portal/campaign/overview",
  "commodity":"https://data.moa.gov.tw/Service/OpenData/FromM/FarmTransData.aspx?IsTransData=1&UnitId=037",
+ "commodity_csv":"https://data.moa.gov.tw/Service/OpenData/FromM/FarmTransData.aspx?FOTT=CSV&IsTransData=1&UnitId=037",
 }
 def fetch(url):
     with requests.get(url,stream=True,timeout=(10,45),headers={"User-Agent":"LAB public data research/1.0"}) as r:
@@ -81,8 +82,18 @@ def index(c,key,raw,h):
                 for url in re.findall(r"https?://[^\s,;\"<>]+",v):
                     c.execute("INSERT INTO source_links VALUES(?,?,?,?,?) ON CONFLICT(source_id,url) DO UPDATE SET last_seen=excluded.last_seen",(key,url,title,now(),now()));links+=1
         return {"status":"INDEXED","rows":len(rows),"links_observed":links,"new_version":new,"raw_sha256":h}
-    if key in ("stock","commodity"):
-        obj=decode_json(raw);rows=obj if isinstance(obj,list) else obj.get("Data",obj.get("data",[]))
+    if key=="lottery":
+        from core.lottery import parse
+        result=parse(raw);doc,new=document(c,key,"draws",h,h,{"status":result["status"]})
+        if new:
+            for item in result["observations"]:section(c,doc,item["game"]+":"+item["issue"],canonical(item))
+        return dict(result,raw_sha256=h,semantic_rules=0)
+    if key in ("stock","commodity","commodity_csv"):
+        if key=="commodity_csv":
+            rows=list(csv.DictReader(io.StringIO(raw.decode("utf-8-sig"))))
+            if not rows or "作物代號" not in rows[0]:raise ValueError("unknown crop CSV schema")
+        else:
+            obj=decode_json(raw);rows=obj if isinstance(obj,list) else obj.get("Data",obj.get("data",[]))
         if not isinstance(rows,list) or not rows:raise ValueError("unknown observation schema")
         doc,new=document(c,key,"snapshot",h,h,{"rows":len(rows)})
         if new:

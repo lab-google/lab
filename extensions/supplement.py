@@ -1,4 +1,7 @@
 """Read-only research of published payout, commodity spreads and explicit legal predicates."""
+import sys
+from pathlib import Path
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 import concurrent.futures as cf
 import gzip, hashlib, io, json, re, zipfile
 from collections import defaultdict, Counter
@@ -25,54 +28,9 @@ def number(s):
     s=str(s).replace(",","").strip()
     return Decimal(s)
 def lottery():
+    from core.lottery import parse
     raw,meta=fetch("https://lotto.ctbcbank.com/result_all.htm")
-    soup=BeautifulSoup(raw,"html.parser")
-    text=" ".join(soup.stripped_strings)
-    # Isolate each game by its explicit game and issue labels; not allocated jackpot pools.
-    parts=re.split(r"遊\s*戲\s*",text)
-    rows=[]
-    for part in parts:
-        m=re.match(r"\s*(.*?)\s*期\s*別\s*第\s*(\d+)\s*期",part,re.S)
-        if not m:continue
-        name,issue=m.groups()
-        sales=re.search(r"本期銷售總額\s*新臺幣\s*([\d,]+)",part)
-        if not sales:continue
-        # Actual table rows, using header order to distinguish prize/count columns.
-        for table in soup.find_all("table"):
-            trs=[[c.get_text(" ",strip=True) for c in tr.find_all(["td","th"],recursive=False)] for tr in table.find_all("tr")]
-            if not trs:continue
-            # Game title and issue must be in same enclosing table to prevent mismatching.
-            table_text=table.get_text(" ",strip=True)
-            if issue not in table_text or name not in table_text:continue
-            # Actual payout calculation from table rows with explicit tier labels.
-            total=0;tiers=[]
-            for tr in trs:
-                if len(tr)<4 or not re.fullmatch(r"頭獎|貳獎|參獎|肆獎|伍獎|陸獎|柒獎|捌獎|玖獎|普獎|壹獎",tr[0].replace(" ","")):continue
-                try:
-                    x,y=map(number,tr[-2:])
-                    # 6-column jackpot tables use winners then payout; 4-column fixed prizes use payout then winners.
-                    winners,prize=(x,y) if len(tr)>=6 else (y,x)
-                    total+=int(winners*prize);tiers.append(tr[0])
-                except Exception:continue
-            if len(set(tiers))<3:continue
-            s=int(number(sales.group(1)))
-            if s:rows.append(dict(game=name,issue=issue,sales=s,paid_prizes_before_tax=total,payout_ratio=float(Decimal(total)/s),tiers=len(set(tiers))))
-            break
-    # Independent targeted textual parser for the 539 fixed prize table.
-    if not any(r["game"]=="今彩539" for r in rows):
-        for part in parts:
-            m=re.match(r"\s*今彩539\s*期\s*別\s*第\s*(\d+)\s*期",part)
-            if not m:continue
-            s=re.search(r"本期銷售總額\s*新臺幣\s*([\d,]+)",part)
-            p=re.findall(r"(頭獎|貳獎|參獎|肆獎)\s*(?:任)?[2345]個\s*([\d,]+)\s*([\d,]+)",part.split("註")[0])
-            # Some pages contain an earlier note reference. Use the explicit table segment instead.
-            if len(p)!=4:
-                p=re.findall(r"(頭獎|貳獎|參獎|肆獎)\s*(?:任)?[2345]個\s*([\d,]+)\s*([\d,]+)",part)
-            if s and len(p)==4:
-                sales=int(number(s.group(1)));paid=sum(int(number(x)*number(y)) for _,x,y in p)
-                rows.append(dict(game="今彩539",issue=m.group(1),sales=sales,paid_prizes_before_tax=paid,payout_ratio=paid/sales,tiers=4))
-    return dict(status="ANALYZED" if rows else "SCHEMA_UNKNOWN",source=meta,observations=rows,
-                limitation="Historical aggregate payout, not future expectation or advice; unclaimed prizes, taxes and carryovers differ.")
+    return dict(parse(raw),source=meta)
 def laws():
     results=[];candidates=[];target=None
     for kind in ("law","order"):

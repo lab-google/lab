@@ -17,8 +17,8 @@ fail() {
 }
 
 if [[ "${1:-}" == cleanup ]]; then
-  rm -f -- "$cfg"
-  rm -rf -- "$scratch"
+  rm -f -- "$cfg" "$RUNNER_TEMP/lab-sa.json"
+  rm -rf -- "$scratch" "$RUNNER_TEMP/lab-db"
   exit 0
 fi
 

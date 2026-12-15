@@ -56,4 +56,12 @@ class PolicyTests(unittest.TestCase):
         self.assertTrue(all(text[s["start"]:s["end"]]==s["text"] for s in rule["evidence_spans"]))
         self.assertEqual(set(test_fragment(rule).values()),{"UNSAT"})
         self.assertIsNone(extract_refund("每臺減徵稅額以新臺幣二千元為限"))
+class LotteryTests(unittest.TestCase):
+    def test_isolated_tables(self):
+        from core.lottery import parse
+        raw=("<p>遊 戲 今彩539 期 別 第 123 期 本期銷售總額 新臺幣 10,000 本期獎金分配 獎項 對中獎號數 每注中獎獎金 中獎注數 頭獎 5個 800 1 貳獎 任4個 20 3 參獎 任3個 3 10 肆獎 任2個 1 50 註：</p>"
+             "<p>遊 戲 3星彩 期 別 第 123 期 本期銷售總額 新臺幣 20,000 本期獎金分配 獎項 中獎方式 單注中獎獎金 中獎注數 壹獎 三位數 659 100 1 貳獎 X59 20 3 參獎 XX9 1 6 註：</p>").encode()
+        result=parse(raw)
+        self.assertEqual(result["status"],"PARTIAL")
+        self.assertEqual([x["awarded_before_tax"] for x in result["observations"]],[940,166])
 if __name__=="__main__":unittest.main()
