@@ -1,8 +1,8 @@
 # LAB
 
-版本：v0.4 | 狀態：整合審查與實驗規格，待 P0 實作
+版本：v0.5 | 狀態：三輪交叉審查收斂，可凍結 P0–P1 規格並啟動純引擎實作
 
-> **v0.2 → v0.3 前輪修訂摘要**：本版整合針對 v0.2 技術規格之獨立審查意見、可行性評估、工具鏈修正與核心邏輯重構，明確定義「怎麼實作」與「各階段 Go/No-Go 驗證門檻」。v0.4 最新決策與修正見第 15 節。
+> **歷輪修訂導覽**：v0.2 → v0.3 重構見第 0 節；v0.4 第二輪審查修正見第 15 節；**v0.5 最新第三輪審查、前後章節一致性對齊與 P0–P1 形式編碼細則見第 16 節**。與前輪不一致時，以最新審查結論與已對齊之主文為準。
 
 ---
 
@@ -74,28 +74,29 @@ flowchart TD
     subgraph Ingestion ["1. 離線蒐集與結構化管線 (Incremental Pipeline)"]
         A[雙佇列來源排程] --> B[蒐集與內容雜湊去重]
         B --> C[(SQLite 雙時間軸原文庫)]
-        C -->|實質內容變動| D[分級解析: HTML/PyMuPDF/Docling/PaddleOCR]
+        C -->|實質內容變動| D[分級解析: HTML/PDF/Docling/PaddleOCR]
         D --> E[LLM 結構化抽取 + Span-Grounding 校驗]
-        E --> F[規則編譯器: 型別 / 有理數正規化 / 例外優先順序展開]
+        E --> F[規則編譯器: Dual-Rail 三態 / 有理數 / 優先順序展開]
         F --> G[(雙分型資源-動作圖 & 禁止索引)]
     end
 
-    subgraph Solving ["2. 查詢與聯合求解管線 (Joint Solving & Verification)"]
-        Q_in[查詢輸入: 初始狀態 / 目標 / 預算 / 模式] --> P_filter[圖可達性與禁止條款召回預篩]
+    subgraph Solving ["2. 自主目標生成與聯合求解管線 (Goal Gen + Joint Solving)"]
+        GG["Goal Registry & Goal Generator: 主動衍生型別化目標"] --> Q_in[查詢輸入: 初始狀態 / 目標 / 門檻 / 模式]
+        Q_in --> P_filter[保守過近似預篩 & 禁止/義務召回]
         G --> P_filter
         P_filter --> Router{確定性求解分流器}
-        Router -->|離散/排程/線性整數| CP[OR-Tools CP-SAT 時間展開聯合規劃]
-        Router -->|非線性/實數/複雜邏輯| Z3S[Z3 聯合規劃與可行性求解]
+        Router -->|可精確整數化線性/排程| CP[OR-Tools CP-SAT 時間展開聯合規劃]
+        Router -->|非線性/實數/反例查詢| Z3S[Z3 聯合規劃與區間驗證]
         CP --> Sim[獨立 Python 模擬器逐步見證驗證]
         Z3S --> Sim
         Sim --> Z3Adv[Z3 區間魯棒性反例 & 衝突檢查]
-        Z3Adv --> State[結果狀態機: REJECTED / UNKNOWN / MODEL_FEASIBLE / ...]
+        Z3Adv --> State[多軸結果狀態機: solver_status / evidence_status / freshness]
     end
 
     subgraph Feedback ["3. 增量失效與靶向補查迴圈"]
-        B -->|版本撤銷或變更| Inv[依賴圖標記 STALE & 局部重算]
+        B -->|舊規則變更或新增限制規則| Inv[依賴圖 + 主體/資源/時間特徵召回標記 STALE]
         Inv --> P_filter
-        State -->|僅取最小 UNKNOWN 假設集| M[補查任務合併與優先排程]
+        State -->|僅取經門檻過濾之最小 UNKNOWN 假設集| M[補查任務合併與優先排程]
         M --> A
     end
 ```
@@ -132,7 +133,7 @@ flowchart TD
 ### 5.1 分級確定性優先管線
 
 1. **HTML / JSON / XML / CSV**：優先確定性解析（`trafilatura`、`selectolax`、`lxml`），直接保留 DOM XPath 與欄位路徑。
-2. **原生文字 PDF**：以 `PyMuPDF (fitz)` 與 `Docling` 擷取頁面座標（`bbox`）、閱讀順序、巢狀條款結構及表格行列。
+2. **原生文字 PDF**：依授權與精確度實測選用 `pypdf`、`pdfplumber` 或 `PyMuPDF (fitz)`（採 AGPL/商業雙重授權，需符合授權義務）搭配 `Docling` 擷取頁面座標（`bbox`）、閱讀順序、巢狀條款結構及表格行列。
 3. **掃描件與跨頁複雜表格**：使用 `PaddleOCR`（繁體中文及表格模型）取得文字與座標；僅於表格跨頁錯位或版面模糊時，才由本地 VLM 輔助校正。
 4. **LLM 結構化抽取與強制校驗閘門（Span-Grounding Gate）**：
    - 使用 JSON Schema 受限解碼（Constrained Decoding）抽取主體、資源、數值、條件、例外（「但」、「除…外」、「準用」、「不適用」）與附註。
@@ -152,25 +153,35 @@ flowchart TD
 | **Policy & Defeasible Layer** | 禁止、義務、優先順序、例外與互斥 | 區分 **Hard Invariant**（不可覆寫之絕對禁止）與 **Defeasible Rule**（帶 `priority` 與 `overrides` 參考，參考 Catala 在編譯期展開為互斥防衛條件）。 |
 | **Evidence** | 原文定位、適用時間與模型追蹤 | 必含 `doc_version_id`、`span_id`、`extractor_version`、`grounding_verified`。 |
 
-### 6.2 合成資料示例（v0.3）
+### 6.2 合成資料示例（v0.5）
 
 ```json
 {
-  "schema_version": "0.3",
+  "schema_version": "0.5",
   "rule_id": "syn_transfer_001",
   "kind": "transition",
   "scope": "synthetic",
+  "jurisdiction": "synthetic_tw",
+  "subject_scope": ["entity_type_A"],
   "priority": 10,
   "overrides": [],
+  "priority_evidence": {"source_ref": null, "status": "UNKNOWN"},
   "inputs": [
-    {"resource": "token_A", "amount": {"ref": "x"}, "consume": true}
+    {"resource": "token_A", "unit": "unit", "amount": {"ref": "x"}, "consume": true}
   ],
   "outputs": [
-    {"resource": "token_B", "amount": {"op": "mul", "args": [{"ref": "x"}, {"rat": [2, 1]}]}}
+    {
+      "resource": "token_B",
+      "unit": "unit",
+      "amount": {"op": "mul", "args": [{"ref": "x"}, {"rat": [2, 1]}]},
+      "rounding_mode": "exact"
+    }
   ],
   "constraints": [
     {"op": "le", "args": [{"ref": "x"}, {"int": 100}]}
   ],
+  "triggered_events": ["ev_transfer"],
+  "reversal_conditions": [],
   "external_dynamics": {
     "settlement_latency_steps": 1,
     "realization_ratio": {"rat": [1, 1]},
@@ -180,6 +191,7 @@ flowchart TD
     {"id": "p1", "predicate": "eligible_subject", "status": "UNKNOWN", "abductive_cost": 1, "evidence_refs": []}
   ],
   "valid_time": {"from": null, "to": null},
+  "system_time": {"from": "2026-12-15T00:00:00Z", "to": null},
   "evidence_refs": [],
   "status": "UNKNOWN"
 }
@@ -213,12 +225,13 @@ flowchart TD
 
 ```mermaid
 flowchart LR
-    Q[目標與初始狀態] --> P[1. 圖可達性與禁止條款預篩]
-    P -->|相關子圖 <= 閾值| R{2. 確定性分流器}
-    P -->|子圖過大 > 300 動作或 T > 8| M[巨集分解 / Beam 候選子集]
+    GG[Goal Generator / 指定目標] --> Q[目標與初始狀態]
+    Q --> P[1. 保守過近似預篩 & 禁止/義務召回]
+    P -->|相關子圖 <= 起始閾值| R{2. 確定性分流器}
+    P -->|子圖過大或超時| M["巨集分解 / Beam 候選子集 (search_scope=incomplete)"]
     M --> R
-    R -->|純整數/線性/時序| CP[OR-Tools CP-SAT 時間展開聯合求解]
-    R -->|非線性/實數/量化邏輯| Z3[Z3 聯合求解]
+    R -->|可安全整數化線性/排程| CP[OR-Tools CP-SAT 時間展開聯合求解]
+    R -->|非線性/實數/反例查詢| Z3[Z3 聯合求解]
     CP --> V1[3a. 獨立 Python 模擬器重算]
     Z3 --> V1
     V1 --> V2[3b. Z3 區間不確定性反例檢查]
@@ -250,20 +263,22 @@ flowchart LR
 
 ---
 
-## 9. 結果狀態機與靶向補查迴圈
+## 9. 多軸結果狀態機與靶向補查迴圈
 
-結果狀態嚴格分離數學可行性、證據狀態與專業審查，不合併為單一總分：
+結果紀錄必須將數學求解、搜尋範圍、證據、法務審查與新鮮度拆分為獨立欄位保存（見第 15.5 節），不得合併為單一總分；**頂層摘要狀態僅為便於派單與顯示之推導標籤，絕不覆蓋底層軸線事實**：
 
-| 狀態 | 定義與後續動作 |
+- **獨立保存軸線**：`solver_status`（`SAT` / `UNSAT` / `TIMEOUT` / `UNSUPPORTED` / `MODEL_INVALID`）、`search_scope`（`bounded_complete` / `incomplete_subset`）、`optimality`（`OPTIMAL` / `FEASIBLE` / `NONE`）、`best_bound`、`evidence_status`、`legal_review_status`、`freshness`（`FRESH` / `STALE`）。
+
+| 推導摘要狀態 | 判定條件與後續動作 |
 | --- | --- |
-| `REJECTED` | 違反硬禁止或已證明候選不可行，保存反例或可取得的 UNSAT 原因；搜尋逾時不屬此狀態 |
-| `UNKNOWN` | 缺少證據、模型不支援、求解逾時或只得到條件式解；僅在有明確缺漏謂詞時派發補查任務 |
-| `MODEL_FEASIBLE` | Strict Mode 下通過求解器與獨立模擬器驗證，尚待外部即時事實或人工核對 |
-| `EVIDENCE_VERIFIED` | 所有引用條文、額度與外部條件皆具最新有效證據且未標記 `STALE` |
+| `REJECTED` | 違反硬禁止或於完整界內證明 `UNSAT`（`search_scope=bounded_complete`），保存反例或 UNSAT 原因；**逾時、模型不支援、`MODEL_INVALID` 或不完備搜尋均不得標記為此狀態** |
+| `UNKNOWN` | 包含三類子因：(a) **缺漏正向條件**（僅 Abductive 存在解）；(b) **存在未確認之禁止／義務／例外**阻擋確認結果；(c) **模型不支援／求解逾時／`incomplete_subset` 無解**。僅 (a)(b) 具備明確缺漏謂詞時派發補查任務 |
+| `MODEL_FEASIBLE` | Strict Mode 下求解成功且通過獨立模擬器與區間反例檢查，無未確認之阻擋禁止／義務，尚待外部即時事實或專業核對 |
+| `EVIDENCE_VERIFIED` | `MODEL_FEASIBLE` 且所有引用條文、額度、優先關係與外部條件皆具最新有效證據（`freshness=FRESH`） |
 | `REVIEWED` | 於明確時間區間與條件範圍內完成必要領域／專業審查 |
-| `STALE` | 上游雙時間軸版本異動、抓取逾時過期或依賴失效，自動觸發增量重算 |
+| `STALE` | 獨立標記於 `freshness` 軸（上游雙時間軸變更、新增限制規則、抓取逾時過期或依賴失效），觸發增量重算但不抹除原求解紀錄 |
 
-**靶向補查流程**：`Abductive Minimal Assumption Set` → 合併相同缺漏謂詞（Deduplicate）→ 寫入高優先來源／補查佇列 → 取得並通過 Span-Grounding → 更新 IR 與三態 → 重算既有依賴與新增規則可能影響的 `search_jobs`。
+**靶向補查流程**：`Abductive K-Best 假設集合（已固定改善門檻與硬限制）` + `阻擋中之未確認禁止/義務` → 合併相同缺漏謂詞（Deduplicate）→ 寫入高優先來源／補查佇列 → 取得並通過 Span-Grounding → 更新 IR 與三態 → 依依賴圖及特徵召回重算既有與新增規則可能影響的 `search_jobs`。
 
 ---
 
@@ -276,10 +291,10 @@ flowchart LR
 
 ### 10.2 核心工具清單
 
-| 模組 | v0.3 選型 | 備註與授權原則 |
+| 模組 | 暫定選型（v0.3–v0.5） | 備註與授權原則 |
 | --- | --- | --- |
 | **蒐集與去重** | `httpx`、`trafilatura`、`selectolax`、`Playwright`（fallback）、SimHash | 遵守速率限制與來源規範 |
-| **解析與對齊** | `lxml`、`PyMuPDF`、`Docling`、`PaddleOCR` | VLM 僅於表格／掃描異常時啟用 |
+| **解析與對齊** | `lxml`、`pypdf` / `pdfplumber`（或 `PyMuPDF`）、`Docling`、`PaddleOCR` | `PyMuPDF` 採 AGPL/商業授權需另行確認；VLM 僅於表格／掃描異常時啟用 |
 | **語言模型介面** | `Pydantic` + OpenAI-compatible Adapter | 強制 JSON Schema 與 Span 對齊驗證 |
 | **持久化與索引** | `SQLite`（WAL + FTS5 + 壓縮快照）、`rapidfuzz` | `DuckDB` / `Parquet` 僅作唯讀基準分析 |
 | **圖與預篩** | `rustworkx`（或 `NetworkX` 二分圖投影） | 執行 Cone-of-Influence 剪枝 |
@@ -318,16 +333,16 @@ flowchart LR
 
 | 階段 | 核心交付內容 | Go / No-Go 量化驗證標準 |
 | --- | --- | --- |
-| **P0 (基礎 + 探針)** | Rule IR Schema、有理數與 Catala 式優先順序編譯器、SQLite 核心表；**P0.5 模型與 OCR 基準探針**（20 份真實繁中文件實測 VRAM／延遲／Span 對齊率） | 型別與編譯器 `hypothesis` 屬性測試 0 失敗；確認單文件解析與模型成本在硬體預算內 |
-| **P1 (純引擎盲測閉環)** | **合成世界生成器**（預植多步隱藏正解、延遲、額度、假動作、矛盾與 `UNKNOWN`）+ **Exhaustive BFS Oracle** + **聯合 CP-SAT/Z3 + 獨立模擬器** | 小規模世界（$N \le 30, T \le 5$）與窮舉 Oracle 比對：**正解召回率 100%、假陽性 0%、模擬器一致性 100%**；不依賴任何 LLM 或爬蟲 |
-| **P2 (單一高結構化來源)** | 接入 1 個台灣高結構化公開資料來源（如開放資料 JSON/XML 或結構化法規條文），打通雙時間軸、異動偵測與增量 `STALE` 重算 | 版本異動時能準確標記受影響結果，未變動規則零重複解析 |
-| **P3 (版面解析與補查)** | 導入 `PyMuPDF`/`Docling`/`PaddleOCR` + Span-Grounding Gate + Abductive 最小假設補查閉環 + 黃金例外測試集（50–100 份實例） | **關鍵例外／但書召回率 $\ge 95\%$**（研究門檻）；未對齊抽取 100% 攔截為 `NEEDS_REVIEW` |
-| **P4 (第二異質領域)** | 接入第二個異質公開領域，驗證跨來源狀態轉移組合與共用資源求解 | **Rule IR 核心無需針對領域改寫**，可產出跨領域多步驟見證 |
+| **P0 (純引擎基礎)** | Rule IR Schema、有理數／算術溢位檢查、Dual-Rail 三態與優先順序編譯器、SQLite 核心表（不綁定 OCR／LLM） | 通過 **E1**（型別與狀態與手算一致）與 `hypothesis` 屬性測試 0 失敗；純 CPU 可於秒級運行 |
+| **P1 (純引擎盲測與目標生成閉環)** | **合成世界生成器**（預植多步隱藏正解、延遲、額度、假動作、矛盾與 `UNKNOWN`）+ **Exhaustive BFS Oracle** + **聯合 CP-SAT/Z3 + 獨立模擬器 + Goal Generator** | 通過 **E2–E8**（有限窮舉保留集可行性／最優值／等價見證一致、雙求解器差分一致、無預篩漏解、未確認禁止不誤放行、增量一致）；不依賴 LLM 或爬蟲 |
+| **P2 (單一高結構化來源 + 解析前置)** | 接入 1 個台灣高結構化公開資料來源（開放資料 JSON/XML 或結構化條文），打通雙時間軸、異動偵測與增量 `STALE` 重算；視需要啟動繁中解析探針前置評估 | 舊規則異動與**新增限制規則**皆能準確標記受影響結果（與全量重算一致），未變動規則零重複解析 |
+| **P3 (版面解析與補查)** | 導入繁中文件解析探針（20 份樣本實測吞吐／授權／Span 對齊率）、`pypdf`/`pdfplumber`/`Docling`/`PaddleOCR` + Span-Grounding Gate + Abductive K-Best 最小假設補查閉環 + 黃金例外測試集（50–100 份實例） | **關鍵例外／但書召回率 $\ge 95\%$**（研究里程碑）；未對齊抽取 100% 攔截為 `NEEDS_REVIEW`；正式結果仍須核實所有已知限制 |
+| **P4 (第二異質領域)** | 接入第二個異質公開領域，驗證跨來源狀態轉移組合、Goal Generator 跨命名空間發現與共用資源求解 | **Rule IR 核心無需針對領域改寫**，可產出跨領域多步驟見證 |
 | **P5 (受控探索與營運)** | 啟用受控 10% 自主探索與產出率熔斷、完整基準儀表板與稽核封裝 | 探索無效雜訊受配額控制，全流程可指定版本重跑並完整重現 |
 
 ---
 
-## 13. 原待審查問題之架構決策總結（v0.3 基礎；以 v0.4 修正為準）
+## 13. 原待審查問題之架構決策總結（v0.3 基礎；以 v0.4–v0.5 修正為準）
 
 1. **是否導入 Catala、Rego、Datalog、ASP 或 PDDL？**
    - **決策**：不直接引入其完整運行時，改以 **Pydantic Typed AST** 吸收關鍵語意——編譯期借鑑 **Catala** 優先順序展開處理例外，索引借鑑 **Datalog** 分層召回禁止規則，求解期以時間展開 **CP-SAT / Z3** 取代 PDDL，避免多套語言與數值層不一致。
@@ -454,3 +469,53 @@ E2 的 100% 僅適用有限且真正窮舉的標註案例，不要求列舉所�
 - Z3 算術理論及限制：https://microsoft.github.io/z3guide/docs/theories/Arithmetic/
 - Z3 最佳化限制：https://microsoft.github.io/z3guide/docs/optimization/arithmeticaloptimization/
 - PyMuPDF 授權：https://pymupdf.readthedocs.io/en/latest/
+
+---
+
+## 16. v0.5 第三輪技術審查與 P0–P1 實作收斂
+
+本節整理針對 v0.4 修訂版的交叉審查意見，已完成與前文（第 3、5、6、8、9、10、12 節）之一致性對齊，並補強直接影響 P0–P1 編碼正確性的形式語意細節。
+
+### 16.1 對 v0.4 修正之評價（全數採納的關鍵抓漏）
+
+| v0.4 提出之修正 | 審查評價與影響 |
+| --- | --- |
+| **Strict Mode 下區分 `UNKNOWN` 正向條件與禁止／例外** | **極高價值抓漏**。v0.3「停用所有 `UNKNOWN` 規則」若誤套用於禁止或例外條文，會導致缺證據時反而變相放行；區分「正向動作須 `TRUE`、禁止／例外須證偽為 `FALSE` 否則阻擋確認結果」為正確安全性設計。 |
+| **Abductive 目標排序修正（先固定改善門檻再最小化假設）** | **極高價值抓漏**。修補了原詞典序先最小化 $\sum w_p a_p$ 會收斂到「空序列／零動作（成本 0）」的退化解問題。 |
+| **新增 Goal Registry 與 Goal Generator（§15.2）** | **核心問題補齊**。使系統真正回應第 1 節「未預先指定目標或行為序列」之發現能力，且嚴禁不同單位加總與權重覆寫硬限制。 |
+| **新增規則之特徵召回失效（§15.6）** | **重要架構補洞**。單純依舊規則依賴圖無法發現「新增禁止／新上限」對既定結果的衝擊，改以主體、動作、法域、資源、時間與事件特徵召回方屬完備。 |
+| **Kleene 三態否定與優先關係證據要求（§15.4）** | **正確**。禁止以經典否定翻轉 `UNKNOWN` 例外，並要求優先關係具來源與適用證據。 |
+| **P0–P1 純 CPU 化與 `PyMuPDF` AGPL 授權提醒（§15.7–15.8）** | **務實**。將 OCR 探針移至 P2/P3 使 P0–P1 可零外部依賴驗證，並及早揭露 `PyMuPDF` 授權風險。 |
+
+### 16.2 本輪發現之殘留矛盾與必補實作語意
+
+1. **消除前後章節「雙重標準（Split-Brain）」**：
+   - v0.4 僅於第 15 節覆寫部分規則，導致第 3、6.2、9、10.2、12 節仍殘留舊版 P0.5 OCR 關卡、單軸狀態機與舊版 IR 範例。v0.5 已將前述章節同步對齊第 15 節決策，使規格成為單一實作契約。
+2. **二元求解器中之三態精確編碼：Dual-Rail `(is_true, is_false)` 規範**：
+   - CP-SAT 原生僅支援二元布林變數。為嚴格實作「`NOT(UNKNOWN) = UNKNOWN`」與未知禁止阻擋，所有謂詞與公式 $p$ 在編譯期統一展開為互斥雙軌變數 $(p_T, p_F) \in \{0,1\}^2$ 且強制 $p_T + p_F \le 1$：
+     - `TRUE` $\leftrightarrow (1, 0)$、`FALSE` $\leftrightarrow (0, 1)$、`UNKNOWN` $\leftrightarrow (0, 0)$。
+     - **三態運算子**：$\neg p := (p_F, p_T)$；$(a \land b)_T := a_T \land b_T,\ (a \land b)_F := a_F \lor b_F$；$(a \lor b)_T := a_T \lor b_T,\ (a \lor b)_F := a_F \land b_F$。
+     - **Strict Mode 安全閘門**：正向動作啟用須 `precond_T == 1` 且所有高優先覆寫 `override_F == 1`；對可能適用之禁止或義務 $q$，必須同時檢查「硬禁止不被觸發（`violated_T == 0`）」且將「`app_unknown`（既非明確適用亦非明確不適用）或 `violated_unknown`」列為阻擋條件——若計畫僅因未確認禁止／例外而被阻擋，結果須判為 **`UNKNOWN`（待補查阻擋禁止）**，不得誤判 `REJECTED` 或放行 `MODEL_FEASIBLE`。
+3. **同一步驟（Intra-Step）觸發順序與終局邊界（Horizon Boundary）**：
+   - v0.4 採用「單步一個主要動作，但同一事件可觸發多項規則」。若未定義步內順序，規則 A 消耗資源與規則 B 檢查餘額將產生隱含競態。**v0.5 規定**：每步 $t$ 採「**前置狀態唯讀求值 → 步內依賴 DAG 檢查 → 原子提交至 $S_{t+1}$**」；禁止同一單位資源在同一時間步內被多個觸發效果重複消費。
+   - 針對 `settlement_latency` 與 `reversal_conditions` 的 $T$ 邊界效應：於終局 $t = T$ **必須明確結算未清償負債與在途資源**；未於 $T$ 內清償之義務或返還責任，禁止計入任何淨改善目標，且不得作為 `MODEL_FEASIBLE` 完成態，除非目標 DSL 明確宣告允許跨期未結負債之上限。
+4. **自主目標生成器（Goal Generator）防退化與去重護欄（補強 §15.2 / E7）**：
+   - 面對未指定目標的世界，若對所有資源／步驟排列組合生成目標，將造成目標爆炸與大量無意義循環（如無擔保借貸或中間代幣膨脹）。P1 實作 `Goal Generator` 須內建三項硬過濾：
+     - **Observable Allowlist**：僅針對標記為終端價值、成本、合規指標或受異動規則直接影響的指標衍生目標，不對純中間暫存資源無條件最大化。
+     - **淨值守恆／反套利基線**：最大化或效率型目標必須綁定固定初始稟賦與終局負債清償條件，防止「借新還舊／未結算在途資產」形成假性改善。
+     - **支配與見證去重（Dominance & Witness Dedup）**：若多個衍生目標共用相同關鍵動作序列或被更嚴格目標支配，於 `Goal Registry` 折疊分群，避免重複派發求解與補查預算。
+5. **Z3 最佳化穩定性與 E2／E3 等價判定準則**：
+   - `z3.Optimize()` 在混合非線性或詞典序目標上可能較單純可行性查詢更易逾時或回傳 `unknown`。**實作準則**：`E3` 差分測試與區間反例驗證以 `z3.Solver()`（含增量 `push/pop` 或對離散目標做有界二分搜尋）作為基準對照；僅於純線性/整數安全片段使用 `Optimize()`。
+   - **E2 / E3 等價定義**：當存在多重最佳解時，不要求 CP-SAT、Z3 與 BFS Oracle 輸出完全相同的動作排列；判定一致之條件為「`(可行性類別, 最優目標值或界線)` 一致，且**各自輸出之見證皆通過獨立 Python 模擬器驗證**」。
+6. **Abductive K-Best 多樣性枚舉方法**：
+   - §15.4 提出枚舉前 K 組最小或近最優假設集合。CP-SAT／Z3 實作時應透過對已求得假設向量 $S_i = \{p \mid a_p = 1\}$ 加入標準 **No-Good Cut（阻斷子句）** $\sum_{p \in S_i} (1 - a_p) + \sum_{p \notin S_i} a_p \ge 1$（或要求嚴格不同核心假設子集 $\sum_{p \in S_i} a_p \le |S_i| - 1$，優先探索非超集替代路徑），避免因相同假設集重複換動作順序而耗盡 $K$ 次預算。
+
+### 16.3 收斂決策：凍結規格、啟動 P0–P1 實作
+
+經過三輪架構與形式語意交叉審查（v0.2 構想 → v0.3 邏輯/工具重構 → v0.4 安全性與實驗補全 → v0.5 一致性與編碼細節對齊），核心高風險邏輯邊界均已明確化，**繼續純文件推敲的邊際效益已遞減**。
+
+**建議立即執行動作**：
+1. **凍結 P0–P1 技術規格（v0.5）**，不再於本輪新增解析器、探索策略或分散式工具清單。
+2. **啟動 P0 實作**：建立 `Rule IR (Pydantic)`、有理數與 `int64` 溢位檢查、Catala 式優先展開與 **Dual-Rail 三態編譯器**，並完成 **E1** 與 `hypothesis` 屬性測試。
+3. **接續 P1 閉環**：實作 `合成世界生成器`、`Exhaustive BFS Oracle`、`CP-SAT / Z3 聯合求解與分流`、`獨立 Python 模擬器` 與 `Goal Generator`，取得 **E2–E8** 第一批真實數據後，再依實測結果修訂 P2+ 設計。
+
