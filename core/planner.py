@@ -130,8 +130,10 @@ def replay(actions,initial,trace,horizon,facts,strict=True,prior=None,policies=(
     if pending:raise ValueError("unsettled balance")
     return dict(state),{k:(uses[k],str(vol[k])) for k in uses}
 
-def plan(actions,initial,cash,steps=6,horizon=30,facts=None,strict=True,min_gain=F(1,100),timeout=8000,prior=None,policies=(),policy_facts=None,target=None,max_spend=None):
+def plan(actions,initial,cash,steps=6,horizon=30,facts=None,strict=True,min_gain=F(1,100),timeout=8000,prior=None,policies=(),policy_facts=None,target=None,max_spend=None,min_domains=1,min_sources=0,domain_groups=None,source_groups=None):
     facts=facts or {};prior=prior or {};initial=amounts(initial);min_gain=F(min_gain)
+    domain_groups=domain_groups or {};source_groups=source_groups or {}
+    if not 1<=min_domains<=6 or not 0<=min_sources<=32:raise ValueError("cross-source bounds")
     if not 1<=steps<=6 or not 0<=horizon<=366 or min_gain<=0 or any(v<0 for v in initial.values()):raise ValueError("query bounds")
     if target is not None:
         target=(str(target[0]),F(target[1]))
@@ -141,6 +143,10 @@ def plan(actions,initial,cash,steps=6,horizon=30,facts=None,strict=True,min_gain
     eligible=[a for a in actions if qualification(a,facts,policies,policy_facts)!="FALSE" and (not strict or qualification(a,facts,policies,policy_facts)=="TRUE")]
     eligible=reachability(eligible,initial)
     if not eligible:return {"status":"NO_MODEL","strict":strict,"eligible":0,"scope":"no eligible reachable action"}
+    domains={domain_groups.get(a.id,a.domain) for a in eligible}
+    origins={g for a in eligible for g in source_groups.get(a.id,())}
+    if len(domains)<min_domains or len(origins)<min_sources:
+        return {"status":"NO_MODEL","strict":strict,"eligible":len(eligible),"reachable_domains":len(domains),"reachable_source_hosts":len(origins),"scope":"insufficient reachable distinct domain/source groups; no actual cross-source witness"}
     limits=_limits(eligible)
     for (lid,period),pair in prior.items():
         if lid not in limits or period<0 or pair[0]<0 or F(pair[1])<0:raise ValueError("invalid historical limit state")
@@ -176,6 +182,17 @@ def plan(actions,initial,cash,steps=6,horizon=30,facts=None,strict=True,min_gain
             used,volume=prior.get((lid,period),(0,0))
             s.add(z3.Sum([z3.If(x,1,0) for x in matches])+used<=lim.max_uses,
                   z3.Sum([z3.If(x,qty[i],q(0)) for i,x in enumerate(matches)])+q(volume)<=q(lim.max_volume))
+    # Count groups touched by actual selected actions, not merely imported data.
+    for threshold,groups,belongs in (
+        (min_domains,domains,lambda a,g:domain_groups.get(a.id,a.domain)==g),
+        (min_sources,origins,lambda a,g:g in source_groups.get(a.id,())),
+    ):
+        if threshold<=0:continue
+        used=[]
+        for group in sorted(groups):
+            idx=[i for i,a in enumerate(eligible) if belongs(a,group)]
+            used.append(z3.If(z3.Or(*[action[t]==j for t in range(steps) for j in idx]),1,0))
+        s.add(z3.Sum(used)>=threshold)
     final={k:q(initial.get(k,0))+z3.Sum(out[k])-z3.Sum(inp[k]) for k in assets}
     for k in assets:
         if k!=cash and (not target or k!=target[0]):s.add(final[k]==q(initial.get(k,0)))
@@ -183,7 +200,7 @@ def plan(actions,initial,cash,steps=6,horizon=30,facts=None,strict=True,min_gain
         s.add(final[target[0]]>=q(initial.get(target[0],0)+target[1]),final[cash]>=q(initial.get(cash,0)-F(max_spend)))
     else:s.add(final[cash]>=q(initial.get(cash,0)+min_gain))
     result=s.check()
-    report={"status":str(result).upper(),"strict":strict,"steps":steps,"horizon":horizon,"eligible":len(eligible),"input_actions":len(actions),"model":s.sexpr(),"optimality":"NOT_CLAIMED","objective":"NONCASH_GOAL" if target else "CASH_CLOSURE"}
+    report={"status":str(result).upper(),"strict":strict,"steps":steps,"horizon":horizon,"eligible":len(eligible),"input_actions":len(actions),"model":s.sexpr(),"optimality":"NOT_CLAIMED","minimum_domains":min_domains,"minimum_source_hosts":min_sources,"objective":"NONCASH_GOAL" if target else "CASH_CLOSURE"}
     if result==z3.unknown:report["reason"]=s.reason_unknown()
     if result!=z3.sat:return report
     m=s.model();trace=[]
@@ -194,6 +211,10 @@ def plan(actions,initial,cash,steps=6,horizon=30,facts=None,strict=True,min_gain
     assert all(balance.get(k,0)==exact(m.eval(final[k])) for k in assets)
     report.update(trace=trace,net=str(balance[cash]-initial.get(cash,0)),replay="MATCH",executable=False,
                   assumptions=sorted({r["id"] for r in trace if qualification(next(a for a in eligible if a.id==r["id"]),facts,policies,policy_facts)!="TRUE"}))
+    selected={r["id"] for r in trace}
+    report["selected_domains"]=sorted({domain_groups.get(a.id,a.domain) for a in eligible if a.id in selected})
+    report["selected_source_hosts"]=sorted({g for a in eligible if a.id in selected for g in source_groups.get(a.id,())})
+    assert len(report["selected_domains"])>=min_domains and len(report["selected_source_hosts"])>=min_sources
     if target:report["goal_delta"]=str(balance.get(target[0],0)-initial.get(target[0],0))
     return report
 

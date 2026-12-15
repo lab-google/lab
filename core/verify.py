@@ -4,13 +4,13 @@ import z3
 from core.ir import q
 from core.planner import plan,replay,qualification,amount
 
-def maximize_cents(actions,initial,cash,steps=6,horizon=30,facts=None,strict=True,timeout=8000):
+def maximize_cents(actions,initial,cash,steps=6,horizon=30,facts=None,strict=True,timeout=8000,policies=(),policy_facts=None,**group_options):
     # At most steps actions. Ignoring all inputs yields a valid gross upper bound.
     largest=max([amount(a,cash,a.maximum,output=True) for a in actions]+[F(0)])
     upper=int(largest*steps*100);lo=0;hi=upper+1;best=None;queries=0;unknown=False
     while hi-lo>1:
         mid=(lo+hi)//2;queries+=1
-        r=plan(actions,initial,cash,steps,horizon,facts,strict,F(mid,100),timeout)
+        r=plan(actions,initial,cash,steps,horizon,facts,strict,F(mid,100),timeout,policies=policies,policy_facts=policy_facts,**group_options)
         if r["status"]=="SAT":best=r;lo=mid
         elif r["status"] in ("UNSAT","NO_MODEL"):hi=mid
         else:unknown=True;break
@@ -65,13 +65,13 @@ def classify(*,cash_closed,random_outcome,ordinary_consumption,reset_period,life
     return "UNVERIFIED"
 
 
-def minimize_capital(actions,cash,ceiling,steps=6,horizon=30,facts=None,strict=True,min_gain=F(1,100),timeout=8000,policies=(),policy_facts=None):
+def minimize_capital(actions,cash,ceiling,steps=6,horizon=30,facts=None,strict=True,min_gain=F(1,100),timeout=8000,policies=(),policy_facts=None,**group_options):
     """Whole-cent principal search. UNKNOWN never proves a lower bound."""
     ceiling=F(ceiling)
     if ceiling<0 or (ceiling*100).denominator!=1:raise ValueError("whole-cent capital ceiling required")
     hi=int(ceiling*100);lo=-1;queries=1
     def run(x):
-        return plan(actions,{cash:F(x,100)},cash,steps,horizon,facts,strict,min_gain,timeout,policies=policies,policy_facts=policy_facts)
+        return plan(actions,{cash:F(x,100)},cash,steps,horizon,facts,strict,min_gain,timeout,policies=policies,policy_facts=policy_facts,**group_options)
     best=run(hi)
     if best["status"]!="SAT":
         return {"status":best["status"],"ceiling":str(ceiling),"queries":queries,"best":None}

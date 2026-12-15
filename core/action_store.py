@@ -81,6 +81,25 @@ def action_is_current(c,action,at=None):
             if not 0<=age<=600:return False
     return True
 
+def group_context(c,actions):
+    """Distinct host evidence is measurable; it does not prove source independence."""
+    from urllib.parse import urlsplit
+    domains={};origins={}
+    for a in actions:
+        d=a.domain
+        if d in ("market","crypto_fee_scenario"):d="crypto"
+        elif d=="fx_cash":d="fx"
+        elif d=="bank_consumption":d="bank"
+        elif d.startswith("semantic:"):d=d.split(":",1)[1]
+        domains[a.id]=d
+        origins[a.id]=[]
+        for ev in a.evidence:
+            row=c.execute("""SELECT s.url FROM evidence e JOIN documents d ON d.id=e.document_id
+              JOIN sources s ON s.id=d.source_id WHERE e.id=?""",(ev,)).fetchone()
+            host=urlsplit(row[0]).hostname if row else None
+            if host and host not in origins[a.id]:origins[a.id].append(host)
+    return {"domain_groups":domains,"source_groups":origins}
+
 def latest_action_ids(c):
     row=c.execute("""SELECT run_id FROM tasks WHERE kind='temporal_planner'
       ORDER BY created_at DESC,id DESC LIMIT 1""").fetchone()
@@ -136,6 +155,7 @@ def plan_action_ids(c,run,ids,import_review=True):
     invalidated=invalidate(c,run,fresh)
     actions,policies,proofs=resolve(c,active);results=[]
     ctx=context_hash(c,fresh)
+    groups=group_context(c,actions)
     c.execute("DELETE FROM run_action_set WHERE run_id=?",(run,))
     for aid in fresh:c.execute("INSERT INTO run_action_set VALUES(?,?)",(run,aid))
     # Joint universe is supplied to each query; source-scoped assets cannot cross
@@ -146,11 +166,11 @@ def plan_action_ids(c,run,ids,import_review=True):
     horizon=min(366,max([a.closes+a.duration for a in actions]+[0]))
     for cash in cash_assets:
         for strict in (True,False):
-            result=plan(actions,{cash:10000},cash,horizon=horizon,steps=4,strict=strict,policies=policies)
+            result=plan(actions,{cash:10000},cash,horizon=horizon,steps=6,strict=strict,policies=policies,**groups)
             model=result.pop("model","")
             rid=digest([run,"temporal_planner",cash,strict])
             c.execute("INSERT OR REPLACE INTO solver_results VALUES(?,?,?,?,?)",(rid,run,result["status"],model,canonical(result)))
-            c.execute("INSERT OR REPLACE INTO query_context VALUES(?,?,?)",(rid,ctx,canonical({"cash":cash,"capital":"10000","steps":4,"horizon":horizon,"strict":strict})))
+            c.execute("INSERT OR REPLACE INTO query_context VALUES(?,?,?)",(rid,ctx,canonical({"cash":cash,"capital":"10000","steps":6,"horizon":horizon,"strict":strict})))
             for id in fresh:
                 h=c.execute("SELECT version_hash FROM action_ir WHERE id=?",(id,)).fetchone()[0]
                 c.execute("INSERT OR IGNORE INTO plan_dependencies VALUES(?,?,?)",(rid,id,h))
@@ -164,6 +184,15 @@ def plan_action_ids(c,run,ids,import_review=True):
                 verification=classify(c,actions,{cash:10000},cash,result,horizon,{},policies,{},proofs)
                 result["verification"]=persist(c,oid,verification)["status"]
             results.append({"cash":cash,**result})
+        # Explicit cross-domain objective, separate from ordinary cash closure.
+        r=plan(actions,{cash:10000},cash,horizon=horizon,steps=6,strict=False,policies=policies,min_domains=2,min_sources=3,**groups)
+        model=r.pop("model","");rid=digest([run,"cross_domain",cash])
+        c.execute("INSERT OR REPLACE INTO solver_results VALUES(?,?,?,?,?)",(rid,run,r["status"],model,canonical(r)))
+        c.execute("INSERT OR REPLACE INTO query_context VALUES(?,?,?)",(rid,ctx,canonical({"cash":cash,"capital":"10000","steps":6,"horizon":horizon,"strict":False,"min_domains":2,"min_source_hosts":3})))
+        for aid in fresh:
+            h=c.execute("SELECT version_hash FROM action_ir WHERE id=?",(aid,)).fetchone()[0]
+            c.execute("INSERT OR IGNORE INTO plan_dependencies VALUES(?,?,?)",(rid,aid,h))
+        results.append({"cash":cash,"query_type":"CROSS_DOMAIN",**r})
     # Consumption is a separately labelled objective; it can never become a profit opportunity.
     if any(a.domain=="bank_consumption" for a in actions):
         r=plan(actions,{"scenario:TWD":10000},"scenario:TWD",steps=2,horizon=horizon,strict=False,target=("consumption:TWD",1000),max_spend=1000,policies=policies)

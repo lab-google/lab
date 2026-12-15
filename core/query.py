@@ -4,7 +4,7 @@ No trading, claims, payments or state-changing external operations.
 import argparse,json,sqlite3
 from pathlib import Path
 from fractions import Fraction as F
-from core.action_store import load,current_actions
+from core.action_store import load,current_actions,group_context
 from core.review import resolve,current_evidence
 from core.planner import plan
 from core.verify import maximize_cents,minimize_capital
@@ -30,7 +30,7 @@ def main():
     g=sub.add_parser("gaps");g.add_argument("--limit",type=int,default=30)
     q=sub.add_parser("query");q.add_argument("--run");q.add_argument("--cash",required=True);q.add_argument("--capital",required=True)
     q.add_argument("--steps",type=int,default=4);q.add_argument("--horizon",type=int,default=0)
-    q.add_argument("--facts-json");q.add_argument("--conditional",action="store_true");q.add_argument("--minimize-capital",action="store_true");q.add_argument("--minimum-gain",default="0.01")
+    q.add_argument("--facts-json");q.add_argument("--conditional",action="store_true");q.add_argument("--minimize-capital",action="store_true");q.add_argument("--minimum-gain",default="0.01");q.add_argument("--maximize-gain",action="store_true");q.add_argument("--minimum-domains",type=int,default=1);q.add_argument("--minimum-source-hosts",type=int,default=0)
     q.add_argument("--goal-resource");q.add_argument("--goal-amount");q.add_argument("--max-spend")
     args=p.parse_args();c=readonly(args.db)
     try:
@@ -54,13 +54,19 @@ def main():
             if args.goal_resource:
                 if args.goal_amount is None or args.max_spend is None:raise ValueError("goal amount and max spend required")
                 target=(args.goal_resource,F(args.goal_amount))
-            if args.minimize_capital:
+            groups={**group_context(c,actions),"min_domains":args.minimum_domains,"min_sources":args.minimum_source_hosts}
+            if args.minimize_capital and args.maximize_gain:raise ValueError("choose one optimization objective")
+            if args.maximize_gain:
+                if target:raise ValueError("gain maximization requires a cash goal")
+                result=maximize_cents(actions,{args.cash:F(args.capital)},args.cash,args.steps,args.horizon,statuses,not args.conditional,policies=policies,policy_facts=typed,**groups)
+                if result.get("best"):result["best"].pop("model",None)
+            elif args.minimize_capital:
                 if target:raise ValueError("capital minimization requires a cash goal")
-                result=minimize_capital(actions,args.cash,args.capital,args.steps,args.horizon,statuses,not args.conditional,F(args.minimum_gain),policies=policies,policy_facts=typed)
+                result=minimize_capital(actions,args.cash,args.capital,args.steps,args.horizon,statuses,not args.conditional,F(args.minimum_gain),policies=policies,policy_facts=typed,**groups)
                 if result.get("best"):result["best"].pop("model",None)
             else:
                 result=plan(actions,{args.cash:F(args.capital)},args.cash,args.steps,args.horizon,statuses,not args.conditional,
-                            min_gain=F(args.minimum_gain),policies=policies,policy_facts=typed,target=target,max_spend=F(args.max_spend) if target else None)
+                            min_gain=F(args.minimum_gain),policies=policies,policy_facts=typed,target=target,max_spend=F(args.max_spend) if target else None,**groups)
             result.pop("model",None)
             result.update(run=run,reviewed_action_count=len(proofs),scope="conditional or reviewed bounded model, not an executed transaction")
         print(json.dumps(result,ensure_ascii=False,indent=2,default=str))

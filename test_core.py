@@ -452,4 +452,19 @@ class CurrentActionTests(unittest.TestCase):
             source(c,"fixture","https://example.org","test","FAILED")
             self.assertFalse(action_is_current(c,action))
             c.close()
+class CrossDomainSearchTests(unittest.TestCase):
+    def test_selected_actions_must_span_groups(self):
+        from core.planner import Action,Limit,plan
+        from core.verify import maximize_cents
+        a=Action("a","d1",("fixture",),{"cash":F(1)},{"asset":F(2)},F(1),F(1),Limit("a",1,F(1)),lot=F(1),closes=0)
+        b=Action("b","d2",("fixture",),{"asset":F(2)},{"cash":F(2)},F(1),F(1),Limit("b",1,F(1)),lot=F(1),closes=0)
+        source_groups={"a":["host1","host2"],"b":["host3"]}
+        r=plan([a,b],{"cash":10},"cash",2,0,strict=False,min_domains=2,min_sources=3,source_groups=source_groups)
+        self.assertEqual(r["status"],"SAT")
+        self.assertEqual(r["selected_domains"],["d1","d2"])
+        self.assertEqual(r["selected_source_hosts"],["host1","host2","host3"])
+        self.assertEqual(plan([a,b],{"cash":10},"cash",2,0,strict=False,min_domains=3)["status"],"NO_MODEL")
+        x=maximize_cents([a,b],{"cash":10},"cash",2,0,strict=False,min_domains=2,min_sources=3,source_groups=source_groups)
+        self.assertEqual(x["lower_gain"],"1")
+        self.assertTrue(x["cent_optimal"])
 if __name__=="__main__":unittest.main()
