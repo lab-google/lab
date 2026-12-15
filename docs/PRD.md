@@ -609,3 +609,11 @@ SAT 與 UNSAT 都可能是正確求解結果，不能因為沒有正向獲利就
 本次共 12 個有限／診斷模型領域、4 個領域完全未通過模型輸入，完整領域通過 0。不能把 96 個成功重載當作 96 個獲利方案，或把 237,037 條法規當作已形式化。商業獲利仍為 0。
 
 已新增 [core/usability.py](../core/usability.py) 的來源及求解稽核、[core/rehydrate.py](../core/rehydrate.py) 的持久化 Rule IR 與 SMT 模型重載，以及 [core/bank_adapter.py](../core/bank_adapter.py) 的公開網頁渲染及條款補抓。最新程式 [0768e23](https://github.com/lab-google/lab/commit/0768e2320555c2a229e8e55ba160a7d3e91fb96e) 的瀏覽器補抓、外匯聯合選擇及政府補助上限模型，另有 [實際驗證 Run 49493727452](https://github.com/lab-google/lab/actions/runs/49493727452)，在完整執行證據出現之前不預勾驗收。
+
+### 12.14 Z3 實際輸入及替代來源驗證
+
+[Run 49493727452](https://github.com/lab-google/lab/actions/runs/49493727452/job/152366857013)，commit 0768e23：11 個核心測試成功；48 條市場 Rule IR 實際從 SQLite 還原並求解；118 個已儲存 SMT-LIB 模型重新載入且 SAT/UNSAT 一致，重載錯誤及 UNKNOWN 均為 0，另有 3 筆非 SMT 紀錄未列入成功數。Drive 快照及讀回驗證成功。13 個領域已有局部／診斷求解，銀行活動、商品、信用卡仍為 FAILED；FULL_Z3 為 0，故 Z3 資料驗收關卡明確失敗。
+
+新增外匯聯合選擇及政府補助上限模型；外匯共 42 個有限模型，政府補助新增 1 個部分上限模型。銀行活動的公開網頁渲染未取得可解析活動，不能以空清單視為成功。237,037 條法規仍非完整語意約束；247 筆規則包含歷史版本，290 筆求解紀錄不代表 290 項商業機會。
+
+[commit 8b99a2f](https://github.com/lab-google/lab/commit/8b99a2f279a4d05136e5fb0fb6486871a5f6ba75) 新增 core/fallback_sources.py 及相關測試、管線接入：玉山信用卡公告、臺灣銀行存款利率及可追溯的歷史農產替代資料。歷史農產第三方快照明確保留來源日期，不冒充即時行情；存款利率不是銀行優惠活動。最新實際測試與資料驗證分別見 [validation](https://github.com/lab-google/lab/actions/runs/49494519621) 及 [persistent database](https://github.com/lab-google/lab/actions/runs/49494519570)，尚無完整領域通過的證據，不變更原 98 項驗收的完成勾選。程式能執行、局部模型能求解與全案驗收完成三者不可混淆。
