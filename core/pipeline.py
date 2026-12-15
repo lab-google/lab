@@ -231,6 +231,8 @@ def main():
     p=argparse.ArgumentParser();p.add_argument("--db",default="state/lab.sqlite");a=p.parse_args()
     OUT.mkdir(exist_ok=True);run=os.environ.get("GITHUB_RUN_ID","local")+"-"+os.environ.get("GITHUB_RUN_ATTEMPT","1")
     c=connect(a.db);before=counts(c);report={}
+    from core.changes import snapshot,finish,coverage as semantic_coverage
+    observed_before=snapshot(c)
     with cf.ThreadPoolExecutor(max_workers=4) as pool:
         jobs={key:pool.submit(fetch,url) for key,url in URLS.items()}
         for key,job in jobs.items():
@@ -270,13 +272,16 @@ def main():
         report["action_proposals"]=compile_pending(c)
         report["z3_input_audit"]["semantic_action_ids"]=report["action_proposals"]["action_ids"]
         report["temporal_planner"]=run_planner(c,run,report["markets"],report["z3_input_audit"])
+    with c:
+        report["changes"]=finish(c,run,observed_before)
+        report["semantic_coverage"]=semantic_coverage(c)
     check(c);c.commit()
     report["stored_models_reload"]=reload_solver_models(c,run)
     from core.daily_report import write as write_daily
     report["daily_research"]=write_daily(c,run,report,OUT)
     from core.opportunity_verifier import summary as opportunity_summary
     verification=opportunity_summary(c,run)
-    result={"run":run,"sources":report,"before":before,"after":counts(c),"confirmed_profit_count":verification["verified_bounded_models"],"opportunity_verification":verification,"integrity":"ok","limitations":["law corpus indexed; only explicitly tested partial statutory predicates compiled","entry pages are not complete rules","market sample is gross conditional analysis, not bank cash","no complete cross-domain or legal validation"]}
+    result={"run":run,"commit":os.environ.get("GITHUB_SHA","LOCAL_UNKNOWN"),"sources":report,"before":before,"after":counts(c),"confirmed_profit_count":verification["verified_bounded_models"],"opportunity_verification":verification,"integrity":"ok","limitations":["law corpus indexed; only explicitly tested partial statutory predicates compiled","entry pages are not complete rules","market sample is gross conditional analysis, not bank cash","no complete cross-domain or legal validation"]}
     c.close()
     (OUT/"database_report.json").write_text(json.dumps(result,ensure_ascii=False,indent=2),encoding="utf-8")
     print("DATABASE_RESULT "+canonical(result),flush=True)

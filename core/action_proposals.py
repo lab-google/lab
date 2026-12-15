@@ -58,7 +58,7 @@ def add(c,sec,doc,loc,text,obj,extractor):
 def compile_pending(c,limit=200):
     rows=c.execute("""SELECT p.id,p.payload,p.evidence_id,s.text,d.source_id,x.domain,x.status
     FROM action_proposals p JOIN document_sections s ON s.id=p.section_id JOIN documents d ON d.id=s.document_id
-    JOIN sources x ON x.id=d.source_id WHERE p.action_id IS NULL AND p.status='UNKNOWN' AND d.system_to IS NULL
+    JOIN sources x ON x.id=d.source_id WHERE p.action_id IS NULL AND p.status='UNKNOWN' AND d.system_to IS NULL AND EXISTS(SELECT 1 FROM sources x WHERE x.id=d.source_id AND x.status='FETCHED') AND (d.source_id NOT IN ('law','order') OR EXISTS(SELECT 1 FROM laws l WHERE l.latest_document_id=d.id AND l.status='LISTED'))
     ORDER BY p.id LIMIT ?""",(limit,)).fetchall()
     compiled=[];rejected=0;deferred=0
     for pid,raw,ev,text,sid,domain,source_status in rows:
@@ -82,6 +82,6 @@ def compile_pending(c,limit=200):
     # Existing conditional conversions can re-enter only while their source is current.
     active=[r[0] for r in c.execute("""SELECT p.action_id FROM action_proposals p JOIN evidence e ON e.id=p.evidence_id
     JOIN documents d ON d.id=e.document_id JOIN sources x ON x.id=d.source_id
-    WHERE p.status='COMPILED_CONDITIONAL' AND d.system_to IS NULL AND x.status='FETCHED' ORDER BY p.action_id""")]
+    WHERE p.status='COMPILED_CONDITIONAL' AND d.system_to IS NULL AND x.status='FETCHED' AND (d.source_id NOT IN ('law','order') OR EXISTS(SELECT 1 FROM laws l WHERE l.latest_document_id=d.id AND l.status='LISTED')) ORDER BY p.action_id""")]
     return {"compiled":len(compiled),"rejected":rejected,"deferred":deferred,"action_ids":active,
             "scope":"single literal exchange, issuer-scoped resources, actual cost/eligibility/settlement unknown"}

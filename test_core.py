@@ -387,4 +387,22 @@ class TransferAndCashMetricsTests(unittest.TestCase):
         self.assertEqual(x["net"],"1")
         self.assertEqual(x["maximum_cash_draw"],"1")
         self.assertEqual(x["last_cash_settlement"],1)
+class ChangeAndCapitalTests(unittest.TestCase):
+    def test_change_ledger(self):
+        from core.changes import snapshot,finish
+        with tempfile.TemporaryDirectory() as d:
+            c=connect(Path(d)/"db.sqlite")
+            before=snapshot(c);source(c,"s","https://example.org","test")
+            document(c,"s","a",{"v":1},"h")
+            r=finish(c,"run",before)
+            self.assertEqual(r["counts"],{"source_new":1,"document_new":1})
+            self.assertEqual(finish(c,"run",before)["ledger_rows"],2)
+            c.close()
+    def test_minimum_capital(self):
+        from core.planner import Action,Limit
+        from core.verify import minimize_capital
+        a=Action("a","test",("fixture",),{"TWD":F(2)},{"TWD":F(3)},F(1),F(1),Limit("a",1,F(1)),opens=0,closes=0)
+        r=minimize_capital([a],"TWD",F(10),steps=1,horizon=0,strict=False)
+        self.assertEqual(r["upper_capital"],"2")
+        self.assertTrue(r["cent_optimal"])
 if __name__=="__main__":unittest.main()

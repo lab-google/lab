@@ -1,5 +1,5 @@
 """Daily decision coverage and stale-result reporting, no speculative profit claims."""
-import json
+import json,os
 from collections import Counter
 from core.db import canonical,now
 from pathlib import Path
@@ -12,7 +12,7 @@ def write(c,run,report,out):
     hist=c.execute("SELECT count(*) FROM rules").fetchone()[0]
     from core.opportunity_verifier import summary as opportunity_summary
     verified=opportunity_summary(c,run)
-    result={"run":run,"generated_at":now(),"status":"INCOMPLETE","confirmed_real_profit":0,"verified_bounded_models":verified["verified_bounded_models"],
+    result={"run":run,"commit":os.environ.get("GITHUB_SHA","LOCAL_UNKNOWN"),"changes":report.get("changes",{}),"semantic_coverage":report.get("semantic_coverage",{}),"generated_at":now(),"status":"INCOMPLETE","confirmed_real_profit":0,"verified_bounded_models":verified["verified_bounded_models"],
             "conditional_candidates_this_run":fresh,"invalidated_query_count":invalidated,
             "active_rule_records":current,"historical_rule_records":hist,
             "source_coverage":report.get("source_coverage",{}),"domain_status":audit.get("acceptance",{}).get("domain_status",{}),
@@ -25,6 +25,6 @@ def write(c,run,report,out):
     for k,v in sorted(result["domain_status"].items()):
         missing=str(result["missing"].get(k,"—")).replace("|","/").replace("\n"," ")
         lines.append("| "+k+" | "+v+" | "+missing+" |")
-    lines.extend(["","Invalidated queries: "+str(invalidated),"","No incomplete model is a confirmed commercial opportunity."])
+    lines.extend(["","Observed changes: "+canonical(result["changes"].get("counts",{})),"","Invalidated queries: "+str(invalidated),"","No incomplete model is a confirmed commercial opportunity."])
     (out/"daily_research.md").write_text("\n".join(lines)+"\n",encoding="utf-8")
     return {"status":"WRITTEN","conditional_candidates":fresh,"invalidated_query_count":invalidated}

@@ -7,7 +7,7 @@ from fractions import Fraction as F
 from core.action_store import load
 from core.review import resolve,current_evidence
 from core.planner import plan
-from core.verify import maximize_cents
+from core.verify import maximize_cents,minimize_capital
 
 def readonly(path):
     p=Path(path).resolve()
@@ -36,7 +36,7 @@ def main():
     a=sub.add_parser("status");a.add_argument("--run")
     q=sub.add_parser("query");q.add_argument("--run");q.add_argument("--cash",required=True);q.add_argument("--capital",required=True)
     q.add_argument("--steps",type=int,default=4);q.add_argument("--horizon",type=int,default=0)
-    q.add_argument("--facts-json");q.add_argument("--conditional",action="store_true")
+    q.add_argument("--facts-json");q.add_argument("--conditional",action="store_true");q.add_argument("--minimize-capital",action="store_true");q.add_argument("--minimum-gain",default="0.01")
     q.add_argument("--goal-resource");q.add_argument("--goal-amount");q.add_argument("--max-spend")
     args=p.parse_args();c=readonly(args.db)
     try:
@@ -53,8 +53,13 @@ def main():
             if args.goal_resource:
                 if args.goal_amount is None or args.max_spend is None:raise ValueError("goal amount and max spend required")
                 target=(args.goal_resource,F(args.goal_amount))
-            result=plan(actions,{args.cash:F(args.capital)},args.cash,args.steps,args.horizon,statuses,not args.conditional,
-                        policies=policies,policy_facts=typed,target=target,max_spend=F(args.max_spend) if target else None)
+            if args.minimize_capital:
+                if target:raise ValueError("capital minimization requires a cash goal")
+                result=minimize_capital(actions,args.cash,args.capital,args.steps,args.horizon,statuses,not args.conditional,F(args.minimum_gain),policies=policies,policy_facts=typed)
+                if result.get("best"):result["best"].pop("model",None)
+            else:
+                result=plan(actions,{args.cash:F(args.capital)},args.cash,args.steps,args.horizon,statuses,not args.conditional,
+                            min_gain=F(args.minimum_gain),policies=policies,policy_facts=typed,target=target,max_spend=F(args.max_spend) if target else None)
             result.pop("model",None)
             result.update(run=run,reviewed_action_count=len(proofs),scope="conditional or reviewed bounded model, not an executed transaction")
         print(json.dumps(result,ensure_ascii=False,indent=2,default=str))

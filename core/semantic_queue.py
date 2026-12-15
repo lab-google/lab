@@ -87,7 +87,7 @@ def store(c,sec,doc,locator,text,candidate,extractor):
 def deterministic_pass(c,limit=20000):
     rows=c.execute("""SELECT q.section_id,s.document_id,s.locator,s.text FROM semantic_queue q
     JOIN document_sections s ON s.id=q.section_id JOIN documents d ON d.id=s.document_id
-    WHERE q.status='PENDING' AND d.system_to IS NULL ORDER BY q.priority DESC,q.section_id LIMIT ?""",(limit,)).fetchall()
+    WHERE q.status='PENDING' AND d.system_to IS NULL AND EXISTS(SELECT 1 FROM sources x WHERE x.id=d.source_id AND x.status='FETCHED') AND (d.source_id NOT IN ('law','order') OR EXISTS(SELECT 1 FROM laws l WHERE l.latest_document_id=d.id AND l.status='LISTED')) ORDER BY q.priority DESC,q.section_id LIMIT ?""",(limit,)).fetchall()
     made=0
     for sec,doc,loc,text in rows:
         for obj in deterministic(text):
@@ -103,7 +103,7 @@ def local_model_pass(c,limit=0):
     except Exception as e:return {"status":"FAILED","error":type(e).__name__,"processed":0}
     rows=c.execute("""SELECT q.section_id,s.document_id,s.locator,s.text FROM semantic_queue q
       JOIN document_sections s ON s.id=q.section_id JOIN documents d ON d.id=s.document_id
-      WHERE q.status IN ('MODEL_PENDING','MODEL_RETRY') AND q.attempts<3 AND d.system_to IS NULL
+      WHERE q.status IN ('MODEL_PENDING','MODEL_RETRY') AND q.attempts<3 AND d.system_to IS NULL AND EXISTS(SELECT 1 FROM sources x WHERE x.id=d.source_id AND x.status='FETCHED') AND (d.source_id NOT IN ('law','order') OR EXISTS(SELECT 1 FROM laws l WHERE l.latest_document_id=d.id AND l.status='LISTED'))
       ORDER BY q.priority DESC,q.section_id LIMIT ?""",(limit,)).fetchall()
     processed=accepted=failed=0
     for sec,doc,loc,text in rows:
@@ -147,7 +147,7 @@ def run(c,run_id,record,model_limit=0):
     c.executescript(DDL);c.executescript(ACTION_PROPOSAL_DDL);queued=enqueue(c);d=deterministic_pass(c);m=local_model_pass(c,model_limit)
     rows=c.execute("""SELECT p.id,p.payload,p.evidence_id,s.text FROM semantic_candidates p
        JOIN document_sections s ON s.id=p.section_id JOIN documents d ON d.id=s.document_id
-       WHERE d.system_to IS NULL ORDER BY p.id""").fetchall()
+       WHERE d.system_to IS NULL AND EXISTS(SELECT 1 FROM sources x WHERE x.id=d.source_id AND x.status='FETCHED') AND (d.source_id NOT IN ('law','order') OR EXISTS(SELECT 1 FROM laws l WHERE l.latest_document_id=d.id AND l.status='LISTED')) ORDER BY p.id""").fetchall()
     checks=[];rejected=0
     for offset in range(0,len(rows),128):
         assertions=[];violations=[];evs=[]

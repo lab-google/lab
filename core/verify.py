@@ -63,3 +63,22 @@ def classify(*,cash_closed,random_outcome,ordinary_consumption,reset_period,life
     if lifetime_limit is not None:return "FINITE"
     if reset_period and verified_cycles>1:return "PERIODIC_MODEL"
     return "UNVERIFIED"
+
+
+def minimize_capital(actions,cash,ceiling,steps=6,horizon=30,facts=None,strict=True,min_gain=F(1,100),timeout=8000,policies=(),policy_facts=None):
+    """Whole-cent principal search. UNKNOWN never proves a lower bound."""
+    ceiling=F(ceiling)
+    if ceiling<0 or (ceiling*100).denominator!=1:raise ValueError("whole-cent capital ceiling required")
+    hi=int(ceiling*100);lo=-1;queries=1
+    def run(x):
+        return plan(actions,{cash:F(x,100)},cash,steps,horizon,facts,strict,min_gain,timeout,policies=policies,policy_facts=policy_facts)
+    best=run(hi)
+    if best["status"]!="SAT":
+        return {"status":best["status"],"ceiling":str(ceiling),"queries":queries,"best":None}
+    while hi-lo>1:
+        mid=(lo+hi)//2;trial=run(mid);queries+=1
+        if trial["status"]=="SAT":hi=mid;best=trial
+        elif trial["status"] in ("UNSAT","NO_MODEL"):lo=mid
+        else:break
+    return {"status":"SAT","lower_capital":str(F(lo+1,100)),"upper_capital":str(F(hi,100)),
+            "cent_optimal":hi-lo==1,"queries":queries,"best":best,"scope":"minimum capital in the bounded model only"}
