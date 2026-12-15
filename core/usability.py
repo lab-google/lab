@@ -425,6 +425,11 @@ def audit(c,run,report):
     result["payment"]=explicit_terms(c,run,"payment","payment_law",r"對於以信用卡儲值之款項，限供代理收付實質交易款項使用，不得進\s*行國內外小額匯兌、提領、借貸款項及繳納信用卡帳款",["credit_funded_withdrawal","credit_funded_remittance","credit_funded_lending","credit_funded_card_payment"])
     result["credit_card"]=card_notice(c,run)
     result["bank_deposit"]=deposit(c,run,report)
+    from core.campaign import compute as campaign
+    alternative=campaign(c,run,report,record,latest,partial_rule)
+    result["bank_alternative"]=alternative
+    if result.get("bank",{}).get("status")=="FAILED" and alternative["status"]=="PARTIAL_Z3":
+        result["bank"]={"status":"PARTIAL_Z3","legacy_source_failure":result["bank"],"alternative":"Richart published consumption reward","checks":alternative["checks"],"missing":"broader bank activity coverage, actual qualification and conditions"}
     result["futures"]=futures(c,run,report)
     from core.legal_numeric import store_caps,evaluate_caps
     from core.cross_source import stock_tax,invoice_face_values

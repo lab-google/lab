@@ -23,6 +23,7 @@ URLS={
  "lottery":"https://lotto.ctbcbank.com/result_all.htm",
  "sports":"https://www.sportslottery.com.tw/",
  "bank":"https://www.rakuten-bank.com.tw/portal/campaign/overview",
+ "bank_richart":"https://richart.tw/TSDIB_RichartWeb/discount/discount-details?discount=399",
  "commodity":"https://data.moa.gov.tw/Service/OpenData/FromM/FarmTransData.aspx?IsTransData=1&UnitId=037",
  "points_terms":"https://www.openpoint.com.tw/cdn/point_notice.html",
  "payment_law":"https://law.fsc.gov.tw/LawContent.aspx?id=GL001543",

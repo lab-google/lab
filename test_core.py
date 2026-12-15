@@ -160,4 +160,19 @@ class LegalNumericTests(unittest.TestCase):
             c.execute("INSERT INTO law_articles VALUES(?,?,?,?,?)",("a","l",doc,"第 2 條",sec))
             self.assertEqual(tax_rule(c)["rate"],F(3,1000))
             c.close()
+class CampaignTests(unittest.TestCase):
+    def test_richart_requires_scope(self):
+        from core.campaign import parse_richart
+        from datetime import date
+        self.assertEqual(parse_richart("最高5%現金回饋",date(2026,12,15))["status"],"FAILED")
+    def test_richart_source_fields(self):
+        from core.campaign import parse_richart
+        from datetime import date
+        t="本活動限18歲~26歲用戶，尚未申辦Richart數位存款帳戶並於活動期間開戶始符合活動資格。使用Richart Mastercard簽帳金融卡於LINE Pay綁定消費，始符合活動資格。加碼權益4.5%，每人每期加碼回饋上限300元。活動期間最高每人享最高600元現金回饋，每期回饋人數限量3,000名。本活動僅計算消費日於2026年11月1日至2027年1月15日，且商店請款入帳日於2027年1月31日前之消費。以消費金額乘以回饋比率，四捨五入計算至整數位。本活動各符合回饋資格名單依照台新銀行審核或公告為準。參加者於活動獎項發放前，需持台新銀行有效Richart Mastercard簽帳金融卡。參加者應保證所有填寫或提出之資料均為真實且正確。"
+        r=parse_richart(t,date(2026,12,15))
+        self.assertEqual(r["status"],"PARTIAL")
+        self.assertEqual(r["rate"],"9/200")
+        self.assertEqual(r["period_cap"],300)
+        self.assertEqual(r["applicability"],"UNKNOWN")
+        self.assertEqual(parse_richart(t,date(2027,2,1))["status"],"FAILED")
 if __name__=="__main__":unittest.main()
