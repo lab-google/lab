@@ -544,4 +544,38 @@ class SemanticInboxTests(unittest.TestCase):
             self.assertTrue(ingest(c,p,key,1)["already_imported"])
             self.assertEqual(c.execute("SELECT count(*) FROM semantic_batch_imports").fetchone()[0],1)
             c.close()
+class DailyResearchTraceTests(unittest.TestCase):
+    def test_daily_provenance_tracks_input_versions_and_this_run_only(self):
+        import json
+        from unittest.mock import patch
+        from core.daily_report import trace,write
+        from core.action_store import init
+        with tempfile.TemporaryDirectory() as d:
+            c=connect(Path(d)/"db.sqlite")
+            self.addCleanup(c.close)
+            init(c)
+            source(c,"official","https://example.org","test")
+            before=trace(c,"r2",{})["data_version"]
+            document(c,"official","r",{"x":1},"hash-1")
+            active=trace(c,"r2",{})["data_version"]
+            self.assertNotEqual(active,before)
+            document(c,"official","r",{"x":2},"hash-2")
+            c.executemany("INSERT INTO solver_results VALUES (?,?,?,?,?)",[
+                ("prior","r1","SAT","","{}"),("now","r2","UNSAT","","{}")])
+            report={"temporal_planner":{"action_count":2,"horizon":6},"bank":{"status":"FAILED","error":"ConnectTimeout"},
+                    "bad":{"status":"FAILED","error":"https://example.org/?secret=hidden"}}
+            with patch("core.opportunity_verifier.summary",return_value={"verified_bounded_models":0}),patch.dict("os.environ",{"GITHUB_SHA":"tested-sha"}):
+                write(c,"r2",report,d)
+            result=json.loads((Path(d)/"daily_research.json").read_text())
+            data=result["provenance"]
+            self.assertNotEqual(active,data["data_version"])
+            self.assertEqual(trace(c,"r3",{})["data_version"],data["data_version"])
+            self.assertEqual(data["active_source_documents"],1)
+            self.assertEqual(data["current_run_solver_outcomes"],{"UNSAT":1})
+            self.assertEqual(data["planner_scope"],{"action_count":2,"horizon":6})
+            self.assertEqual(data["failed_sources"],{"bad":"FAILED","bank":"ConnectTimeout"})
+            md=(Path(d)/"daily_research.md").read_text()
+            for expected in ("tested-sha",data["data_version"],"ConnectTimeout",'"UNSAT":1'):
+                self.assertIn(expected,md)
+            self.assertNotIn("secret=hidden",md)
 if __name__=="__main__":unittest.main()

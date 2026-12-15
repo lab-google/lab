@@ -1,8 +1,28 @@
 """Daily decision coverage and stale-result reporting, no speculative profit claims."""
-import json,os
+import hashlib,json,os,re
 from collections import Counter
 from core.db import canonical,now
 from pathlib import Path
+
+def trace(c,run,report):
+    # Fingerprint the ordered active source documents, not a path, a timestamp,
+    # or the mutable SQLite file. Include raw evidence identity for rechecks.
+    fingerprint=hashlib.sha256()
+    document_count=0
+    for row in c.execute("SELECT source_id,external_id,sha256,raw_sha256 FROM documents WHERE system_to IS NULL ORDER BY source_id,external_id,sha256,raw_sha256"):
+        fingerprint.update(canonical(tuple(row)).encode("utf-8")+b"\n")
+        document_count+=1
+    statuses=dict(c.execute("SELECT status,count(*) FROM solver_results WHERE run_id=? GROUP BY status ORDER BY status",(run,)))
+    failures={}
+    for name,info in sorted(report.items()):
+        if not isinstance(info,dict) or info.get("status")!="FAILED":continue
+        error=info.get("error")
+        failures[name]=error if isinstance(error,str) and re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,60}",error) else "FAILED"
+    planner=report.get("temporal_planner",{})
+    scope={name:planner[name] for name in ("action_count","cash_assets_searched","horizon") if type(planner.get(name)) is int}
+    return {"data_version":"sha256:"+fingerprint.hexdigest(),"data_version_scope":"active_source_documents_v1",
+            "active_source_documents":document_count,"current_run_solver_outcomes":statuses,
+            "planner_scope":scope,"failed_sources":failures}
 
 def write(c,run,report,out):
     audit=report.get("z3_input_audit",{});planner=report.get("temporal_planner",{})
@@ -12,7 +32,8 @@ def write(c,run,report,out):
     hist=c.execute("SELECT count(*) FROM rules").fetchone()[0]
     from core.opportunity_verifier import summary as opportunity_summary
     verified=opportunity_summary(c,run)
-    result={"run":run,"commit":os.environ.get("GITHUB_SHA","LOCAL_UNKNOWN"),"changes":report.get("changes",{}),"evidence_gap_research":report.get("evidence_gap_research",{}),"semantic_coverage":report.get("semantic_coverage",{}),"generated_at":now(),"status":"INCOMPLETE","confirmed_real_profit":0,"verified_bounded_models":verified["verified_bounded_models"],
+    provenance=trace(c,run,report)
+    result={"run":run,"commit":os.environ.get("GITHUB_SHA","LOCAL_UNKNOWN"),"provenance":provenance,"changes":report.get("changes",{}),"evidence_gap_research":report.get("evidence_gap_research",{}),"semantic_coverage":report.get("semantic_coverage",{}),"generated_at":now(),"status":"INCOMPLETE","confirmed_real_profit":0,"verified_bounded_models":verified["verified_bounded_models"],
             "conditional_candidates_this_run":fresh,"invalidated_query_count":invalidated,
             "active_rule_records":current,"historical_rule_records":hist,
             "source_coverage":report.get("source_coverage",{}),"domain_status":audit.get("acceptance",{}).get("domain_status",{}),
@@ -21,7 +42,13 @@ def write(c,run,report,out):
             "disclaimer":"Verified bounded models, conditional witnesses and actual transactions are separate. No real transaction is executed."}
     out=Path(out);out.mkdir(exist_ok=True,parents=True)
     (out/"daily_research.json").write_text(json.dumps(result,ensure_ascii=False,indent=2),encoding="utf-8")
-    lines=["# LAB Daily research", "", "Run: "+run,"","Real transactions executed: 0","Verified bounded models: "+str(verified["verified_bounded_models"]),"Conditional candidates: "+str(fresh),"","| Domain | Status | Missing |","| --- | --- | --- |"]
+    lines=["# LAB Daily research", "", "Run: "+run,"Commit: "+result["commit"],
+           "Data version (active source documents): "+provenance["data_version"],
+           "Active source documents: "+str(provenance["active_source_documents"]),
+           "Planner scope: "+canonical(provenance["planner_scope"]),
+           "Current-run solver outcomes: "+canonical(provenance["current_run_solver_outcomes"]),
+           "Failed source categories: "+canonical(provenance["failed_sources"]),"",
+           "Real transactions executed: 0","Verified bounded models: "+str(verified["verified_bounded_models"]),"Conditional candidates: "+str(fresh),"","| Domain | Status | Missing |","| --- | --- | --- |"]
     for k,v in sorted(result["domain_status"].items()):
         missing=str(result["missing"].get(k,"—")).replace("|","/").replace("\n"," ")
         lines.append("| "+k+" | "+v+" | "+missing+" |")
