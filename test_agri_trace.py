@@ -27,3 +27,18 @@ class AgriTraceTest(unittest.TestCase):
                 self.assertTrue(all(x["matched"] and not x["executable_profit"] for x in p["checks"]))
             with connect(db) as c:
                 self.assertEqual(reload_solver_models(c,"run")["reloaded"],2)
+
+    def test_market_comparison_never_combines_day_or_trace(self):
+        rows=[row("pair"),row("pair",市場代號="105",交易金額_元="15"),
+              row("pair",市場代號="106",溯源代號="4",交易金額_元="99"),
+              row("pair",市場代號="106",交易日期="2026-12-14",交易金額_元="99")]
+        raw=json.dumps(rows,ensure_ascii=False).encode()
+        with tempfile.TemporaryDirectory() as tmp:
+            with connect(Path(tmp)/"test.sqlite") as c:
+                source(c,KEY,URL,KEY);info=index(c,KEY,raw,digest(raw))
+                comparison=evaluate(c,"test",{KEY:info},latest,record,as_of="2026-12-16")["market_comparison"]
+                self.assertEqual(comparison["market_groups"],1)
+                self.assertEqual(comparison["single_market_groups"],2)
+                [r]=comparison["reports"]
+                self.assertEqual((r["trace_code"],r["markets"],r["difference"]),("X",2,"3/10"))
+                self.assertTrue(all(x["matched"] and not x["executable_profit"] for x in comparison["checks"]))

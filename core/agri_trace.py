@@ -72,4 +72,36 @@ def evaluate(c,run,report,latest,record,*,as_of=None):
             checks.append(record(c,run,KEY,f"{cutoff}:{start}:{tag}",s,want,[x[-1] for x in batch],SCOPE))
     return {"status":"DIAGNOSTIC_Z3" if checks and all(x["matched"] for x in checks) else ("FAILED" if checks else "NO_MODEL"),
         "rows_modeled":len(ready),"markets_modeled":len({r[0][2] for r in ready}),"snapshot_rows_by_date":dict(inventory),
-        "modeled_by_date":dict(dates),"excluded":dict(excluded),"checks":checks,"scope":SCOPE}
+        "modeled_by_date":dict(dates),"excluded":dict(excluded),"checks":checks,"scope":SCOPE,
+        "market_comparison":compare_markets(c,run,ready,record)}
+
+def compare_markets(c,run,ready,record):
+    """Compare only historical reports with the exact same day, crop and trace code."""
+    groups=defaultdict(list)
+    for (day,crop,market,trace),gross,weight,ref in ready:
+        groups[(day,crop,trace)].append((gross/weight,market,ref))
+    pairs=[];facts=[]
+    for (day,crop,trace),items in sorted(groups.items()):
+        if len({i[1] for i in items})<2:continue
+        minimum,maximum=min(x[0] for x in items),max(x[0] for x in items)
+        pairs.append((minimum,maximum,items))
+        facts.append({"date":day.isoformat(),"crop":crop,"trace_code":trace,"markets":len(items),
+             "min_observed":str(minimum),"max_observed":str(maximum),"difference":str(maximum-minimum),
+             "min_evidence":[e for v,m,e in items if v==minimum],"max_evidence":[e for v,m,e in items if v==maximum]})
+    checks=[];scope="Historical cross-market range for the same crop, date and trace code; no live price, grade, transport cost or executable profit"
+    for start in range(0,len(pairs),64):
+        batch=pairs[start:start+64]
+        group=z3.Int("comparison_group");lo,hi,spread=z3.Reals("observed_min observed_max range_width")
+        terms=[z3.Or(*[z3.And(group==i,lo==q(low),hi==q(high)) for i,(low,high,_) in enumerate(batch)]),spread==hi-lo]
+        wrong=[]
+        for i,(low,high,items) in enumerate(batch):
+            values=[q(v) for v,_,_ in items]
+            wrong.append(z3.And(group==i,z3.Or(spread<0,z3.Not(z3.Or(*[lo==v for v in values])),
+                z3.Not(z3.Or(*[hi==v for v in values])),*[z3.Or(v<lo,v>hi) for v in values])))
+        for label,query,want in (("same_group_market_range",z3.BoolVal(True),"SAT"),("inconsistent_extreme",z3.Or(*wrong),"UNSAT")):
+            s=z3.Solver();s.set(timeout=10000);s.add(*terms,query)
+            checks.append(record(c,run,"commodity_trace_market_range",f"{start}:{label}",s,want,
+                                 [e for _,_,items in batch for _,_,e in items],scope))
+    return {"status":"DIAGNOSTIC_Z3" if checks and all(x["matched"] for x in checks) else ("FAILED" if checks else "NO_MODEL"),
+            "market_groups":len(pairs),"single_market_groups":len(groups)-len(pairs),
+            "different_ranges":sum(hi>lo for lo,hi,_ in pairs),"reports":facts,"checks":checks,"scope":scope}
