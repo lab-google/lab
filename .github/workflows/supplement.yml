@@ -1,0 +1,46 @@
+name: LAB supplemental research
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'extensions/**'
+      - '.github/workflows/supplement.yml'
+permissions:
+  contents: read
+jobs:
+  evaluate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install
+        run: |
+          pip install -r requirements.txt
+          sudo apt-get update -qq
+          sudo apt-get install -y rclone
+          python -m py_compile extensions/supplement.py
+      - name: Verify storage
+        id: drive
+        env:
+          LAB_DRIVE_RCLONE_CONFIG: ${{ secrets.LAB_DRIVE_RCLONE_CONFIG }}
+          LAB_DRIVE_FOLDER_ID: ${{ secrets.LAB_DRIVE_FOLDER_ID }}
+        run: bash storage.sh prepare
+      - name: Collect and calculate
+        id: collect
+        if: ${{ !cancelled() && steps.drive.outcome != 'skipped' }}
+        run: python extensions/supplement.py
+      - name: Archive
+        if: ${{ !cancelled() && steps.drive.outcome == 'success' && (steps.collect.outcome == 'success' || steps.collect.outcome == 'failure') }}
+        env:
+          LAB_DRIVE_FOLDER_ID: ${{ secrets.LAB_DRIVE_FOLDER_ID }}
+          COLLECT_OUTCOME: supplement
+        run: bash storage.sh publish
+      - name: Cleanup
+        if: always()
+        run: bash storage.sh cleanup
