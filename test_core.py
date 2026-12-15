@@ -324,4 +324,23 @@ class ReviewSchemaTests(unittest.TestCase):
             with self.assertRaises(ValueError):validate_review(c,{})
             self.assertEqual(resolve(c,[]),([],[],{}))
             c.close()
+class DecisionIRTests(unittest.TestCase):
+    def test_unknown_cost_changes_outcome(self):
+        from core.decision import V,N,O,C,profit_ir,analyze
+        with tempfile.TemporaryDirectory() as d:
+            c=connect(Path(d)/"d.sqlite");source(c,"test","https://example.org","test")
+            doc,_=document(c,"test","budget",{"budget":100},"hash")
+            sec=section(c,doc,"1","100");ev=evidence(c,doc,"1","100",sec)
+            ir=profit_ir(variables={"cost":"real"},constraints=[C(O("ge",V("cost"),N(0)),assumption="unknown cost")],
+                objective=O("sub",N(100),V("cost")),evidence=[ev],scope="CONDITIONAL",missing=["actual cost"])
+            r=analyze(c,"test","test","budget",ir)
+            self.assertEqual(r["classification"],"INDETERMINATE")
+            self.assertTrue(all(x["replay"]=="MATCH" for x in r["checks"]))
+            c.close()
+    def test_exact_distribution_and_unknown_rejection(self):
+        from core.probability import evaluate
+        r=evaluate([{"probability":"1/2","payout":"0","cost":"0","evidence":["fixture"]},{"probability":"1/2","payout":"2","cost":"0","evidence":["fixture"]}],1)
+        self.assertEqual(r["expected_net"],"0")
+        self.assertEqual(r["loss_probability"],"1/2")
+        with self.assertRaises(ValueError):evaluate([{"probability":"1/2","payout":"2","cost":"0","evidence":["fixture"]}],1)
 if __name__=="__main__":unittest.main()

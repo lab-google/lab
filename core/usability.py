@@ -147,9 +147,15 @@ def commodity(c,run,report):
         comparisons.append((b[0]-a[0],group,a,b))
     checks=[]
     for i,(spread,group,a,b) in enumerate(sorted(comparisons,key=lambda x:x[0],reverse=True)[:10]):
-        kg=z3.Real("kg");difference=z3.Real("historical_difference")
-        s=z3.Solver();s.add(kg==1,difference==kg*q(b[0]-a[0]),difference>0)
-        checks.append(record(c,run,"commodity",str(i),s,"SAT" if spread>0 else "UNSAT",[a[2],b[2]],"historical same-date exact-code average price difference; not executable bids or asks"))
+        from core.decision import V,N,O,S,C,analyze,profit_ir
+        evs=[a[2],b[2]]
+        ir=profit_ir(variables={"kg":"real","cost":"real"},constraints=[
+            C(O("gt",V("kg"),N(0)),assumption="positive hypothetical quantity"),
+            C(O("le",V("kg"),N(min(a[1],b[1]))),evs,"historical turnover ceiling, not actual market capacity"),
+            C(O("ge",V("cost"),N(0)),assumption="unknown logistics, quality, taxes and costs")],
+            objective=O("sub",S(spread,V("kg")),V("cost")),evidence=evs,scope="HISTORICAL",
+            missing=["executable quotes","quality equivalence","actual capacity","logistics and cost"])
+        checks.extend(analyze(c,run,"commodity",str(i),ir)["checks"])
     return {"status":"DIAGNOSTIC_Z3" if checks and all(x["matched"] for x in checks) else "FAILED","valid_rows":valid,"historical_third_party_only":historical,"comparable_groups":len(comparisons),"checks":checks,"missing":"current official data if historical fallback; executable quotes, quality matching, transport, tax and capacity"}
 
 def bank(c,run):
@@ -313,15 +319,12 @@ def procurement(c,run):
                 sec=c.execute("SELECT id,text FROM document_sections WHERE document_id=? AND locator=?",(doc,str(i))).fetchone()
                 if not sec:continue
                 ev=evidence(c,doc,str(i),sec[1],sec[0])
-                revenue,cost=z3.Reals("hypothetical_revenue delivery_cost")
-                # A published budget is NOT a guaranteed payment or necessarily a legal maximum.
-                # In a clearly labelled bounded scenario, unknown cost permits both outcomes.
-                for mode in ("positive","nonpositive"):
-                    s=z3.Solver()
-                    s.add(revenue>=0,revenue<=q(budget),cost>=0)
-                    s.add(revenue>cost if mode=="positive" else revenue<=cost)
-                    checks.append(record(c,run,"procurement",key+":"+str(i)+":"+mode,s,"SAT",[ev],
-                        "hypothetical bid within announced budget; unknown actual costs make profit indeterminate"))
+                from core.decision import V,N,O,C,analyze,profit_ir
+                constraints=[C(O("ge",V("revenue"),N(0)),assumption="nonnegative hypothetical payment"),
+                    C(O("le",V("revenue"),N(budget)),[ev],"scenario bounded by announced budget, not guaranteed award"),
+                    C(O("ge",V("cost"),N(0)),assumption="actual delivery costs unknown and unbounded")]
+                ir=profit_ir(variables={"revenue":"real","cost":"real"},constraints=constraints,objective=O("sub",V("revenue"),V("cost")),evidence=[ev],scope="CONDITIONAL",missing=["award","eligibility","actual delivery cost","payment terms"])
+                checks.extend(analyze(c,run,"procurement",key+":"+str(i),ir)["checks"])
             time.sleep(1)
         except Exception as exc:
             errors.append({"date":str(day),"type":type(exc).__name__})
@@ -378,9 +381,13 @@ def deposit(c,run,report):
     for sec,loc,raw in c.execute("SELECT id,locator,text FROM document_sections WHERE document_id=?",(doc,)):
         row=json.loads(raw);rate=F(row["annual_rate"])
         ev=evidence(c,doc,loc,raw,sec)
-        principal,interest=z3.Reals("principal annual_simple_interest")
-        s=z3.Solver();s.add(principal==10000,interest==principal*q(rate),interest!=q(10000*rate))
-        checks.append(record(c,run,"bank_deposit",row["kind"],s,"UNSAT",[ev],"annual simple-interest illustration at published rate, not guaranteed future deposit yield"))
+        from core.decision import V,N,O,S,C,analyze,profit_ir
+        ir=profit_ir(variables={"principal":"real","cost":"real"},constraints=[
+            C(O("eq",V("principal"),N(10000)),assumption="illustrative 10000 TWD principal"),
+            C(O("ge",V("cost"),N(0)),assumption="unknown withholding and charges")],
+            objective=O("sub",S(rate,V("principal")),V("cost")),evidence=[ev],scope="CONDITIONAL",
+            missing=["actual deposit eligibility","interest convention","future rate","tax and fees"])
+        checks.extend(analyze(c,run,"bank_deposit",row["kind"],ir)["checks"])
     return {"status":"PARTIAL_Z3" if checks and all(x["matched"] for x in checks) else "FAILED","checks":checks,"missing":"actual account eligibility, daily interest convention, future rate, fees and tax"}
 
 def card_notice(c,run):

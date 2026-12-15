@@ -31,19 +31,20 @@ def stock_tax(c,run,report,record,latest):
     # No assumption that these trades were executable or qualified for reduced tax.
     results=[]
     for offset in range(0,len(values),128):
-        subset=values[offset:offset+128];sel=z3.Int("stock");shares=z3.Int("shares")
-        cost=z3.Real("other_cost");net=z3.Real("net")
-        s=z3.Solver();s.set(timeout=10000)
-        s.add(shares>=1,cost>=0,net>0)
-        options=[];evs=[tax["evidence"]]
+        from core.decision import V,N,O,S,C,analyze,profit_ir
+        subset=values[offset:offset+128];evs=[tax["evidence"]];options=[]
         for i,(code,a,b,delta,sec,loc,raw) in enumerate(subset):
             ms,ml,mr=members[code]
             evs.extend([evidence(c,stocks,loc,raw,sec),evidence(c,company,ml,mr,ms)])
-            options.append(z3.And(sel==i,shares*q(a)<=10000,net==shares*q(delta)-cost))
-        s.add(z3.Or(*options))
-        expected="SAT" if any(a<=10000 and d>0 for _,a,_,d,*_ in subset) else "UNSAT"
-        results.append(record(c,run,"stock_tax_join",str(offset//128),s,expected,evs,
-           "historical open-close ordinary tax scenario, other costs nonnegative but unknown, no executable return"))
+            options.append(O("and",O("eq",V("selection"),N(i)),O("le",S(a,V("shares")),N(10000)),
+                O("eq",V("net"),O("sub",S(delta,V("shares")),V("cost")))))
+        ir=profit_ir(variables={"selection":"int","shares":"int","cost":"real","net":"real"},constraints=[
+            C(O("ge",V("shares"),N(1)),assumption="hypothetical positive integer shares"),
+            C(O("ge",V("cost"),N(0)),assumption="actual costs not established"),
+            C(O("or",*options),evs,"historical open-close prices and ordinary sale tax; scenario principal 10000 TWD")],
+            objective=V("net"),evidence=evs,scope="HISTORICAL",
+            missing=["actual execution","trade eligibility","fee schedule","tax exceptions","settlement"])
+        results.extend(analyze(c,run,"stock_tax_join",str(offset//128),ir)["checks"])
     return {"status":"DIAGNOSTIC_Z3" if all(x["matched"] for x in results) else "FAILED",
             "exact_company_market_joins":len(values),"invalid_price_rows":ignored,"checks":results,
             "missing":"actual execution, trade eligibility, fee schedule, tax exceptions, settlement and other costs"}
