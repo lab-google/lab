@@ -6,8 +6,11 @@ from core.action_store import init
 from core.semantic_queue import DDL,enqueue,deterministic_pass,store,run as compile_semantics
 from core.action_proposals import DDL as ACTION_DDL,add,compile_pending
 
+IMPORT_DDL="""CREATE TABLE IF NOT EXISTS semantic_batch_imports(
+ batch_id TEXT PRIMARY KEY,summary TEXT NOT NULL,imported_at TEXT NOT NULL)"""
+
 def setup(c):
-    init(c);c.executescript(DDL);c.executescript(ACTION_DDL)
+    init(c);c.executescript(DDL);c.executescript(ACTION_DDL);c.execute(IMPORT_DDL)
 
 def write(path,obj):
     p=Path(path);p.parent.mkdir(parents=True,exist_ok=True)
@@ -84,19 +87,21 @@ def worker(input_path,output_path):
         write(output_path,{"payload":result,"sha256":digest(result)})
     print("SEMANTIC_WORKER_RESULT",p["slot"],len(rows),sum(r["status"]=="PROPOSED" for r in rows),flush=True)
 
-def merge(db,directory,out,workers):
-    c=connect(db);setup(c);enqueue(c);deterministic_pass(c,limit=100000)
-    attempted=accepted=invalid=missing=failed=actions=0;seen=set();directory=Path(directory)
+def ingest(c,directory,batch_id,workers):
+    if not re.fullmatch(r"(?:[0-9]+|local)-[0-9]+",batch_id) or not 1<=workers<=15:raise ValueError("batch scope")
+    previous=c.execute("SELECT summary FROM semantic_batch_imports WHERE batch_id=?",(batch_id,)).fetchone()
+    if previous:return {**json.loads(previous[0]),"already_imported":True}
+    attempted=accepted=invalid=missing=failed=actions=duplicates=0;seen=set();directory=Path(directory)
     for slot in range(workers):
         inp=envelope(directory/("input-"+str(slot)+".json"));p=inp["payload"]
-        if p["run"]!=run_key() or p["slot"]!=slot:raise ValueError("wrong input scope")
+        if p["run"]!=batch_id or p["slot"]!=slot:raise ValueError("wrong input scope")
         expected={x["section_id"]:x for x in p["items"]}
         attempted+=len(expected)
         path=directory/("output-"+str(slot)+".json")
         if not path.exists():missing+=len(expected);continue
         try:
             packet=envelope(path);v=packet["payload"]
-            if v["run"]!=run_key() or v["slot"]!=slot or v["input_hash"]!=inp["sha256"]:raise ValueError("worker mismatch")
+            if v["run"]!=batch_id or v["slot"]!=slot or v["input_hash"]!=inp["sha256"]:raise ValueError("worker mismatch")
             identity=v["extractor"]
             if not isinstance(identity,str) or len(identity)>240:raise ValueError("extractor")
             returned={}
@@ -113,7 +118,11 @@ def merge(db,directory,out,workers):
               FROM document_sections s JOIN documents d ON d.id=s.document_id
               JOIN sources x ON x.id=d.source_id JOIN semantic_queue q ON q.section_id=s.id
               WHERE s.id=? AND (d.source_id NOT IN ('law','order') OR EXISTS(SELECT 1 FROM laws l WHERE l.latest_document_id=d.id AND l.status='LISTED'))""",(sec,)).fetchone()
-            if not actual or actual[4] is not None or actual[5]!="FETCHED" or actual[6] not in ("MODEL_PENDING","MODEL_RETRY") or actual[0]!=item["document_id"] or actual[3]!=item["document_hash"] or digest(actual[2])!=item["text_hash"] or row["text_hash"]!=item["text_hash"]:
+            if not actual or actual[4] is not None or actual[5]!="FETCHED" or actual[0]!=item["document_id"] or actual[3]!=item["document_hash"] or digest(actual[2])!=item["text_hash"] or row["text_hash"]!=item["text_hash"]:
+                invalid+=1;continue
+            if actual[6] in ("MODEL_PROPOSED","MODEL_FAILED"):
+                duplicates+=1;continue
+            if actual[6] not in ("MODEL_PENDING","MODEL_RETRY"):
                 invalid+=1;continue
             if row.get("status")!="PROPOSED":
                 failed+=1
@@ -132,6 +141,44 @@ def merge(db,directory,out,workers):
             # Invalid model output does not count as fully processed.
             status="MODEL_RETRY" if bad else "MODEL_PROPOSED"
             c.execute("UPDATE semantic_queue SET status=CASE WHEN ?='MODEL_RETRY' AND attempts>=2 THEN 'MODEL_FAILED' ELSE ? END,attempts=attempts+1,updated_at=?,reason=? WHERE section_id=?",(status,status,now(),"invalid candidate" if bad else None,sec))
+    summary={"batch_id":batch_id,"attempted_sections":attempted,"missing_sections":missing,
+        "failed_sections":failed,"invalid_outputs":invalid,"accepted_rule_proposals":accepted,
+        "accepted_action_proposals":actions,"duplicate_or_final_sections":duplicates,
+        "status":"PARTIAL" if missing or failed or invalid else "BATCH_COMPLETE"}
+    c.execute("INSERT INTO semantic_batch_imports VALUES(?,?,?)",(batch_id,canonical(summary),now()))
+    return summary
+
+def ingest_ready(db,directory,out,workers=12):
+    directory=Path(directory);summaries=[];errors=[]
+    dirs=sorted([p for p in directory.iterdir() if p.is_dir() and re.fullmatch(r"[0-9]+-[0-9]+",p.name)]) if directory.exists() else []
+    if not dirs:
+        summary={"status":"NO_READY_BATCH","batches":[],"errors":[]}
+        write(Path(out)/"semantic_import_report.json",summary);return summary
+    c=connect(db);setup(c);enqueue(c);deterministic_pass(c,limit=100000);c.commit()
+    for path in dirs:
+        c.execute("SAVEPOINT batch_ingest")
+        try:
+            marker=path/"complete.json"
+            if marker.exists():
+                ready=read(marker)
+                if ready.get("run")!=path.name or ready.get("workers")!=workers:raise ValueError("completion marker")
+            elif not all((path/("output-"+str(i)+".json")).exists() for i in range(workers)):
+                raise ValueError("batch is not complete")
+            result=ingest(c,path,path.name,workers)
+            c.execute("RELEASE batch_ingest");c.commit();summaries.append(result)
+        except (ValueError,KeyError,TypeError,OSError) as exc:
+            c.execute("ROLLBACK TO batch_ingest");c.execute("RELEASE batch_ingest")
+            errors.append({"batch_id":path.name,"error":type(exc).__name__})
+    check(c);c.commit();c.close()
+    summary={"status":"PARTIAL" if errors or any(r["status"]!="BATCH_COMPLETE" for r in summaries) else "IMPORTED",
+        "batches":summaries,"errors":errors}
+    write(Path(out)/"semantic_import_report.json",summary)
+    print("SEMANTIC_INBOX_RESULT "+canonical(summary),flush=True)
+    return summary
+
+def merge(db,directory,out,workers):
+    c=connect(db);setup(c);enqueue(c);deterministic_pass(c,limit=100000)
+    imported=ingest(c,directory,run_key(),workers)
     from core.usability import record
     compiled=compile_semantics(c,run_key(),record,0)
     proposals=compile_pending(c,limit=500)
@@ -140,10 +187,9 @@ def merge(db,directory,out,workers):
     from core.rehydrate import reload_solver_models
     check(c);c.commit()
     reload=reload_solver_models(c,run_key())
-    summary={"run":run_key(),"attempted_sections":attempted,"missing_sections":missing,"failed_sections":failed,
-      "invalid_outputs":invalid,"accepted_rule_proposals":accepted,"accepted_action_proposals":actions,
+    summary={"run":run_key(),**imported,
       "compiled_candidates":compiled["candidate_count"],"new_action_mappings":proposals["compiled"],
-      "queue":compiled["queue"],"planner":{"status":planner["status"],"actions":planner["action_count"],"domains":planner["domains"],"expired_or_inactive_actions":planner["expired_or_inactive_actions"],"queries":len(planner["queries"])},"model_reload":reload,"status":"PARTIAL" if missing or failed or invalid or reload["status"]!="PASS" else "BATCH_COMPLETE",
+      "queue":compiled["queue"],"planner":{"status":planner["status"],"actions":planner["action_count"],"domains":planner["domains"],"expired_or_inactive_actions":planner["expired_or_inactive_actions"],"queries":len(planner["queries"])},"model_reload":reload,"status":"PARTIAL" if imported["status"]!="BATCH_COMPLETE" or reload["status"]!="PASS" else "BATCH_COMPLETE",
       "scope":"completed batch only; semantic interpretation and full legal applicability not certified"}
     task(c,run_key(),"parallel_semantic_batch",summary["status"],summary);c.commit();c.close()
     write(Path(out)/"semantic_batch_report.json",summary)
@@ -154,8 +200,10 @@ def main():
     a=sub.add_parser("prepare");a.add_argument("--db",default="state/lab.sqlite");a.add_argument("--directory",default="batch");a.add_argument("--workers",type=int,default=12);a.add_argument("--count",type=int,default=8)
     a=sub.add_parser("worker");a.add_argument("--input",required=True);a.add_argument("--output",required=True)
     a=sub.add_parser("merge");a.add_argument("--db",default="state/lab.sqlite");a.add_argument("--directory",default="batch");a.add_argument("--out",default="out");a.add_argument("--workers",type=int,default=12)
+    a=sub.add_parser("ingest-ready");a.add_argument("--db",default="state/lab.sqlite");a.add_argument("--directory",default="batch/inbox");a.add_argument("--out",default="out");a.add_argument("--workers",type=int,default=12)
     a=p.parse_args()
-    if a.cmd=="prepare":prepare(a.db,a.directory,a.workers,a.count)
+    if a.cmd=="ingest-ready":ingest_ready(a.db,a.directory,a.out,a.workers)
+    elif a.cmd=="prepare":prepare(a.db,a.directory,a.workers,a.count)
     elif a.cmd=="worker":worker(a.input,a.output)
     else:merge(a.db,a.directory,a.out,a.workers)
 if __name__=="__main__":main()

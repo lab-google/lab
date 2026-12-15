@@ -529,4 +529,19 @@ class RelaxationTests(unittest.TestCase):
         from core.planner import Action,Limit
         a=Action("a","d",("fixture",),{"cash":F(1)},{"cash":F(2)},F(1),F(1),Limit("a",1,F(1)),closes=0)
         self.assertIsNone(prove_infeasible([a],{"cash":F(10)},"cash",1,0,F(1,100)))
+class SemanticInboxTests(unittest.TestCase):
+    def test_idempotent_completed_batch(self):
+        from core.semantic_batch import setup,ingest,write
+        from core.db import digest
+        with tempfile.TemporaryDirectory() as d:
+            c=connect(Path(d)/"db.sqlite");setup(c)
+            p=Path(d)/"batch";key="123-1"
+            payload={"run":key,"slot":0,"items":[]}
+            write(p/"input-0.json",{"payload":payload,"sha256":digest(payload)})
+            result={"run":key,"slot":0,"input_hash":digest(payload),"extractor":"EMPTY_BATCH","rows":[]}
+            write(p/"output-0.json",{"payload":result,"sha256":digest(result)})
+            self.assertEqual(ingest(c,p,key,1)["status"],"BATCH_COMPLETE")
+            self.assertTrue(ingest(c,p,key,1)["already_imported"])
+            self.assertEqual(c.execute("SELECT count(*) FROM semantic_batch_imports").fetchone()[0],1)
+            c.close()
 if __name__=="__main__":unittest.main()

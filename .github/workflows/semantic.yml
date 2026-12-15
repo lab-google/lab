@@ -8,10 +8,13 @@ on:
         default: 8
   schedule:
     - cron: '0 4 * * *'
-  workflow_run:
-    workflows: ["LAB persistent database"]
-    types: [completed]
+  push:
     branches: [main]
+    paths:
+      - '.github/workflows/semantic.yml'
+      - 'core/semantic_batch.py'
+      - 'core/semantic_queue.py'
+      - 'core/local_semantic_model.py'
 permissions:
   contents: read
 concurrency:
@@ -19,7 +22,6 @@ concurrency:
   cancel-in-progress: false
 jobs:
   prepare:
-    if: github.event_name != 'workflow_run' || ((github.event.workflow_run.conclusion == 'success' || github.event.workflow_run.conclusion == 'failure') && github.event.workflow_run.event == 'push')
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -91,45 +93,24 @@ jobs:
           if test -f "batch/output-$SLOT.json"; then bash semantic_transfer.sh send-output "$SLOT"; fi
       - if: always()
         run: bash storage.sh cleanup
-  merge:
+  finalize:
     needs: [prepare,worker]
     if: always() && !cancelled() && needs.prepare.result == 'success'
-    concurrency:
-      group: lab-persistent-database
-      cancel-in-progress: false
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-      - run: |
-          pip install -r requirements.txt
-          sudo apt-get update -qq && sudo apt-get install -y rclone
-      - name: Restore, merge and verify
+      - run: sudo apt-get update -qq && sudo apt-get install -y rclone
+      - name: Publish immutable completion marker
         env:
           LAB_DRIVE_RCLONE_CONFIG: ${{ secrets.LAB_DRIVE_RCLONE_CONFIG }}
           LAB_DRIVE_FOLDER_ID: ${{ secrets.LAB_DRIVE_FOLDER_ID }}
-          LAB_WORKER_SLOT: merge
+          LAB_WORKER_SLOT: finalize
+          WORKER_RESULT: ${{ needs.worker.result }}
         run: |
           bash storage.sh prepare
-          bash database_store.sh restore
-          for i in $(seq 0 11); do
-              bash semantic_transfer.sh get-input "$i"
-              bash semantic_transfer.sh get-output "$i" || true
-          done
-          python -m core.semantic_batch merge --workers 12
-          COLLECT_OUTCOME=semantic bash storage.sh publish
-          bash database_store.sh publish
-      - name: Batch acceptance
-        run: |
-          python - <<'PY'
-          import json
-          a=json.load(open("out/semantic_batch_report.json"))
-          if a["status"]!="BATCH_COMPLETE":raise SystemExit("Incomplete semantic batch; missing and failed tasks remain queued")
-          PY
+          bash semantic_transfer.sh complete "$WORKER_RESULT"
       - if: always()
         run: bash storage.sh cleanup

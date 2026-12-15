@@ -244,6 +244,8 @@ def main():
     c=connect(a.db);before=counts(c);report={}
     from core.changes import snapshot,finish,coverage as semantic_coverage
     observed_before=snapshot(c)
+    if (OUT/"semantic_import_report.json").exists():
+        report["semantic_batch_import"]=json.loads((OUT/"semantic_import_report.json").read_text(encoding="utf-8"))
     with cf.ThreadPoolExecutor(max_workers=4) as pool:
         jobs={key:pool.submit(fetch,url) for key,url in URLS.items()}
         for key,job in jobs.items():

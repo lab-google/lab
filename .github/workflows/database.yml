@@ -12,9 +12,14 @@ on:
       - 'core/**'
       - 'test_core.py'
       - 'database_store.sh'
+      - 'semantic_transfer.sh'
       - '.github/workflows/database.yml'
   schedule:
     - cron: '0 22 * * *'
+  workflow_run:
+    workflows: ["LAB parallel semantic extraction"]
+    types: [completed]
+    branches: [main]
 permissions:
   contents: read
   actions: read
@@ -23,6 +28,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   database:
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.head_repository.full_name == github.repository
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -66,6 +72,14 @@ jobs:
         run: |
           bash storage.sh prepare
           bash database_store.sh restore
+      - name: Recover completed private semantic batches
+        env:
+          LAB_DRIVE_FOLDER_ID: ${{ secrets.LAB_DRIVE_FOLDER_ID }}
+        run: |
+          if test -s state/lab.sqlite; then
+            bash semantic_transfer.sh collect-ready
+            python -m core.semantic_batch ingest-ready
+          fi
       - name: Install optional local semantic model runtime
         if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.semantic_limit > 0)
         run: |
