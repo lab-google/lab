@@ -35,6 +35,8 @@ URLS={
  "bank_deposit":"https://rate.bot.com.tw/twd?Lang=zh-TW",
  "bank_deposit_en":"https://rate.bot.com.tw/twd?Lang=en-US",
  "bank_deposit_dated":dated_url(),
+ "bank_deposit_cbc":"https://www.cbc.gov.tw/public/data/OpenData/Rate.csv",
+ "procurement_sme":"https://pms.sme.gov.tw/PMSApi/v2/ODT/OPN",
  "commodity_historical":"https://trionnemesis.github.io/tw-agri-copilot/taipei/index.html",
  "commodity_page":"https://data.moa.gov.tw/open_search.aspx?id=037",
  "commodity_csv":"https://data.moa.gov.tw/Service/OpenData/FromM/FarmTransData.aspx?FOTT=CSV&IsTransData=1&UnitId=037",
@@ -132,11 +134,17 @@ def index(c,key,raw,h):
         if new:
             for item in result["observations"]:section(c,doc,item["game"]+":"+item["issue"],canonical(item))
         return dict(result,raw_sha256=h,semantic_rules=0)
-    if key in ("stock","stock_company","commodity","commodity_csv","commodity_page","commodity_historical","bank_deposit","bank_deposit_en","bank_deposit_dated","futures_day","options_day"):
+    if key in ("stock","stock_company","commodity","commodity_csv","commodity_page","commodity_historical","bank_deposit","bank_deposit_en","bank_deposit_dated","bank_deposit_cbc","procurement_sme","futures_day","options_day"):
         if key=="commodity_historical":
             rows=historical_crop(raw)
         elif key in ("bank_deposit","bank_deposit_en","bank_deposit_dated"):
             rows=deposit_rows(raw)
+        elif key=="bank_deposit_cbc":
+            from core.official_finance import parse
+            rows=parse(raw)
+        elif key=="procurement_sme":
+            from core.official_procurement import rows_from
+            rows=rows_from(decode_json(raw))
         elif key=="commodity_page":
             rows=crop_parse(raw)
         elif key=="commodity_csv":
@@ -243,7 +251,7 @@ def main():
             try:
                 raw,h=job.result()
                 with c:
-                    source(c,key,URLS[key],key,license="OGDL-1.0" if key in ("law","order","government") else None)
+                    source(c,key,URLS[key],key,license="OGDL-1.0" if key in ("law","order","government","bank_deposit_cbc","procurement_sme") else None)
                     result=laws(c,key,raw,h) if key in ("law","order") else index(c,key,raw,h)
                     task(c,run,key,result["status"],result)
                 report[key]=result

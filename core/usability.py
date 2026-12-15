@@ -330,7 +330,7 @@ def procurement(c,run):
             status=getattr(getattr(exc,"response",None),"status_code",None)
             errors.append({"date":str(day),"type":type(exc).__name__,"http_status":status})
             source(c,key,url,"procurement","FAILED")
-            if getattr(getattr(exc,"response",None),"status_code",None)==429:break
+            if status in (403,429):break
     return {"status":"PARTIAL_Z3" if checks and all(x["matched"] for x in checks) else "FAILED","rows":rows_seen,"budget_rows":usable,"checks":checks,"errors":errors,"missing":"official detail, verified open deadline, award eligibility, delivery cost, actual payment"}
 
 def explicit_terms(c,run,domain,source_key,pattern,predicates):
@@ -377,7 +377,7 @@ def futures(c,run,report):
 
 
 def deposit(c,run,report):
-    keys=[k for k in ("bank_deposit","bank_deposit_en","bank_deposit_dated") if report.get(k,{}).get("status")=="OBSERVED"]
+    keys=[k for k in ("bank_deposit","bank_deposit_en","bank_deposit_dated","bank_deposit_cbc") if report.get(k,{}).get("status")=="OBSERVED"]
     if not keys:return {"status":"FAILED","missing":"deposit quote rows in language and dated official versions"}
     from datetime import datetime
     from zoneinfo import ZoneInfo
@@ -388,7 +388,8 @@ def deposit(c,run,report):
         for sec,loc,raw in c.execute("SELECT id,locator,text FROM document_sections WHERE document_id=?",(d,)):
             row=json.loads(raw)
             if row.get("quoted_date")!=today:continue
-            candidates.setdefault(row["kind"],[]).append((key,d,sec,loc,raw,row))
+            identity=(row.get("bank_code","004"),row["kind"],row.get("rate_mode","unspecified"))
+            candidates.setdefault(identity,[]).append((key,d,sec,loc,raw,row))
     checks=[];conflicts=[]
     for kind,items in candidates.items():
         if len({i[5]["annual_rate"] for i in items})!=1:
@@ -402,7 +403,7 @@ def deposit(c,run,report):
             C(O("ge",V("cost"),N(0)),assumption="unknown withholding and charges")],
             objective=O("sub",S(rate,V("principal")),V("cost")),evidence=[ev],scope="CONDITIONAL",
             missing=["actual deposit eligibility","interest convention","future rate","tax and fees"])
-        checks.extend(analyze(c,run,"bank_deposit",row["kind"],ir)["checks"])
+        checks.extend(analyze(c,run,"bank_deposit",":".join(kind),ir)["checks"])
     return {"status":"PARTIAL_Z3" if checks and not conflicts and all(x["matched"] for x in checks) else "FAILED","checks":checks,"sources":keys,"conflicts":conflicts,"quoted_date":today,"missing":"actual account eligibility, daily interest convention, future rate, fees and tax"}
 
 def card_notice(c,run):
@@ -450,6 +451,12 @@ def audit(c,run,report):
         result["bank"]={"status":"FAILED","error":type(e).__name__};result["fx"]={"status":"FAILED","error":type(e).__name__}
     try:result["procurement"]=procurement(c,run)
     except Exception as e:result["procurement"]={"status":"FAILED","error":type(e).__name__}
+    from core.official_procurement import evaluate as official_procurement
+    try:official=official_procurement(c,run,report,latest)
+    except (ValueError,KeyError,TypeError) as e:official={"status":"FAILED","error":type(e).__name__,"missing":"official notice schema or data"}
+    result["procurement"]["official_agency_source"]=official
+    if result["procurement"]["status"]=="FAILED" and official["status"]=="PARTIAL_Z3":
+        result["procurement"]={"status":"PARTIAL_Z3","official_agency_source":official,"legacy_source_failure":result["procurement"],"missing":"nationwide coverage, official full tender terms, verified eligibility, costs and award"}
     result["points"]=explicit_terms(c,run,"points","points_terms",r"不得轉讓於任何人，且兌換人不得要求本公司將積點折換現金或其他非回饋項目之給付",["transfer_to_another_person","cash_redemption_request"])
     result["payment"]=explicit_terms(c,run,"payment","payment_law",r"對於以信用卡儲值之款項，限供代理收付實質交易款項使用，不得進\s*行國內外小額匯兌、提領、借貸款項及繳納信用卡帳款",["credit_funded_withdrawal","credit_funded_remittance","credit_funded_lending","credit_funded_card_payment"])
     result["credit_card"]=card_notice(c,run)

@@ -467,4 +467,17 @@ class CrossDomainSearchTests(unittest.TestCase):
         x=maximize_cents([a,b],{"cash":10},"cash",2,0,strict=False,min_domains=2,min_sources=3,source_groups=source_groups)
         self.assertEqual(x["lower_gain"],"1")
         self.assertTrue(x["cent_optimal"])
+class OfficialDataAdaptersTests(unittest.TestCase):
+    def test_central_bank_standard_deposit_only(self):
+        from core.official_finance import parse
+        t="0資料日期,1金融機構代號,2金融機構名稱,4牌告利率名稱,8額度代碼,10生效日期,12固定利率(2位整數/3位小數),13機動利率(2位整數/3位小數)\n1151215,004,臺灣銀行,活期存款,00,1151201,,0.705\n1151215,004,臺灣銀行,活期存款,03,1151201,,0.900\n"
+        r=parse(t.encode("utf-8-sig"))
+        self.assertEqual(len(r),1)
+        self.assertEqual(r[0]["annual_rate"],"141/20000")
+        self.assertEqual(r[0]["quoted_date"],"2026-12-15")
+    def test_official_tender_dates_and_budget(self):
+        from core.official_procurement import rows_from
+        rows=rows_from([{"案號":"x","計畫名稱":"測試","公告日期-起":"2026-12-14","公告日期-迄":"2026-12-20","本年度預計金額":"100,000"}])
+        self.assertEqual(rows[0]["planned_amount_twd"],100000)
+        with self.assertRaises(ValueError):rows_from([{"案號":"x","金額":100}])
 if __name__=="__main__":unittest.main()
