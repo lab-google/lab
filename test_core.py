@@ -426,4 +426,13 @@ class EvidenceSearchTests(unittest.TestCase):
             update_index(c)
             self.assertEqual(search(c,"回饋上限"),[])
             c.close()
+class DatedDepositSourceTests(unittest.TestCase):
+    def test_decoding_and_diagnostics(self):
+        from core.deposit_source import parse,inspect,dated_url
+        from datetime import date
+        page="<html><head><title>臺灣銀行牌告利率</title></head><body><p>掛牌日期：2026/12/15</p><table><tr><th>活期存款利率</th><td>0.705</td></tr></table></body></html>"
+        self.assertEqual(parse(page.encode("utf-8"))[0]["annual_rate"],"141/20000")
+        self.assertEqual(parse(page.encode("cp950"))[0]["quoted_date"],"2026-12-15")
+        self.assertTrue(inspect(page.encode("utf-8"))["has_quote_label"])
+        self.assertEqual(dated_url(date(2026,12,15)),"https://rate.bot.com.tw/twd/2026-12-15?Lang=zh-TW")
 if __name__=="__main__":unittest.main()

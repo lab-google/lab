@@ -36,6 +36,8 @@ def deposit_rows(raw):
     soup=BeautifulSoup(raw,"html.parser");text=" ".join(soup.stripped_strings)
     import unicodedata
     normalized=re.sub(r"[\s\u200b\ufeff]+","",unicodedata.normalize("NFKC",text))
+    # Date labels and values may be separate DOM nodes; use the visible text
+    # after the label, never the historical query form input or system date.
     candidates=set()
     for m in re.finditer(r"(?:QuotedDate|QuotedTime|掛牌日期|掛牌時間|牌告日期)[：:]?(?:(?:西元|民國))?(\d{2,4})[/\.年-](\d{1,2})[/\.月-](\d{1,2})(?:日)?",normalized,re.I):
         year,month,day=map(int,m.groups())

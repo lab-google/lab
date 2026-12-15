@@ -327,7 +327,8 @@ def procurement(c,run):
                 checks.extend(analyze(c,run,"procurement",key+":"+str(i),ir)["checks"])
             time.sleep(1)
         except Exception as exc:
-            errors.append({"date":str(day),"type":type(exc).__name__})
+            status=getattr(getattr(exc,"response",None),"status_code",None)
+            errors.append({"date":str(day),"type":type(exc).__name__,"http_status":status})
             source(c,key,url,"procurement","FAILED")
             if getattr(getattr(exc,"response",None),"status_code",None)==429:break
     return {"status":"PARTIAL_Z3" if checks and all(x["matched"] for x in checks) else "FAILED","rows":rows_seen,"budget_rows":usable,"checks":checks,"errors":errors,"missing":"official detail, verified open deadline, award eligibility, delivery cost, actual payment"}
@@ -376,8 +377,8 @@ def futures(c,run,report):
 
 
 def deposit(c,run,report):
-    keys=[k for k in ("bank_deposit","bank_deposit_en") if report.get(k,{}).get("status")=="OBSERVED"]
-    if not keys:return {"status":"FAILED","missing":"deposit quote rows in both language versions"}
+    keys=[k for k in ("bank_deposit","bank_deposit_en","bank_deposit_dated") if report.get(k,{}).get("status")=="OBSERVED"]
+    if not keys:return {"status":"FAILED","missing":"deposit quote rows in language and dated official versions"}
     from datetime import datetime
     from zoneinfo import ZoneInfo
     today=datetime.now(ZoneInfo("Asia/Taipei")).date().isoformat()

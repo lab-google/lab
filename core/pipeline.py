@@ -7,7 +7,8 @@ from core.db import *
 from core.ir import Rule,solve
 from core.policy import extract_from_corpus
 from core.usability import audit,crop_parse
-from core.fallback_sources import historical_crop,deposit_rows
+from core.fallback_sources import historical_crop
+from core.deposit_source import dated_url,parse as deposit_rows,inspect as inspect_deposit
 from core.rehydrate import market_rules,reload_solver_models
 
 OUT=Path("out")
@@ -33,6 +34,7 @@ URLS={
  "credit_notice":"https://event.esunbank.com.tw/credit/notice/index.html",
  "bank_deposit":"https://rate.bot.com.tw/twd?Lang=zh-TW",
  "bank_deposit_en":"https://rate.bot.com.tw/twd?Lang=en-US",
+ "bank_deposit_dated":dated_url(),
  "commodity_historical":"https://trionnemesis.github.io/tw-agri-copilot/taipei/index.html",
  "commodity_page":"https://data.moa.gov.tw/open_search.aspx?id=037",
  "commodity_csv":"https://data.moa.gov.tw/Service/OpenData/FromM/FarmTransData.aspx?FOTT=CSV&IsTransData=1&UnitId=037",
@@ -130,10 +132,10 @@ def index(c,key,raw,h):
         if new:
             for item in result["observations"]:section(c,doc,item["game"]+":"+item["issue"],canonical(item))
         return dict(result,raw_sha256=h,semantic_rules=0)
-    if key in ("stock","stock_company","commodity","commodity_csv","commodity_page","commodity_historical","bank_deposit","bank_deposit_en","futures_day","options_day"):
+    if key in ("stock","stock_company","commodity","commodity_csv","commodity_page","commodity_historical","bank_deposit","bank_deposit_en","bank_deposit_dated","futures_day","options_day"):
         if key=="commodity_historical":
             rows=historical_crop(raw)
-        elif key in ("bank_deposit","bank_deposit_en"):
+        elif key in ("bank_deposit","bank_deposit_en","bank_deposit_dated"):
             rows=deposit_rows(raw)
         elif key=="commodity_page":
             rows=crop_parse(raw)
@@ -237,6 +239,7 @@ def main():
     with cf.ThreadPoolExecutor(max_workers=4) as pool:
         jobs={key:pool.submit(fetch,url) for key,url in URLS.items()}
         for key,job in jobs.items():
+            raw=h=None
             try:
                 raw,h=job.result()
                 with c:
@@ -245,9 +248,13 @@ def main():
                     task(c,run,key,result["status"],result)
                 report[key]=result
             except Exception as e:
+                info=failure_info(e)
+                if h is not None:info["raw_sha256"]=h
+                if raw is not None and key.startswith("bank_deposit"):
+                    info["response_diagnostic"]=inspect_deposit(raw)
                 with c:
-                    source(c,key,URLS[key],key,"FAILED");task(c,run,key,"FAILED",failure_info(e))
-                report[key]={"status":"FAILED",**failure_info(e)}
+                    source(c,key,URLS[key],key,"FAILED");task(c,run,key,"FAILED",info)
+                report[key]={"status":"FAILED",**info}
     with c:
         report["policy"]=extract_from_corpus(c,run)
     from core.action_store import init as init_action_store
