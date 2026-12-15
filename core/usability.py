@@ -347,9 +347,10 @@ def explicit_terms(c,run,domain,source_key,pattern,predicates):
     return {"status":"PARTIAL_Z3" if all(x["matched"] for x in checks) else "FAILED","checks":checks,"missing":"full contract and current qualification, exact costs and all exceptions"}
 
 def futures(c,run,report):
-    from core.taifex_observations import evaluate
+    from core.taifex_observations import evaluate,evaluate_option_pairs
     from core.taifex_public_costs import evaluate as evaluate_costs
     history=evaluate(c,run,report,record,latest)
+    history["dated_option_pairs"]=evaluate_option_pairs(c,run,report,record,latest)
     history["published_cost_inputs"]=evaluate_costs(c,run,report,record,latest)
     from core.taifex_contract_links import evaluate as evaluate_links
     history["dated_margin_reference"]=evaluate_links(c,run,report,history["published_cost_inputs"],record,latest)

@@ -54,3 +54,28 @@ class TaifexObservations(unittest.TestCase):
         bad,_=self.evaluate_rows(bad=True)
         self.assertEqual(bad["status"],"FAILED")
         self.assertEqual(bad["sources"]["options_day"]["out_of_range_rows"],1)
+
+    def test_options_pair_only_same_session_series_strike_and_valid_traded_close(self):
+        from core.taifex_observations import evaluate_option_pairs
+        from core.usability import latest,record
+        base={"Contract":"TXO","StrikePrice":"20,000","CallPut":"買權",
+              "ContractMonth(Week)":"202612W4","TradingHalt":""}
+        row=lambda **c:observed_row("options_day",**{**base,**c})
+        data=[row(),row(CallPut="賣權",StrikePrice="20000.0",Close="3"),
+              row(StrikePrice="21000"),row(StrikePrice="21000",CallPut="賣權",TradingSession="盤後"),
+              row(StrikePrice="22000"),row(StrikePrice="22000",CallPut="賣權",**{"ContractMonth(Week)":"202612"}),
+              row(StrikePrice="23000"),row(StrikePrice="23000",CallPut="賣權",TradingHalt="暫停"),
+              row(StrikePrice="24000"),row(StrikePrice="24000",CallPut="賣權",Volume="0"),
+              row(StrikePrice="25000"),row(StrikePrice="25000",Close="3"),row(StrikePrice="25000",CallPut="賣權")]
+        with TemporaryDirectory() as tmp:
+            p=Path(tmp)/"option.sqlite"
+            with connect(p) as c:
+                source(c,"options_day","https://openapi.taifex.com.tw/","derivatives")
+                doc,_=document(c,"options_day","snapshot",data,digest(data))
+                for i,x in enumerate(data):section(c,doc,str(i),canonical(x))
+                actual=evaluate_option_pairs(c,"options",{"options_day":{"status":"OBSERVED"}},record,latest)
+                self.assertEqual((actual["status"],actual["pairs"],actual["sessions"]),("DIAGNOSTIC_Z3",1,{"一般":1}))
+                self.assertEqual(actual["counts"]["conflicting_keys"],1)
+                self.assertTrue(all(x["matched"] and not x["executable_profit"] and len(x["evidence"])==2 for x in actual["checks"]))
+            with connect(p) as reopened:
+                self.assertEqual(reload_solver_models(reopened,"options")["reloaded"],2)

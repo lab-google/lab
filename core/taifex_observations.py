@@ -89,3 +89,71 @@ def evaluate(c, run, report, record, latest):
             "rejected_rows":sum(x.get("rejected_rows",0) for x in sources.values()),
             "sources":sources,"checks":checks,
             "missing":"contract specs, live executable quotes, margin, fees, expiry and settlement"}
+
+
+def option_identity(row):
+    dt,session,volume,prices=parse(row,"options_day")
+    code=row["Contract"]
+    expiry=row["ContractMonth(Week)"]
+    match=re.fullmatch(r"([0-9]{4})(0[1-9]|1[0-2])(?:[WF][1-5])?",expiry)
+    strike=optional_price(row["StrikePrice"])
+    right={"買權":"CALL","賣權":"PUT"}.get(row["CallPut"])
+    if not match or not re.fullmatch(r"[A-Z0-9]{2,16}",code) or strike is None or strike<=0 or not right:
+        raise ValueError("unrecognized option identity")
+    halt=row.get("TradingHalt")
+    tradable=halt in ("","-","--") and volume>0 and all(p is not None for p in prices)
+    if tradable:
+        opening,closing,high,low=prices
+        tradable=low<=opening<=high and low<=closing<=high and low>=0
+    return (dt.isoformat(),session,code,expiry,str(strike)),right,(volume,prices,tradable)
+
+
+def evaluate_option_pairs(c,run,report,record,latest):
+    """Pair historical close observations, never a synchronous executable quote."""
+    if report.get("options_day",{}).get("status")!="OBSERVED":
+        return {"status":"SOURCE_UNAVAILABLE","pairs":0,"checks":[]}
+    doc=latest(c,"options_day")
+    if doc is None:return {"status":"SOURCE_UNAVAILABLE","pairs":0,"checks":[]}
+    grouped={};counts=Counter()
+    for sec,loc,raw in c.execute("SELECT id,locator,text FROM document_sections WHERE document_id=? ORDER BY locator",(doc,)):
+        try:
+            key,right,observed=option_identity(json.loads(raw))
+        except (ValueError,KeyError,TypeError,ZeroDivisionError):
+            counts["rejected_identity_rows"]+=1
+            continue
+        counts["typed_rows"]+=1
+        grouped.setdefault(key,{}).setdefault(right,[]).append((observed,sec,loc,raw))
+    from core.db import evidence
+    pairs=[]
+    for key,sides in sorted(grouped.items()):
+        if any(len({x[0] for x in bucket})>1 for bucket in sides.values()):
+            counts["conflicting_keys"]+=1
+            continue
+        if set(sides)!={"CALL","PUT"} or not all(bucket[0][0][2] for bucket in sides.values()):
+            counts["one_or_no_traded_side"]+=1
+            continue
+        call,put=(sides[x][0] for x in ("CALL","PUT"))
+        pairs.append((key,call[0][1][1],put[0][1][1],
+                      [evidence(c,doc,x[2],x[3],x[1]) for x in (call,put)]))
+    checks=[]
+    for offset in range(0,len(pairs),64):
+        batch=pairs[offset:offset+64]
+        selected=z3.Int("selected_pair")
+        key=z3.String("observed_contract_date_session_expiry_strike")
+        call,put,diff=z3.Reals("call_close put_close close_difference")
+        predicates=[];refs=[]
+        for i,(identity,cprice,pprice,ev) in enumerate(batch):
+            refs.extend(ev)
+            predicates.append(z3.And(selected==i,key==z3.StringVal("|".join(identity)),
+                                      call==z3.RealVal(str(cprice)),put==z3.RealVal(str(pprice))))
+        for label,condition,expected in (
+            ("observed_pair",z3.BoolVal(True),"SAT"),
+            ("wrong_close_difference",z3.Or(*[z3.And(selected==i,diff!=z3.RealVal(str(a-b)))
+                                                     for i,(_,a,b,_) in enumerate(batch)]),"UNSAT")):
+            s=z3.Solver();s.set(timeout=10000);s.add(z3.Or(*predicates),diff==call-put,condition)
+            checks.append(record(c,run,"taifex_option_pairs",f"{offset}:{label}",s,expected,refs,
+                "Historical same identity and session, two traded closes; no synchronized quote or net return"))
+    return {"status":"DIAGNOSTIC_Z3" if checks and all(x["matched"] for x in checks) else
+            "FAILED" if checks else "INVENTORY_ONLY",
+            "pairs":len(pairs),"counts":dict(counts),"sessions":dict(Counter(k[1] for k,_,_,_ in pairs)),
+            "dates":sorted({k[0] for k,_,_,_ in pairs}),"checks":checks}
