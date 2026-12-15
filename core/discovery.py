@@ -84,7 +84,7 @@ def fetch_discovered(c,run,out,limit=6):
             if not rows or not all(isinstance(x,dict) and x for x in rows):raise ValueError("UNKNOWN_SCHEMA")
             # Complete raw snapshot retained. Index at most 1,000 rows per new schema;
             # coverage is explicitly bounded and not a semantic conversion.
-            doc,new=document(c,sid,"discovered_snapshot",h,h,{"rows":len(rows),"indexed_rows":min(len(rows),1000)})
+            doc,new=document(c,sid,"discovered_snapshot",h,h,{"rows":len(rows),"indexed_rows":min(len(rows),1000),"source_url":url})
             if new:
                 for i,row in enumerate(rows[:1000]):section(c,doc,str(i),canonical(row))
             c.execute("UPDATE sources SET status='DISCOVERY_PARSED',updated_at=? WHERE id=?",(now(),sid))

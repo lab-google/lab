@@ -178,25 +178,20 @@ def local_model_pass(c,limit=0):
 def run(c,run_id,record,model_limit=0):
     from core.action_proposals import DDL as ACTION_PROPOSAL_DDL
     c.executescript(DDL);c.executescript(ACTION_PROPOSAL_DDL);queued=enqueue(c);d=deterministic_pass(c);backfill=refresh_literal_scan(c);m=local_model_pass(c,model_limit)
-    rows=c.execute("""SELECT p.id,p.payload,p.evidence_id,s.text FROM semantic_candidates p
-       JOIN document_sections s ON s.id=p.section_id JOIN documents d ON d.id=s.document_id
-       WHERE d.system_to IS NULL AND EXISTS(SELECT 1 FROM sources x WHERE x.id=d.source_id AND x.status='FETCHED') AND (d.source_id NOT IN ('law','order') OR EXISTS(SELECT 1 FROM laws l WHERE l.latest_document_id=d.id AND l.status='LISTED')) ORDER BY p.id""").fetchall()
-    checks=[];rejected=0
+    from core.semantic_ir import sync,compile_ir
+    rows,inventory=sync(c)
+    checks=[];rejected=inventory["rejected"]
     for offset in range(0,len(rows),128):
         assertions=[];violations=[];evs=[]
-        for rid,raw,ev,text in rows[offset:offset+128]:
-            try:
-                obj=json.loads(raw);original={k:v for k,v in obj.items() if k not in ("offset","status","reviewed")}
-                validate(original,text)
-                a,g,p=compile_candidate(obj,"p_"+str(len(assertions)))
-                assertions.append(a);violations.append(z3.And(g,z3.Not(p)));evs.append(ev)
-            except (ValueError,KeyError,ZeroDivisionError):rejected+=1
+        for rid,obj,ev in rows[offset:offset+128]:
+            a,g,p=compile_ir(obj,"p_"+str(len(assertions)))
+            assertions.append(a);violations.append(z3.And(g,z3.Not(p)));evs.append(ev)
         if not assertions:continue
         s=z3.Solver();s.set(timeout=10000);s.add(*assertions,z3.Or(*violations))
-        checks.append(record(c,run_id,"semantic_proposals",str(offset//128),s,"UNSAT",evs,"guarded candidate compilation only; no applicability or legal accuracy certified"))
+        checks.append(record(c,run_id,"semantic_proposals",str(offset//128),s,"UNSAT",evs,"persisted guarded predicate compilation; applicability not certified"))
     status_counts=dict(c.execute("SELECT status,count(*) FROM semantic_queue GROUP BY status"))
     result={"status":"PARTIAL_Z3" if checks and not rejected and all(x["matched"] for x in checks) else "FAILED","new_queue":queued,
-            "deterministic":d,"literal_backfill":backfill,"local_model":m,"queue":status_counts,"candidate_count":len(rows),"rejected":rejected,"checks":checks,
+            "deterministic":d,"literal_backfill":backfill,"local_model":m,"queue":status_counts,"candidate_count":len(rows),"predicate_inventory":inventory,"rejected":rejected,"checks":checks,
             "missing":"reviewed semantic applicability, full exceptions and complete real action mapping"}
     task(c,run_id,"semantic_extraction","INCOMPLETE",result)
     return result

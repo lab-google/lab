@@ -38,6 +38,8 @@ def summarize(report):
         "acceptance_failures": failures(report),
         "statutory_references": sources.get("statute_references", {}),
         "statutory_rule_links": sources.get("statutory_rule_links", {}),
+        "catalog_versions": sources.get("government", {}).get("dataset_versions", {}),
+        "semantic_predicates": sources.get("semantic_extraction", {}).get("predicate_inventory", {}),
         "full_report": "out/database_report.json",
     }
 

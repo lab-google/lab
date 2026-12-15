@@ -104,7 +104,7 @@ def add_link(c,sid,domain,base,url,title):
     return True
 
 def parse(c,sid,domain,url,raw,mime,h):
-    doc,new=document(c,sid,"public_snapshot",h,h,{"mime":mime,"final_url":url})
+    doc,new=document(c,sid,"public_snapshot",h,h,{"mime":mime,"final_url":url,"source_url":url})
     if raw[:4]==b"%PDF":
         from pypdf import PdfReader
         pdf=PdfReader(io.BytesIO(raw))

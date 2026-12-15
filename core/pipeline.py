@@ -122,7 +122,10 @@ def index(c,key,raw,h):
     if key=="government":
         rows=list(csv.DictReader(io.StringIO(raw.decode("utf-8-sig"))))
         if not rows or not any("http" in str(v) for v in rows[0].values()):raise ValueError("unknown catalog")
-        doc,new=document(c,key,"catalog",h,h,{"rows":len(rows)})
+        from core.catalog_versions import update as catalog_update
+        version_report=catalog_update(c,rows,h)
+        doc,new=document(c,key,"catalog",h,h,{"rows":len(rows),"source_url":URLS[key]})
+        if new:section(c,doc,"catalog_summary",canonical({"rows":len(rows),"datasets":version_report["datasets"]}))
         links=0
         for row in rows:
             title=next((v for k,v in row.items() if k and ("名稱" in k or "name" in k.lower())),None)
@@ -130,17 +133,17 @@ def index(c,key,raw,h):
                 if not isinstance(v,str):continue
                 for url in re.findall(r"https?://[^\s,;\"<>]+",v):
                     c.execute("INSERT INTO source_links VALUES(?,?,?,?,?) ON CONFLICT(source_id,url) DO UPDATE SET last_seen=excluded.last_seen",(key,url,title,now(),now()));links+=1
-        return {"status":"INDEXED","rows":len(rows),"links_observed":links,"new_version":new,"raw_sha256":h}
+        return {"status":"INDEXED","rows":len(rows),"links_observed":links,"new_version":new,"raw_sha256":h,"dataset_versions":version_report}
     if key=="lottery":
         from core.lottery import parse
-        result=parse(raw);doc,new=document(c,key,"draws",h,h,{"status":result["status"]})
+        result=parse(raw);doc,new=document(c,key,"draws",h,h,{"status":result["status"],"source_url":URLS[key]})
         if new:
             for item in result["observations"]:section(c,doc,item["game"]+":"+item["issue"],canonical(item))
         return dict(result,raw_sha256=h,semantic_rules=0)
     if key in PROCUREMENT_HISTORY_URLS:
         from core.procurement_history import parse,CATALOG
         rows=parse(raw,key)
-        doc,new=document(c,key,"snapshot",h,h,{"rows":len(rows),"catalog":CATALOG[key]})
+        doc,new=document(c,key,"snapshot",h,h,{"rows":len(rows),"catalog":CATALOG[key],"source_url":URLS[key]})
         if new:
             for i,row in enumerate(rows):section(c,doc,str(i),canonical(row))
         return {"status":"OBSERVED","rows":len(rows),"raw_sha256":h,"semantic_rules":0}
@@ -163,7 +166,7 @@ def index(c,key,raw,h):
         else:
             obj=decode_json(raw);rows=obj if isinstance(obj,list) else obj.get("Data",obj.get("data",[]))
         if not isinstance(rows,list) or not rows:raise ValueError("unknown observation schema")
-        metadata={"rows":len(rows)}
+        metadata={"rows":len(rows),"source_url":URLS[key]}
         if key in ("bank_deposit_cbc","procurement_sme"):
             # These stable official URLs directly serve the indexed snapshot, not a directory.
             metadata["source_url"]=URLS[key]
@@ -174,7 +177,7 @@ def index(c,key,raw,h):
     from bs4 import BeautifulSoup
     soup=BeautifulSoup(raw,"html.parser");t=" ".join(soup.stripped_strings)
     if len(t)<50:raise ValueError("insufficient text")
-    doc,new=document(c,key,"entry",h,h,{"title":soup.title.get_text(strip=True) if soup.title else None})
+    doc,new=document(c,key,"entry",h,h,{"title":soup.title.get_text(strip=True) if soup.title else None,"source_url":URLS[key]})
     if new:section(c,doc,"body",t)
     return {"status":"FETCHED_ENTRY_ONLY","characters":len(t),"raw_sha256":h,"semantic_rules":0}
 
