@@ -36,30 +36,28 @@ def evaluate(c,run,report,latest):
     doc=latest(c,"procurement_sme");today=datetime.now(ZoneInfo("Asia/Taipei")).date().isoformat()
     if not doc:
         return {"status":"FAILED","missing":"current official source snapshot"}
-    rows=[];active=0;stored=0;checks=[]
+    rows=[];historical=[];active=0;stored=0;checks=[];historical_checks=[]
     for sec,loc,raw in c.execute("SELECT id,locator,text FROM document_sections WHERE document_id=?",(doc,)):
         r=json.loads(raw);stored+=1
-        if not r["start"]<=today<=r["end"]:continue
-        active+=1
-        ev=evidence(c,doc,loc,raw,sec);rows.append((r,ev))
+        ev=evidence(c,doc,loc,raw,sec)
+        if r["start"]<=today<=r["end"]:
+            active+=1;rows.append((r,ev))
+        elif r["end"]<today:historical.append((r,ev))
     if not stored:
         return {"status":"FAILED","missing":"parseable official notice rows"}
-    if not active:
-        return {"status":"INVENTORY_ONLY","notices":stored,"active_notices":0,"checks":[],
-                "coverage_date":today,"scope":"SME agency only; no notice within its published date window",
-                "missing":"no in-window notice to model; this does not establish nationwide tender availability"}
     # Every active notice enters one bounded disjunctive model, not only a
     # preselected top budget. Full cost remains symbolic and unconstrained above.
-    for offset in range(0,len(rows),128):
-        batch=rows[offset:offset+128];evs=[ev for _,ev in batch]
+    for scope,items,dest in (("CONDITIONAL",rows,checks),("HISTORICAL",historical,historical_checks)):
+      for offset in range(0,len(items),128):
+        batch=items[offset:offset+128];evs=[ev for _,ev in batch]
         options=[O("and",O("eq",V("selection"),N(i)),O("le",V("revenue"),N(r["planned_amount_twd"]))) for i,(r,ev) in enumerate(batch)]
         ir=profit_ir(variables={"selection":"int","revenue":"real","cost":"real"},constraints=[
           C(O("or",*options),evs,"hypothetical payment ceiling based on planned amount, not contract award"),
           C(O("ge",V("revenue"),N(0)),assumption="nonnegative hypothetical payment"),
           C(O("ge",V("cost"),N(0)),assumption="unknown delivery cost")],
-          objective=O("sub",V("revenue"),V("cost")),evidence=evs,scope="CONDITIONAL",
+          objective=O("sub",V("revenue"),V("cost")),evidence=evs,scope=scope,
           missing=["official tender documents","eligibility","award","delivery cost","payment terms"])
-        checks.extend(analyze(c,run,"procurement_sme",str(offset//128),ir)["checks"])
-    return {"status":"PARTIAL_Z3" if checks and all(x["matched"] for x in checks) else "FAILED",
-            "notices":stored,"active_notices":active,"checks":checks,"coverage_date":today,"scope":"SME agency only, published dates not proof of open tender or award",
+        dest.extend(analyze(c,run,"procurement_sme",scope+":"+str(offset//128),ir)["checks"])
+    return {"status":"PARTIAL_Z3" if checks and all(x["matched"] for x in checks) else ("INVENTORY_ONLY" if not active else "FAILED"),
+            "notices":stored,"active_notices":active,"checks":checks,"historical_notices":len(historical),"historical_checks":historical_checks,"historical_status":"DIAGNOSTIC_Z3" if historical_checks and all(x["matched"] for x in historical_checks) else "NO_MODEL","coverage_date":today,"scope":"SME agency only, published dates not proof of open tender or award",
             "missing":"actual open status, full tender terms, eligibility, award and delivery costs"}

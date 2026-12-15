@@ -464,6 +464,14 @@ def audit(c,run,report):
     result["procurement"]["official_agency_source"]=official
     if result["procurement"]["status"]=="FAILED" and official["status"] in ("PARTIAL_Z3","INVENTORY_ONLY"):
         result["procurement"]={"status":official["status"],"official_agency_source":official,"legacy_source_failure":result["procurement"],"missing":"nationwide coverage, official full tender terms, verified eligibility, costs and award"}
+    from core.procurement_history import evaluate as historical_procurement
+    try:history=historical_procurement(c,run,report,latest)
+    except (ValueError,KeyError,TypeError) as e:history={"status":"FAILED","error":type(e).__name__,"missing":"official historical schema or data"}
+    result["procurement"]["historical_award_source"]=history
+    result["procurement"]["live_status"]=result["procurement"]["status"]
+    if result["procurement"]["status"] in ("FAILED","INVENTORY_ONLY") and (history["status"]=="DIAGNOSTIC_Z3" or official.get("historical_status")=="DIAGNOSTIC_Z3"):
+        result["procurement"]["status"]="DIAGNOSTIC_Z3"
+        result["procurement"]["missing"]="live nationwide tender data, full qualification, real costs and payment; historical analysis is not an active tender"
     result["points"]=explicit_terms(c,run,"points","points_terms",r"不得轉讓於任何人，且兌換人不得要求本公司將積點折換現金或其他非回饋項目之給付",["transfer_to_another_person","cash_redemption_request"])
     result["payment"]=explicit_terms(c,run,"payment","payment_law",r"對於以信用卡儲值之款項，限供代理收付實質交易款項使用，不得進\s*行國內外小額匯兌、提領、借貸款項及繳納信用卡帳款",["credit_funded_withdrawal","credit_funded_remittance","credit_funded_lending","credit_funded_card_payment"])
     result["credit_card"]=card_notice(c,run)

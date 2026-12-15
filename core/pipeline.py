@@ -10,6 +10,7 @@ from core.usability import audit,crop_parse
 from core.fallback_sources import historical_crop
 from core.deposit_source import dated_url,parse as deposit_rows,inspect as inspect_deposit
 from core.rehydrate import market_rules,reload_solver_models
+from core.procurement_history import URLS as PROCUREMENT_HISTORY_URLS
 
 OUT=Path("out")
 RAW=OUT/"raw"
@@ -41,6 +42,8 @@ URLS={
  "commodity_page":"https://data.moa.gov.tw/open_search.aspx?id=037",
  "commodity_csv":"https://data.moa.gov.tw/Service/OpenData/FromM/FarmTransData.aspx?FOTT=CSV&IsTransData=1&UnitId=037",
 }
+URLS.update(PROCUREMENT_HISTORY_URLS)
+
 def fetch_once(url):
     with requests.get(url,stream=True,timeout=(10,45),headers={"User-Agent":"LAB public data research/1.0"}) as r:
         r.raise_for_status();buf=bytearray()
@@ -134,6 +137,13 @@ def index(c,key,raw,h):
         if new:
             for item in result["observations"]:section(c,doc,item["game"]+":"+item["issue"],canonical(item))
         return dict(result,raw_sha256=h,semantic_rules=0)
+    if key in PROCUREMENT_HISTORY_URLS:
+        from core.procurement_history import parse,CATALOG
+        rows=parse(raw,key)
+        doc,new=document(c,key,"snapshot",h,h,{"rows":len(rows),"catalog":CATALOG[key]})
+        if new:
+            for i,row in enumerate(rows):section(c,doc,str(i),canonical(row))
+        return {"status":"OBSERVED","rows":len(rows),"raw_sha256":h,"semantic_rules":0}
     if key in ("stock","stock_company","commodity","commodity_csv","commodity_page","commodity_historical","bank_deposit","bank_deposit_en","bank_deposit_dated","bank_deposit_cbc","procurement_sme","futures_day","options_day"):
         if key=="commodity_historical":
             rows=historical_crop(raw)

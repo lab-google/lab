@@ -642,4 +642,19 @@ class OfficialProcurementCoverageTests(unittest.TestCase):
             active=evaluate(c,"r",observed,latest)
             self.assertEqual((active["status"],active["notices"],active["active_notices"]),("PARTIAL_Z3",3,1))
             self.assertTrue(active["checks"])
+class ProcurementHistoryTests(unittest.TestCase):
+    def test_exact_identity_date_and_no_ambiguous_join(self):
+        import json
+        from core.procurement_history import parse,exact_join
+        base={"機關名稱":"測試機關","標案案號":"A1","標案名稱":"設備"}
+        t=parse(json.dumps([{**base,"截標日期":"115/01/02"}]).encode(),"procurement_gpa_tender")
+        a=parse(json.dumps([{**base,"決標日期":"115/01/05","總決標金額(元)":"1,000"}]).encode(),"procurement_gpa_award")
+        self.assertEqual(len(exact_join(t,a)[0]),1)
+        self.assertEqual(exact_join(t,a+a),([],1))
+        self.assertEqual(exact_join(t,[{**a[0],"agency":"另一機關"}])[0],[])
+        self.assertEqual(a[0]["award_twd"],1000)
+    def test_unknown_money(self):
+        from core.procurement_history import money,day
+        self.assertIsNone(money("未公開"))
+        self.assertEqual(day("115/01/05"),"2026-01-05")
 if __name__=="__main__":unittest.main()
