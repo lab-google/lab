@@ -6,6 +6,7 @@ on:
     paths:
       - '*.py'
       - 'requirements.txt'
+      - 'storage.sh'
       - '.github/workflows/lab.yml'
   schedule:
     - cron: '25 4 * * *'
@@ -17,25 +18,46 @@ concurrency:
 jobs:
   evaluate:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
           cache: pip
-      - uses: actions/cache@v4
-        with:
-          path: state
-          key: lab-catalog-v1-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: |
-            lab-catalog-v1-
-      - run: pip install -r requirements.txt
-      - run: python -m unittest -v
-      - run: python market.py
-      - uses: actions/upload-artifact@v4
+      - name: Install dependencies
+        run: |
+          pip install -r requirements.txt
+          sudo apt-get update -qq
+          sudo apt-get install -y rclone
+      - name: Test
+        run: |
+          bash -n storage.sh
+          python -m unittest -v
+      - name: Verify storage and restore state
+        id: drive
+        env:
+          LAB_DRIVE_RCLONE_CONFIG: ${{ secrets.LAB_DRIVE_RCLONE_CONFIG }}
+          LAB_DRIVE_FOLDER_ID: ${{ secrets.LAB_DRIVE_FOLDER_ID }}
+        run: bash storage.sh prepare
+      - name: Collect and evaluate
+        id: collect
+        run: |
+          mkdir -p out
+          if python market.py >out/run.log 2>&1; then
+            echo 'Collection and evaluation completed.'
+          else
+            echo 'Collection or evaluation failed; output will be archived if possible.'
+            exit 1
+          fi
+      - name: Archive and verify
+        if: ${{ !cancelled() && steps.drive.outcome == 'success' && (steps.collect.outcome == 'success' || steps.collect.outcome == 'failure') }}
+        env:
+          LAB_DRIVE_FOLDER_ID: ${{ secrets.LAB_DRIVE_FOLDER_ID }}
+          COLLECT_OUTCOME: ${{ steps.collect.outcome }}
+        run: bash storage.sh publish
+      - name: Remove temporary authorization
         if: always()
-        with:
-          name: lab-result
-          path: out/
-          retention-days: 7
+        run: bash storage.sh cleanup
