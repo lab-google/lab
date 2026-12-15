@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths:
       - '*.py'
+      - 'mvp/**'
       - 'requirements.txt'
       - 'storage.sh'
       - '.github/workflows/lab.yml'
@@ -36,6 +37,7 @@ jobs:
         run: |
           bash -n storage.sh
           python -m unittest -v
+          python mvp/discover_government.py --self-test
       - name: Verify storage and restore state
         id: drive
         env:
@@ -46,10 +48,14 @@ jobs:
         id: collect
         run: |
           mkdir -p out
-          if python market.py >out/run.log 2>&1; then
-            echo 'Collection and evaluation completed.'
+          market_status=0
+          discovery_status=0
+          python market.py >out/run.log 2>&1 || market_status=$?
+          python mvp/discover_government.py >out/government_discovery.log 2>&1 || discovery_status=$?
+          if [[ "$market_status" == 0 && "$discovery_status" == 0 ]]; then
+            echo 'Market evaluation and government source discovery completed.'
           else
-            echo 'Collection or evaluation failed; output will be archived if possible.'
+            echo "Collection status: market=$market_status, discovery=$discovery_status; archive will be attempted."
             exit 1
           fi
       - name: Archive and verify
