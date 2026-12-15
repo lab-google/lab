@@ -28,19 +28,26 @@ def market_rules(c,ids):
 
 def reload_solver_models(c,run):
     """Reparse stored SMT-LIB and re-check actual saved queries."""
-    passed=failed=not_models=unknown=0;details=[]
-    for rid,status,model,meta in c.execute("SELECT id,status,model,details FROM solver_results WHERE run_id=?",(run,)):
-        if status=="NO_MODEL" or not model.strip() or status=="PARTIAL_POLICY_TEST":
+    passed=failed=not_models=unknown=missing_models=0;details=[]
+    for rid,status,model in c.execute("SELECT id,status,model FROM solver_results WHERE run_id=?",(run,)):
+        if status in ("NO_MODEL","PARTIAL_POLICY_TEST"):
+            # Explicit inventory/partial policy diagnostics store no SMT query.
             not_models+=1;continue
+        if status=="UNKNOWN":
+            unknown+=1;details.append({"id":rid,"reason":"stored_unknown"});continue
+        if status not in ("SAT","UNSAT"):
+            failed+=1;details.append({"id":rid,"reason":"unexpected_status"});continue
+        if not isinstance(model,str) or not model.strip():
+            failed+=1;missing_models+=1;details.append({"id":rid,"reason":"missing_model"});continue
         try:
-            if status=="UNKNOWN":
-                unknown+=1;continue
-            if status not in ("SAT","UNSAT"):raise ValueError("unexpected solver status")
             s=z3.Solver();s.set(timeout=10000);s.from_string(model)
+            if not len(s.assertions()):
+                failed+=1;missing_models+=1;details.append({"id":rid,"reason":"unconstrained_model"});continue
             actual=str(s.check()).upper()
             if actual!=status:
                 failed+=1;details.append({"id":rid,"expected":status,"actual":actual})
             else:passed+=1
         except Exception as exc:
             failed+=1;details.append({"id":rid,"error":type(exc).__name__})
-    return {"status":"PASS" if passed and not failed and not unknown else "FAILED","reloaded":passed,"failed":failed,"unknown":unknown,"not_models":not_models,"details":details}
+    return {"status":"PASS" if passed and not failed and not unknown else "FAILED","reloaded":passed,
+            "failed":failed,"unknown":unknown,"not_models":not_models,"missing_models":missing_models,"details":details}
