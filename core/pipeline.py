@@ -1,5 +1,5 @@
 """Daily durable ingest and bounded research. Evidence and failures are retained."""
-import argparse, concurrent.futures as cf, csv, gzip, io, json, os, re, zipfile
+import argparse, concurrent.futures as cf, csv, gzip, io, json, os, re, zipfile, time
 from pathlib import Path
 from fractions import Fraction as F
 import requests
@@ -36,7 +36,7 @@ URLS={
  "commodity_page":"https://data.moa.gov.tw/open_search.aspx?id=037",
  "commodity_csv":"https://data.moa.gov.tw/Service/OpenData/FromM/FarmTransData.aspx?FOTT=CSV&IsTransData=1&UnitId=037",
 }
-def fetch(url):
+def fetch_once(url):
     with requests.get(url,stream=True,timeout=(10,45),headers={"User-Agent":"LAB public data research/1.0"}) as r:
         r.raise_for_status();buf=bytearray()
         for b in r.iter_content(65536):
@@ -45,6 +45,33 @@ def fetch(url):
     raw=bytes(buf);h=digest(raw);RAW.mkdir(parents=True,exist_ok=True)
     (RAW/(h+".gz")).write_bytes(gzip.compress(raw,mtime=0))
     return raw,h
+
+def fetch(url):
+    # Retry transient server/network failures only. Never retry access refusal.
+    for attempt in range(3):
+        try:return fetch_once(url)
+        except requests.HTTPError as e:
+            code=e.response.status_code if e.response is not None else None
+            if code not in (429,500,502,503,504) or attempt==2:raise
+            wait=e.response.headers.get("Retry-After","")
+            if wait and not wait.isdigit():raise
+            delay=max(2**attempt,int(wait or 0))
+            if delay>30:raise
+            time.sleep(delay)
+        except (requests.ConnectTimeout,requests.ReadTimeout,requests.ConnectionError):
+            if attempt==2:raise
+            time.sleep(2**attempt)
+    raise RuntimeError("unreachable")
+
+def failure_info(exc):
+    out={"error":type(exc).__name__}
+    response=getattr(exc,"response",None)
+    if response is not None:out["http_status"]=response.status_code
+    if isinstance(exc,ValueError):
+        # Only parser errors with an explicitly known public-facing message.
+        if str(exc) in {"no quote date","no deposit rows","conflicting rates","invalid rate","unknown observation schema","insufficient text","unknown law schema","unexpected archive"}:
+            out["parser_reason"]=str(exc)
+    return out
 
 def decode_json(raw):
     if raw[:2]==b"PK":
@@ -208,8 +235,8 @@ def main():
                 report[key]=result
             except Exception as e:
                 with c:
-                    source(c,key,URLS[key],key,"FAILED");task(c,run,key,"FAILED",{"error":type(e).__name__})
-                report[key]={"status":"FAILED","error":type(e).__name__}
+                    source(c,key,URLS[key],key,"FAILED");task(c,run,key,"FAILED",failure_info(e))
+                report[key]={"status":"FAILED",**failure_info(e)}
     with c:
         report["policy"]=extract_from_corpus(c,run)
     report["markets"]=market(c,run)

@@ -411,7 +411,12 @@ def card_notice(c,run):
     return {"status":"PARTIAL_Z3" if all(x["matched"] for x in checks) else "FAILED","checks":checks,"missing":"full current card-specific terms, qualification, exclusions and costs"}
 
 def audit(c,run,report):
-    result=corpus(c,run,all(report.get(k,{}).get("status")=="IMPORTED" for k in ("law","order")))
+    fresh_laws=all(report.get(k,{}).get("status")=="IMPORTED" for k in ("law","order"))
+    cached_laws=all(c.execute("SELECT 1 FROM laws WHERE kind=? AND status=\'LISTED\' LIMIT 1",(k,)).fetchone() for k in ("law","order"))
+    result=corpus(c,run,fresh_laws or cached_laws)
+    result["statutory_source_freshness"]={"status":"FRESH" if fresh_laws else ("CACHED_UNVERIFIED" if cached_laws else "FAILED"),"scope":"cached previously ingested articles may be used only for historical/conditional analysis"}
+    for k in ("invoice","sports","lottery_eligibility"):
+        if k in result:result[k]["freshness_verified"]=fresh_laws
     result["lottery_draws"]=lottery(c,run,report.get("lottery",{}).get("observations",[]))
     result["commodity"]=commodity(c,run,report)
     result["stock"]=stock(c,run,report.get("stock",{}))
@@ -434,11 +439,13 @@ def audit(c,run,report):
     from core.legal_numeric import store_caps,evaluate_caps
     from core.cross_source import stock_tax,invoice_face_values
     fresh_laws=all(report.get(k,{}).get("status")=="IMPORTED" for k in ("law","order"))
-    if fresh_laws:
+    if fresh_laws or cached_laws:
         result["legal_numeric_inventory"]=store_caps(c,run)
         result["legal_numeric"]=evaluate_caps(c,run,record)
         result["stock_tax_join"]=stock_tax(c,run,report,record,latest)
         result["invoice_schedule"]=invoice_face_values(c,run,record)
+        for key in ("legal_numeric","stock_tax_join","invoice_schedule"):
+            result[key]["freshness_verified"]=fresh_laws
     else:
         for k in ("legal_numeric","stock_tax_join","invoice_schedule"):
             result[k]={"status":"FAILED","missing":"fresh statutory corpus"}
@@ -449,7 +456,7 @@ def audit(c,run,report):
         usable=any(x.get("status") in ("SAT","UNSAT") for x in m.get("checks",[]) if not x.get("strict"))
         result["market_"+venue]={"status":"PARTIAL_Z3" if usable else "FAILED","rules":m.get("rules",0),"stored_rules_loaded":m.get("stored_rules_loaded",0),"checks":m.get("checks",[]),"missing":"complete fees, lot precision, applicable law, bank cash settlement and synchronous prices"}
     # No domain is certified completely usable by the partial diagnostic models.
-    statuses={k:v.get("status","INVENTORY_ONLY") for k,v in result.items() if isinstance(v,dict) and k not in ("source_errors","legal_numeric_inventory")}
+    statuses={k:v.get("status","INVENTORY_ONLY") for k,v in result.items() if isinstance(v,dict) and k not in ("source_errors","legal_numeric_inventory","statutory_source_freshness","bank_alternative")}
     result["acceptance"]={"domain_status":statuses,"fully_usable_domains":sum(v=="FULL_Z3" for v in statuses.values()),"partial_or_diagnostic_domains":sum(v in ("PARTIAL_Z3","DIAGNOSTIC_Z3") for v in statuses.values()),"failed_domains":sum(v=="FAILED" for v in statuses.values()),"criterion":"actual evidence-linked solver check plus complete decision-relevant terms required; partial models are not acceptance"}
     task(c,run,"z3_input_acceptance","INCOMPLETE",result["acceptance"])
     return result

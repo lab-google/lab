@@ -175,4 +175,18 @@ class CampaignTests(unittest.TestCase):
         self.assertEqual(r["period_cap"],300)
         self.assertEqual(r["applicability"],"UNKNOWN")
         self.assertEqual(parse_richart(t,date(2027,2,1))["status"],"FAILED")
+class FetchTests(unittest.TestCase):
+    def test_retry_transient_not_refusal(self):
+        from unittest.mock import patch
+        from core.pipeline import fetch
+        import requests
+        r=requests.Response();r.status_code=503
+        exc=requests.HTTPError(response=r)
+        with patch("core.pipeline.fetch_once",side_effect=[exc,(b"ok","h")]) as f,patch("core.pipeline.time.sleep"):
+            self.assertEqual(fetch("https://example.org"),(b"ok","h"))
+            self.assertEqual(f.call_count,2)
+        r=requests.Response();r.status_code=403
+        with patch("core.pipeline.fetch_once",side_effect=requests.HTTPError(response=r)) as f:
+            with self.assertRaises(requests.HTTPError):fetch("https://example.org")
+            self.assertEqual(f.call_count,1)
 if __name__=="__main__":unittest.main()
