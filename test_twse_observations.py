@@ -50,3 +50,27 @@ class TWSEObservationTests(unittest.TestCase):
     def put(self,c,key,rows):
         source(c,key,URLS[key],"market");body=canonical(rows).encode()
         return index(c,key,body,digest(body))
+
+    def test_turnover_ratio_outside_ohlc_remains_an_observation_not_a_repaired_price(self):
+        from core.twse_observations import evaluate_turnover
+        data=[dict(ROW,TradeValue="10,001"),
+              dict(ROW,Code="1102",TradeValue="8,999"),
+              dict(ROW,Code="1103",TradeValue="11,001"),
+              dict(ROW,Code="1104",TradeValue="11,000"),
+              dict(ROW,Code="1104",TradeValue="10,000"),
+              dict(ROW,Code="1105",TradeValue="--"),
+              dict(ROW,Code="1106",Date="1151216",TradeValue="10,000")]
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d)/"lab.sqlite"
+            with connect(p) as c:
+                source(c,"stock",URLS["stock"],"stock")
+                raw=json.dumps(data).encode();observed=index(c,"stock",raw,digest(raw))
+                report=evaluate_turnover(c,"ratio-testing",observed,record,latest,as_of=date(2026,12,15))
+                self.assertEqual(report["status"],"DIAGNOSTIC_Z3")
+                self.assertEqual(report["rows"],3)
+                self.assertEqual(report["range_relation"],{"WITHIN":1,"BELOW":1,"ABOVE":1})
+                self.assertEqual(report["rejections"],{"conflicting_identity":1,"invalid_or_missing":1,"future_dated":1})
+                self.assertEqual([(x["code"],x["ratio"]) for x in report["out_of_range"]],[("1102","8999/1000"),("1103","11001/1000")])
+                self.assertTrue(all(x["matched"] and not x["executable_profit"] for x in report["checks"]))
+            with connect(p) as c:
+                self.assertEqual(reload_solver_models(c,"ratio-testing")["reloaded"],2)

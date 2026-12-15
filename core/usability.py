@@ -282,8 +282,10 @@ def bank(c,run):
             "bank":{"status":"PARTIAL_Z3" if offer_checks and all(x["matched"] for x in offer_checks) else "FAILED","offers_parsed":len(eligible),"partial_offers":len(partial),"rendered_pages":len(rendered),"checks":offer_checks,"missing":"complete actual qualifying costs, eligibility, settlement and tax"},"source_errors":errors}
 
 def stock(c,run,source_report):
-    from core.twse_observations import evaluate
-    return evaluate(c,run,source_report,record,latest)
+    from core.twse_observations import evaluate,evaluate_turnover
+    out=evaluate(c,run,source_report,record,latest)
+    out["turnover_scope_reference"]=evaluate_turnover(c,run,source_report,record,latest)
+    return out
 
 
 def procurement(c,run):
