@@ -61,6 +61,8 @@ def worker(input_path,output_path):
     packet=envelope(input_path);p=packet["payload"]
     if p["run"]!=run_key():raise ValueError("wrong run")
     rows=[];model=None
+    from core.semantic_queue import validate as validate_rule
+    from core.action_proposals import validate as validate_action
     from collections import Counter
     reasons=Counter()
     if p["items"]:
@@ -78,6 +80,17 @@ def worker(input_path,output_path):
                     b=model.extract_actions(chunk)
                     if not isinstance(b,list) or len(b)>12:raise ValueError("action shape")
                     row["actions"].extend(b)
+            # Check against the complete original section, not the isolated chunk.
+            # Duplicate/non-unique quotes are not promoted into a worker result.
+            for field,validator in (("proposals",validate_rule),("actions",validate_action)):
+                kept=[];seen=set()
+                for obj in row[field]:
+                    try:validator(obj,item["text"])
+                    except (ValueError,KeyError,TypeError,ZeroDivisionError):
+                        reasons["source_validation_rejected"]+=1;continue
+                    key=digest(obj)
+                    if key not in seen:kept.append(obj);seen.add(key)
+                row[field]=kept
             row["status"]="PROPOSED" if row["proposals"] or row["actions"] else "ABSTAINED"
         except Exception as e:
             reasons[type(e).__name__]+=1

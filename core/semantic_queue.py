@@ -133,7 +133,7 @@ def local_model_pass(c,limit=0):
       JOIN document_sections s ON s.id=q.section_id JOIN documents d ON d.id=s.document_id
       WHERE q.status IN ('MODEL_PENDING','MODEL_RETRY') AND q.attempts<3 AND d.system_to IS NULL AND EXISTS(SELECT 1 FROM sources x WHERE x.id=d.source_id AND x.status='FETCHED') AND (d.source_id NOT IN ('law','order') OR EXISTS(SELECT 1 FROM laws l WHERE l.latest_document_id=d.id AND l.status='LISTED'))
       ORDER BY q.priority DESC,q.section_id LIMIT ?""",(limit,)).fetchall()
-    processed=accepted=failed=0
+    processed=accepted=failed=abstained=0
     for sec,doc,loc,text in rows:
         c.execute("SAVEPOINT semantic_section")
         try:
@@ -151,24 +151,29 @@ def local_model_pass(c,limit=0):
                 result=model.extract(chunk)
                 if not isinstance(result,list) or len(result)>12:raise ValueError("output shape")
                 candidates.extend(result)
-            for obj in candidates:store(c,sec,doc,loc,text,obj,model.identity)
             from core.action_proposals import add
+            valid=actions=0
+            for obj in candidates:
+                try:store(c,sec,doc,loc,text,obj,model.identity);valid+=1
+                except (ValueError,KeyError,TypeError,ZeroDivisionError):continue
             for chunk in chunks:
                 if not re.search(r"兌換|換購|換發|轉換|折抵",chunk):continue
                 proposals=model.extract_actions(chunk)
                 if not isinstance(proposals,list) or len(proposals)>12:raise ValueError("action proposal shape")
                 for obj in proposals:
-                    try:add(c,sec,doc,loc,text,obj,model.identity)
+                    try:add(c,sec,doc,loc,text,obj,model.identity);actions+=1
                     except (ValueError,ZeroDivisionError):continue
-            accepted+=len(candidates);processed+=1
-            c.execute("UPDATE semantic_queue SET status='MODEL_PROPOSED',attempts=attempts+1,updated_at=?,reason=NULL WHERE section_id=?",(now(),sec))
+            accepted+=valid;processed+=1
+            status="MODEL_PROPOSED" if valid or actions else "MODEL_ABSTAINED"
+            abstained+=status=="MODEL_ABSTAINED"
+            c.execute("UPDATE semantic_queue SET status=?,attempts=attempts+1,updated_at=?,reason=? WHERE section_id=?",(status,now(),"no accepted literal candidate" if status=="MODEL_ABSTAINED" else None,sec))
             c.execute("RELEASE semantic_section")
         except Exception as e:
             c.execute("ROLLBACK TO semantic_section");c.execute("RELEASE semantic_section")
             failed+=1
             c.execute("UPDATE semantic_queue SET status=CASE WHEN attempts>=2 THEN 'MODEL_FAILED' ELSE 'MODEL_RETRY' END,attempts=attempts+1,updated_at=?,reason=? WHERE section_id=?",(now(),type(e).__name__,sec))
         c.commit()
-    return {"status":"PARTIAL" if processed else "FAILED","processed":processed,"proposals":accepted,"failed":failed,"extractor":model.identity}
+    return {"status":"PARTIAL" if processed else "FAILED","processed":processed,"proposals":accepted,"failed":failed,"abstained":abstained,"extractor":model.identity}
 
 def run(c,run_id,record,model_limit=0):
     from core.action_proposals import DDL as ACTION_PROPOSAL_DDL

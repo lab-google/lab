@@ -657,4 +657,15 @@ class ProcurementHistoryTests(unittest.TestCase):
         from core.procurement_history import money,day
         self.assertIsNone(money("未公開"))
         self.assertEqual(day("115/01/05"),"2026-01-05")
+class SourceBoundModelSelectionTests(unittest.TestCase):
+    def test_exchange_selector_cannot_invent_payload(self):
+        from core.local_semantic_model import Extractor
+        from core.action_proposals import enumerate_exchanges
+        model=Extractor.__new__(Extractor)
+        model._choose_ab=lambda system,prompt:"A"
+        text="甲點數100點可兌換乙點數50點。"
+        self.assertEqual(model.extract_actions(text),list(enumerate_exchanges(text)))
+        self.assertEqual(model.extract_actions("點數可兌換現金。"),[])
+        model._choose_ab=lambda system,prompt:"B"
+        self.assertEqual(model.extract_actions(text),[])
 if __name__=="__main__":unittest.main()
