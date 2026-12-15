@@ -434,6 +434,10 @@ def audit(c,run,report):
         if k in result:result[k]["freshness_verified"]=fresh_laws
     result["lottery_draws"]=lottery(c,run,report.get("lottery",{}).get("observations",[]))
     result["commodity"]=commodity(c,run,report)
+    from core.agri_trace import evaluate as agri_trace
+    try:trace=agri_trace(c,run,report,latest,record)
+    except (ValueError,KeyError,TypeError) as e:trace={"status":"FAILED","error":type(e).__name__}
+    result["commodity"]["official_trace_observations"]=trace
     result["commerce"]=report.get("commerce",{"status":"FAILED","missing":"retail product observations"})
     result["stock"]=stock(c,run,report.get("stock",{}))
     try:
