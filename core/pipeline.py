@@ -310,6 +310,8 @@ def main():
     with c:
         report["evidence_gap_research"]=gap_research(c,run,report["z3_input_audit"])
         report["action_proposals"]=compile_pending(c)
+        from core.references import link_rules
+        report["statutory_rule_links"]=link_rules(c,run)
         report["z3_input_audit"]["semantic_action_ids"]=report["action_proposals"]["action_ids"]
         report["temporal_planner"]=run_planner(c,run,report["markets"],report["z3_input_audit"])
     with c:

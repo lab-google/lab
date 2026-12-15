@@ -1,6 +1,13 @@
-"""Conservative statutory reference extraction; unresolved targets remain unknown."""
+"""Evidence-linked article references. Citation is not applicability or permission."""
 import re
+from collections import defaultdict, deque
 from core.legal_numeric import cnint,NUM
+from core.db import task
+
+ARTICLE=r"第\s*"+NUM+r"\s*(?:(?:[-之]\s*"+NUM+r")\s*條|條(?:\s*之\s*"+NUM+r")?)"
+ARTICLE_RE=re.compile(ARTICLE)
+SELF=("本條例","本辦法","本規則","本準則","本法")
+REL="CITES_ARTICLE_UNREVIEWED"
 
 def article_key(value):
     m=re.fullmatch(r"\s*第\s*("+NUM+r")\s*條(?:\s*之\s*("+NUM+r"))?\s*",value)
@@ -10,27 +17,107 @@ def article_key(value):
     try:return str(cnint(m.group(1)))+("-"+str(cnint(m.group(2))) if m.group(2) else "")
     except ValueError:return None
 
+def name_index(names):
+    # Reverse trie avoids scanning thousands of statute names for every article.
+    root={}
+    for name in names:
+        if not name:continue
+        node=root
+        for ch in reversed(name):
+            node=node.setdefault(ch,{})
+        node[None]=name
+    return root
+
+def suffix_name(prefix,trie):
+    node=trie;best=None
+    for ch in reversed(prefix):
+        if ch not in node:break
+        node=node[ch]
+        if None in node:best=node[None]
+    return best
+
+def references(text,name,trie):
+    for m in ARTICLE_RE.finditer(text):
+        prefix=text[:m.start()].rstrip()
+        target=None;start=None;local=False
+        for marker in SELF:
+            if prefix.endswith(marker):
+                target=name;start=len(prefix)-len(marker);local=True;break
+        if target is None:
+            quoted=re.search(r"[《「]([^》」\n]{2,100})[》」]$",prefix)
+            if quoted:
+                target=quoted.group(1);start=quoted.start()
+            else:
+                target=suffix_name(prefix,trie)
+                if target:
+                    start=len(prefix)-len(target)
+                    # Do not equate a known suffix of an explicitly unknown title.
+                    if start and prefix[start-1] in "《「":continue
+        k=article_key(m.group())
+        if target and k:
+            yield target,k,text[start:m.end()],local
+
 def scan(c):
     rows=c.execute("""SELECT l.name,l.id,a.section_id,a.article_no,s.text FROM laws l
     JOIN law_articles a ON a.document_id=l.latest_document_id JOIN document_sections s ON s.id=a.section_id
     WHERE l.status='LISTED'""").fetchall()
-    index={};names={}
+    index=defaultdict(set);names=defaultdict(set)
     for name,lid,sec,no,text in rows:
         k=article_key(no)
-        if k:index.setdefault((lid,k),[]).append(sec)
-        names.setdefault(name,set()).add(lid)
-    # Only explicit 本法/本條例/本辦法 and exact statute names with delimiters.
-    pattern=re.compile(r"(本法|本條例|本辦法|本規則|本準則|《[^》]{2,60}》)\s*(第\s*"+NUM+r"\s*條(?:\s*之\s*"+NUM+r")?)")
-    resolved=unresolved=0
+        if k:index[(lid,k)].add(sec)
+        names[name].add(lid)
+    trie=name_index(names)
+    # Rebuild the derived reference graph from current listed versions only.
+    # Historical original articles and rules are preserved independently.
+    c.execute("DELETE FROM statute_references")
+    edges={}
     for name,lid,sec,no,text in rows:
-        for m in pattern.finditer(text):
-            target=name if m.group(1).startswith("本") else m.group(1)[1:-1]
-            k=article_key(m.group(2))
-            if not k:continue
-            targets={lid} if m.group(1).startswith("本") else names.get(target,set())
-            hits=[x for l in targets for x in index.get((l,k),[])]
-            dest=hits[0] if len(hits)==1 else None
-            resolved+=dest is not None;unresolved+=dest is None
-            c.execute("""INSERT INTO statute_references VALUES(?,?,?,?,?,?) ON CONFLICT(source_section,target_name,target_article,span)
-            DO UPDATE SET target_section=excluded.target_section,status=excluded.status""",(sec,target,k,dest,m.group(),"RESOLVED" if dest else "UNKNOWN"))
-    return {"resolved":resolved,"unknown":unresolved,"scope":"explicit reference resolution only; no semantic precedence or applicability inferred"}
+        for target,k,span,local in references(text,name,trie):
+            targets={lid} if local else names.get(target,set())
+            hits={x for l in targets for x in index.get((l,k),())}
+            dest=next(iter(hits)) if len(hits)==1 else None
+            edges[(sec,target,k,span)]=dest
+    c.executemany("INSERT INTO statute_references VALUES(?,?,?,?,?,?)",
+        [(sec,name,k,dest,span,"RESOLVED" if dest else "UNKNOWN") for (sec,name,k,span),dest in edges.items()])
+    resolved=sum(v is not None for v in edges.values())
+    return {"resolved":resolved,"unknown":len(edges)-resolved,"articles_scanned":len(rows),
+            "scope":"explicit self, quoted and exact known-name suffix references; unreviewed citation only; not legal precedence"}
+
+def link_rules(c,run):
+    # Only active rules, exact source and target article IDs. Rebuild our own
+    # relation type; preserve other relation types. Never infer implication.
+    c.execute("DELETE FROM rule_relations WHERE relation=?",(REL,))
+    c.execute("""INSERT INTO rule_relations(rule_id,related_rule_id,relation)
+        SELECT DISTINCT a.id,b.id,? FROM statute_references x
+        JOIN evidence ea ON ea.section_id=x.source_section JOIN rules a ON a.evidence_id=ea.id
+        JOIN evidence eb ON eb.section_id=x.target_section JOIN rules b ON b.evidence_id=eb.id
+        WHERE x.status='RESOLVED' AND a.system_to IS NULL AND b.system_to IS NULL AND a.id<>b.id""",(REL,))
+    counts=c.execute("""SELECT count(*),count(DISTINCT rule_id) FROM rule_relations WHERE relation=?""",(REL,)).fetchone()
+    missing=c.execute("""SELECT count(DISTINCT r.id) FROM rules r JOIN evidence e ON e.id=r.evidence_id
+        JOIN statute_references x ON x.source_section=e.section_id
+        WHERE r.system_to IS NULL AND (x.target_section IS NULL OR NOT EXISTS(
+          SELECT 1 FROM evidence te JOIN rules tr ON tr.evidence_id=te.id
+          WHERE te.section_id=x.target_section AND tr.system_to IS NULL))""").fetchone()[0]
+    result={"status":"PARTIAL" if counts[0] else "NO_RULE_LINKS","rule_edges":counts[0],
+        "rules_with_links":counts[1],"rules_with_unresolved_or_uncompiled_targets":missing,
+        "scope":"unreviewed citation graph; does not resolve applicability or legal effect"}
+    task(c,run,"statutory_rule_links",result["status"],result)
+    return result
+
+def dependency_context(c,section_id,max_depth=4,max_nodes=128):
+    """Bounded transitive citation context. Cycles terminate; gaps remain visible."""
+    if max_depth<0 or max_nodes<1:raise ValueError("invalid traversal bound")
+    seen={section_id};q=deque([(section_id,0)]);edges=[];gaps=[];truncated=False
+    while q:
+        sec,depth=q.popleft()
+        for name,article,dest,span,status in c.execute("""SELECT target_name,target_article,target_section,span,status
+            FROM statute_references WHERE source_section=? ORDER BY target_name,target_article,span""",(sec,)):
+            edge={"source":sec,"target":dest,"name":name,"article":article,"span":span}
+            if status!="RESOLVED" or not dest:
+                gaps.append(edge);continue
+            edges.append(edge)
+            if dest not in seen:
+                if depth>=max_depth or len(seen)>=max_nodes:truncated=True;continue
+                seen.add(dest);q.append((dest,depth+1))
+    return {"sections":sorted(seen),"edges":edges,"unresolved":gaps,"truncated":truncated,
+            "applicability":"UNKNOWN"}

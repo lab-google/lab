@@ -1,0 +1,53 @@
+import sqlite3
+import unittest
+from core.db import SCHEMA,source,document,section,evidence,now
+from core.action_store import init
+from core.references import scan,link_rules,dependency_context,REL,article_key
+
+class References(unittest.TestCase):
+    def setUp(self):
+        self.c=sqlite3.connect(":memory:")
+        self.c.executescript(SCHEMA)
+        init(self.c)
+        source(self.c,"law","https://example.org/law","law")
+    def tearDown(self):
+        self.c.close()
+    def law(self,id,name,articles):
+        doc,_=document(self.c,"law",id,articles,"0"*64)
+        self.c.execute("INSERT INTO laws VALUES(?,?,?,?,?,?,?)",(id,"law",name,"https://example.org/"+id,doc,now(),"LISTED"))
+        out=[]
+        for i,(no,txt) in enumerate(articles):
+            sec=section(self.c,doc,str(i),txt)
+            self.c.execute("INSERT INTO law_articles VALUES(?,?,?,?,?)",(id+str(i),id,doc,no,sec))
+            ev=evidence(self.c,doc,no,txt,sec)
+            rid=id+"_rule"+str(i)
+            self.c.execute("INSERT INTO rules VALUES(?,?,?,?,?,?,?,?,?,?)",(rid,"law",ev,"test","{}","UNKNOWN",now(),None,None,None))
+            out.append(sec)
+        return out
+    def test_cross_statute_and_cycles(self):
+        a,b=self.law("a","甲法",[("第一條","依乙法第二條及本法第二條辦理。"),("第二條","依本法第一條。")])
+        x,=self.law("b","乙法",[("第二條","依《甲法》第一條辦理。")])
+        result=scan(self.c)
+        self.assertEqual(result["resolved"],4)
+        self.assertEqual(link_rules(self.c,"r")["rule_edges"],4)
+        self.assertEqual(link_rules(self.c,"r2")["rule_edges"],4)
+        ctx=dependency_context(self.c,a)
+        self.assertEqual(set(ctx["sections"]),{a,b,x})
+        self.assertEqual(ctx["applicability"],"UNKNOWN")
+        self.assertTrue(dependency_context(self.c,a,max_depth=0)["truncated"])
+    def test_unknown_ambiguous_and_stale(self):
+        a,=self.law("a","甲法",[("第一條","依《未知法》第一條及乙法第一條。")])
+        self.law("b","乙法",[("第一條","文字")])
+        self.law("c","乙法",[("第一條","文字")])
+        self.assertEqual(scan(self.c)["unknown"],2)
+        self.c.execute("UPDATE laws SET status='NOT_SEEN' WHERE id='c'")
+        self.assertEqual(scan(self.c)["resolved"],1)
+        self.assertEqual(link_rules(self.c,"r")["rule_edges"],1)
+        self.assertEqual(len(dependency_context(self.c,a)["unresolved"]),1)
+    def test_longest_and_subarticle(self):
+        a,=self.law("a","甲法",[("第一條","依特別乙法第十之一條。")])
+        self.law("b","乙法",[("第十條之一","文字")])
+        x,=self.law("c","特別乙法",[("第十條之一","文字")])
+        self.assertEqual(article_key("第十之一條"),"10-1")
+        self.assertEqual(scan(self.c)["resolved"],1)
+        self.assertEqual(dependency_context(self.c,a)["edges"][0]["target"],x)
