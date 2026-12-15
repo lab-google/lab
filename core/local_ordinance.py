@@ -1,0 +1,127 @@
+"""Bounded Taoyuan official-source coverage and one published article proof."""
+import csv
+from datetime import date
+from io import BytesIO, StringIO
+import json
+import re
+
+from pypdf import PdfReader
+import z3
+
+from core.db import canonical, document, evidence, section
+from core.gazette_calendar import roc
+
+CATALOG = "https://data.gov.tw/dataset/150232"
+BASE = "https://opendata.tycg.gov.tw/api/dataset/820cd683-a110-4616-9571-7496122f21d0/resource/"
+ORD, RULE, GAZ = "taoyuan_urban_ordinances", "taoyuan_urban_rules", "taoyuan_gazette_11309"
+URLS = {ORD: BASE+"4629a285-bb07-46ec-8bdc-37385a64a52d/download",
+        RULE: BASE+"a9de10a3-8f4a-4ab3-8b24-1f9d315bf90c/download",
+        GAZ: "https://gazette.tycg.gov.tw/TYBulletin/Doc/11309.pdf"}
+TITLE = "桃園市建築管理自治條例"
+ORDER = "府法制字第1130100429號"
+ISSUE_SHA = "5f56dd39738288a760cfb3efe8c82f07445cb714b134d232898313ebcfecf6e5"
+SCOPE = "Historical publication and exact article wording only; no current applicability, clock or expiry inference"
+
+
+def inventory(raw, key):
+    try:
+        text = raw.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        text = raw.decode("cp950")
+    rows = csv.DictReader(StringIO(text))
+    if rows.fieldnames != ["序", "日期", "標題", "法規類別"]:
+        raise ValueError("unknown local ordinance inventory")
+    out = []
+    for i, row in enumerate(rows, 2):
+        if None in row or any(v is None for v in row.values()):
+            raise ValueError("unknown local ordinance inventory")
+        if row["法規類別"] != {ORD:"自治條例", RULE:"自治規則"}[key]:
+            raise ValueError("unknown local ordinance inventory")
+        if not (m := re.fullmatch(r"([0-9]{2,3})\.([0-9]{2})\.([0-9]{2})", row["日期"])):
+            raise ValueError("unknown local ordinance inventory")
+        day = date(int(m[1])+1911, int(m[2]), int(m[3]))
+        out.append((f"csv-row:{i}", {**row, "listed_date": str(day)}))
+    if not out:
+        raise ValueError("unknown local ordinance inventory")
+    return out
+
+
+def pdf_articles(raw):
+    if not raw.startswith(b"%PDF-"):
+        raise ValueError("unknown Taoyuan gazette PDF")
+    pdf = PdfReader(BytesIO(raw), strict=False)
+    if len(pdf.pages) < 40:
+        raise ValueError("unknown Taoyuan gazette PDF")
+    first, second = (pdf.pages[i].extract_text() for i in (38,39))
+    compact = re.sub(r"\s+", "", first)
+    if ORDER not in compact or "附修正「"+TITLE+"」第十五條、第四十七條" not in compact:
+        raise ValueError("unknown Taoyuan gazette PDF")
+    header = TITLE+"第十五條、第四十七條修正條文"
+    _, sep, page39 = first.partition(header)
+    n, _, page40 = second.partition("\n32 \n")
+    if not sep or not page40 or "113年第9" not in n:
+        raise ValueError("unknown Taoyuan gazette PDF")
+    joined = re.sub(r"\n31\s*$", "", page39).strip()+"\n"+re.sub(r"\n32\s*$", "", page40).strip()
+    a = re.fullmatch(r"第十五條\s+(.*?)\n第四十七條\s+(.+)", joined, re.S)
+    dm = re.search(r"發文日期：(中華民國\s*[0-9]+年[0-9]+月[0-9]+日)", first)
+    if not a or not dm or not all(len(v)>100 for v in a.groups()):
+        raise ValueError("unknown Taoyuan gazette PDF")
+    return [(f"pdf-pages:{pages}:article:{article}", {"title":TITLE,"order":ORDER,
+             "order_date":str(roc(dm[1])), "article":article, "printed_body":body.strip()})
+            for article,pages,body in ((15,"39-40",a[1]),(47,"40",a[2]))]
+
+
+def cached_issue(c):
+    for doc, in c.execute("SELECT id FROM documents WHERE source_id=? AND raw_sha256=? AND system_to IS NULL", (GAZ,ISSUE_SHA)):
+        if c.execute("SELECT count(*) FROM document_sections WHERE document_id=?", (doc,)).fetchone() == (2,):
+            return {"status":"OBSERVED","rows":2,"document_id":doc,"raw_sha256":ISSUE_SHA,
+                    "semantic_rules":0,"retrieval":"ARCHIVED_EXACT"}
+    return None
+
+
+def store(c, key, raw, sha):
+    if key == GAZ and sha != ISSUE_SHA:
+        raise ValueError("historical gazette checksum mismatch")
+    rows = pdf_articles(raw) if key == GAZ else inventory(raw, key)
+    doc, new = document(c, key, "snapshot", sha, sha, {"catalog": CATALOG if key != GAZ else URLS[GAZ],
+                                                     "source_url": URLS[key],"rows":len(rows)})
+    if new:
+        for loc, row in rows:
+            section(c,doc,loc,canonical(row))
+    return {"status":"OBSERVED","rows":len(rows),"document_id":doc,"raw_sha256":sha,"semantic_rules":0}
+
+
+def evaluate(c, run, report, record):
+    def load(key):
+        s = report.get(key,{})
+        if s.get("status") != "OBSERVED":
+            return []
+        doc = s.get("document_id")
+        if not c.execute("SELECT 1 FROM documents WHERE id=? AND source_id=? AND raw_sha256=?",
+                         (doc,key,s.get("raw_sha256"))).fetchone():
+            return []
+        return [(doc,sec,loc,text,json.loads(text)) for sec,loc,text in c.execute(
+            "SELECT id,locator,text FROM document_sections WHERE document_id=?",(doc,))]
+    ords, rules, articles = (load(k) for k in (ORD,RULE,GAZ))
+    matches = []
+    for article in articles:
+        a = article[-1]
+        same = [r for r in ords if (r[-1]["標題"],r[-1]["listed_date"]) == (a["title"],a["order_date"])]
+        if len(same)==1:
+            matches.append((same[0],article))
+    checks = []
+    for listing, article in matches:
+        a = article[-1]
+        wording = re.sub(r"\s+","",a["printed_body"])
+        if a["article"] != 15 or wording.count("公開展覽三十日") != 1:
+            continue
+        ids = [evidence(c,doc,loc,text,sec) for doc,sec,loc,text,_ in (listing,article)]
+        day, period = z3.Ints("matched_order_day printed_exhibition_days")
+        for label, clause, expected in (("literal",period==30,"SAT"),("different",period!=30,"UNSAT")):
+            s = z3.Solver()
+            s.add(day==date.fromisoformat(a["order_date"]).toordinal(), period==30, clause)
+            checks.append(record(c,run,"taoyuan_urban_ordinance",label,s,expected,ids,SCOPE))
+    return {"status":"DIAGNOSTIC_Z3" if checks and all(x["matched"] for x in checks) else
+            ("FAILED" if checks else ("INVENTORY_ONLY" if ords or rules else "SOURCE_UNAVAILABLE")),
+            "ordinance_inventory":len(ords),"rule_inventory":len(rules),"gazette_articles":len(articles),
+            "independently_matched_articles":len(matches),"checks":checks,"scope":SCOPE}

@@ -434,6 +434,10 @@ def audit(c,run,report):
     try:gazette=gazette_calendar(c,run,report,record)
     except (ValueError,KeyError,TypeError) as e:gazette={"status":"FAILED","error":type(e).__name__}
     result["gazette_publication_calendar"]=gazette
+    from core.local_ordinance import evaluate as local_ordinance
+    try:local=local_ordinance(c,run,report,record)
+    except (ValueError,KeyError,TypeError) as e:local={"status":"FAILED","error":type(e).__name__}
+    result["local_ordinance"]=local
     for k in ("invoice","sports","lottery_eligibility"):
         if k in result:result[k]["freshness_verified"]=fresh_laws
     result["lottery_draws"]=lottery(c,run,report.get("lottery",{}).get("observations",[]))

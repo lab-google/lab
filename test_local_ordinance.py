@@ -1,0 +1,16 @@
+import unittest
+
+from core.local_ordinance import ORD, RULE, inventory, pdf_articles
+
+
+class LocalOrdinanceTest(unittest.TestCase):
+    def test_local_catalog_is_not_assumed_to_be_utf8_or_same_category(self):
+        text = "序,日期,標題,法規類別\r\n1,113.04.18,桃園市建築管理自治條例,自治條例\r\n"
+        raw = text.encode("cp950")
+        self.assertEqual(inventory(raw, ORD)[0][1]["listed_date"], "2024-04-18")
+        with self.assertRaisesRegex(ValueError, "unknown local ordinance inventory"):
+            inventory(raw, RULE)
+        with self.assertRaises(ValueError):
+            inventory(text.replace("04.18","02.30").encode(), ORD)
+        with self.assertRaisesRegex(ValueError, "unknown Taoyuan gazette PDF"):
+            pdf_articles(b"<html>not a PDF</html>")
