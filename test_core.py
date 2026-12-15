@@ -495,4 +495,23 @@ class CommerceAdapterTests(unittest.TestCase):
         self.assertEqual(len(r),1)
         self.assertEqual(r[0]["price_twd"],100)
         self.assertEqual(product_rows({**a,"warning":"異常價格"},uid,date(2026,12,15)),[])
+class WitnessDiagnosticsTests(unittest.TestCase):
+    def test_policy_exception_counterexample(self):
+        from core.robustness import guard_counterexample
+        from core.planner import Action,Limit
+        a=Action("a","d",("fixture",),{"cash":F(1)},{"cash":F(2)},F(1),F(1),Limit("a",1,F(1)),closes=0,reviewed=True,costs_known=True,validity_known=True,exceptions_resolved=True)
+        p={"id":"p","applies_to":["a"],"effect":"deny","when":{"op":"fact","name":"restricted"},"exceptions":[{"op":"fact","name":"exception"}],"reviewed":True,"evidence":["fixture"]}
+        trace=[{"id":"a","time":0,"qty":"1"}]
+        r=guard_counterexample([a],trace,{},[p])
+        self.assertEqual(r["status"],"SAT")
+        self.assertEqual(r["counterexample"]["rejected_actions"],["a"])
+        self.assertEqual(guard_counterexample([a],trace,{},[p],{"exception":True})["status"],"UNSAT")
+    def test_repeat_respects_policy_and_cycle_boundary(self):
+        from core.verify import repeat
+        from core.planner import Action,Limit
+        a=Action("a","d",("fixture",),{"cash":F(1)},{"cash":F(2)},F(1),F(1),Limit("a",1,F(1),1),duration=1,closes=4,reviewed=True,costs_known=True,validity_known=True,exceptions_resolved=True)
+        trace=[{"id":"a","time":1,"qty":"1"}]
+        self.assertEqual(repeat([a],{"cash":F(10)},"cash",trace,{},2,1)["status"],"INVALID_CYCLE_WINDOW")
+        p={"id":"p","applies_to":["a"],"effect":"deny","when":{"op":"fact","name":"restricted"},"reviewed":True,"evidence":["fixture"]}
+        self.assertEqual(repeat([a],{"cash":F(10)},"cash",trace,{},2,2,[p],{"restricted":True})["completed"],0)
 if __name__=="__main__":unittest.main()

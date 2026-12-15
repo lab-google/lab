@@ -145,6 +145,22 @@ def run_planner(c,run,market_report,audit=None):
     fresh.extend(audit.get("bank_alternative",{}).get("action_ids",[]))
     return plan_action_ids(c,run,fresh)
 
+def save_opportunity(c,run,rid,cash,result,actions,horizon,policies,proofs,query_type):
+    from core.opportunity_verifier import classify,persist,witness_diagnostics
+    oid=digest([run,query_type,cash,bool(result.get("strict"))])
+    result["query_type"]=query_type
+    c.execute("INSERT OR REPLACE INTO opportunities VALUES(?,?,?,?,?,?)",(oid,run,"CONDITIONAL","10000",result["net"],canonical(result)))
+    c.execute("INSERT OR REPLACE INTO opportunity_result VALUES(?,?)",(oid,rid))
+    c.execute("DELETE FROM opportunity_steps WHERE opportunity_id=?",(oid,))
+    for i,row in enumerate(result["trace"]):
+        c.execute("INSERT INTO opportunity_steps(opportunity_id,step,rule_id,details) VALUES(?,?,?,?)",(oid,i,row["id"],canonical(row)))
+    verification=classify(c,actions,{cash:10000},cash,result,horizon,{},policies,{},proofs)
+    verification["diagnostics"]=witness_diagnostics(c,run,oid,actions,{cash:10000},cash,result,horizon,{},policies,{})
+    result["verification"]=persist(c,oid,verification)["status"]
+    result["opportunity_id"]=oid
+    result["diagnostics"]=verification["diagnostics"]
+    c.execute("UPDATE opportunities SET details=? WHERE id=?",(canonical(result),oid))
+
 def plan_action_ids(c,run,ids,import_review=True):
     from core.review import resolve,context_hash,import_manifest
     import os
@@ -175,14 +191,7 @@ def plan_action_ids(c,run,ids,import_review=True):
                 h=c.execute("SELECT version_hash FROM action_ir WHERE id=?",(id,)).fetchone()[0]
                 c.execute("INSERT OR IGNORE INTO plan_dependencies VALUES(?,?,?)",(rid,id,h))
             if result["status"]=="SAT":
-                oid=digest([run,"temporal",cash,strict])
-                c.execute("INSERT OR REPLACE INTO opportunities VALUES(?,?,?,?,?,?)",(oid,run,"CONDITIONAL","10000",result["net"],canonical(result)))
-                c.execute("INSERT OR REPLACE INTO opportunity_result VALUES(?,?)",(oid,rid))
-                for i,row in enumerate(result["trace"]):
-                    c.execute("INSERT INTO opportunity_steps(opportunity_id,step,rule_id,details) VALUES(?,?,?,?)",(oid,i,row["id"],canonical(row)))
-                from core.opportunity_verifier import classify,persist
-                verification=classify(c,actions,{cash:10000},cash,result,horizon,{},policies,{},proofs)
-                result["verification"]=persist(c,oid,verification)["status"]
+                save_opportunity(c,run,rid,cash,result,actions,horizon,policies,proofs,"CASH_CLOSURE")
             results.append({"cash":cash,**result})
         # Explicit cross-domain objective, separate from ordinary cash closure.
         r=plan(actions,{cash:10000},cash,horizon=horizon,steps=6,strict=False,policies=policies,min_domains=2,min_sources=3,**groups)
@@ -192,6 +201,7 @@ def plan_action_ids(c,run,ids,import_review=True):
         for aid in fresh:
             h=c.execute("SELECT version_hash FROM action_ir WHERE id=?",(aid,)).fetchone()[0]
             c.execute("INSERT OR IGNORE INTO plan_dependencies VALUES(?,?,?)",(rid,aid,h))
+        if r["status"]=="SAT":save_opportunity(c,run,rid,cash,r,actions,horizon,policies,proofs,"CROSS_DOMAIN")
         results.append({"cash":cash,"query_type":"CROSS_DOMAIN",**r})
     # Consumption is a separately labelled objective; it can never become a profit opportunity.
     if any(a.domain=="bank_consumption" for a in actions):

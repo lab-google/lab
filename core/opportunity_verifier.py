@@ -70,6 +70,25 @@ def classify(c,actions,initial,cash,result,horizon,facts,policies,policy_facts,p
     return {**scope,"status":"CONDITIONAL" if reasons else "VERIFIED_BOUNDED_MODEL","reasons":sorted(set(reasons)),
             "executed":False,"guaranteed_future_profit":False}
 
+def witness_diagnostics(c,run,oid,actions,initial,cash,result,horizon,facts,policies,policy_facts):
+    """Persist the actual witness's guard counterexample and 100-cycle ledger."""
+    from core.robustness import guard_counterexample
+    from core.verify import repeat
+    selected={r["id"] for r in result["trace"]}
+    relevant=[a for a in actions if a.id in selected]
+    guard=guard_counterexample(relevant,result["trace"],facts,policies,policy_facts)
+    model=guard.pop("model","")
+    if model:
+        rid=digest([run,oid,"guard_counterexample"])
+        c.execute("INSERT OR REPLACE INTO solver_results VALUES(?,?,?,?,?)",(rid,run,guard["status"],model,canonical(guard)))
+        guard["solver_result_id"]=rid
+    eligible=all(qualification(a,facts,policies,policy_facts)=="TRUE" for a in relevant)
+    if not result.get("strict") or not eligible:
+        cycles={"status":"BLOCKED_UNVERIFIED","completed":0,"reason":"strict eligibility, complete cost and rule review required"}
+    else:
+        cycles=repeat(relevant,initial,cash,result["trace"],facts,100,max(1,horizon+1),policies,policy_facts)
+    return {"guard_counterexample":guard,"repeatability":cycles,"scope":"bounded explicit conditions; not a promise of repeated realized cash"}
+
 def persist(c,oid,verification):
     c.execute(DDL.strip().rstrip(";"))
     c.execute("INSERT OR REPLACE INTO opportunity_verifications VALUES(?,?,?,?)",(oid,verification["status"],canonical(verification),now()))

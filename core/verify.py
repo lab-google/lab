@@ -36,16 +36,19 @@ def qualification_counterexample(actions,trace,known,uncertain):
     if r==z3.sat:out["counterexample"]={k:z3.is_true(s.model().eval(v,model_completion=True)) for k,v in facts.items()}
     return out
 
-def repeat(actions,initial,cash,trace,facts,cycles,cycle_period):
+def repeat(actions,initial,cash,trace,facts,cycles,cycle_period,policies=(),policy_facts=None):
     if not 1<=cycles<=100 or cycle_period<1:raise ValueError("cycle bounds")
     state={k:F(v) for k,v in initial.items()};ledger={};gains=[]
     if not trace:return {"status":"NO_PLAN","completed":0}
+    byid={a.id:a for a in actions}
+    if any(int(r["time"])<0 or int(r["time"])+byid[r["id"]].duration>cycle_period for r in trace):
+        return {"status":"INVALID_CYCLE_WINDOW","completed":0,"reason":"trace settlement outside cycle window"}
     for i in range(cycles):
         offset=i*cycle_period
         moved=[{**r,"time":r["time"]+offset} for r in trace]
         try:
             # Do not reset lifetime limits or validity. Period buckets are absolute.
-            new,ledger=replay(actions,state,moved,(i+1)*cycle_period,facts,True,ledger)
+            new,ledger=replay(actions,state,moved,(i+1)*cycle_period,facts,True,ledger,policies,policy_facts)
             if any(new.get(k,0)!=state.get(k,0) for k in set(new)|set(state) if k!=cash):raise ValueError("noncash closure")
             gain=new.get(cash,0)-state.get(cash,0)
             if gain<=0:raise ValueError("nonpositive gain")

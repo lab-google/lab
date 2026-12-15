@@ -86,7 +86,9 @@ def reachability(actions,initial):
         changed=False
         for a in actions:
             if a.id in chosen:continue
-            if input_keys(a)<=available:
+            # Nonnegative monotone computed inputs may be zero at the minimum.
+            # Keeping them in the mandatory resource set would wrongly prune feasible actions.
+            if {k for k in input_keys(a) if amount(a,k,a.minimum)>0}<=available:
                 chosen[a.id]=a;available.update(output_keys(a));changed=True
     return list(chosen.values())
 
