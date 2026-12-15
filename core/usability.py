@@ -353,7 +353,10 @@ def explicit_terms(c,run,domain,source_key,pattern,predicates):
 
 def futures(c,run,report):
     from core.taifex_observations import evaluate
-    return evaluate(c,run,report,record,latest)
+    from core.taifex_public_costs import evaluate as evaluate_costs
+    history=evaluate(c,run,report,record,latest)
+    history["published_cost_inputs"]=evaluate_costs(c,run,report,record,latest)
+    return history
 
 
 def deposit(c,run,report):

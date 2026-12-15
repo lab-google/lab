@@ -1,0 +1,100 @@
+"""TAIFEX exchange schedules, separate from broker cost and customer collateral."""
+from datetime import date
+from fractions import Fraction
+import json
+import re
+import z3
+
+from core.db import evidence
+
+BASE="https://openapi.taifex.com.tw/v1/"
+URLS={
+    "taifex_index_margin":BASE+"IndexFuturesAndOptionsMargining",
+    "taifex_fee_schedule":BASE+"FuturesAndOptionsFeeSchedule",
+}
+FIELDS={
+    "taifex_index_margin":("ClearingMargin","MaintenanceMargin","InitialMargin"),
+    "taifex_fee_schedule":("TransactionFee","ClearingFee","SettlementFee","FuturesTransactionTaxRate"),
+}
+
+
+def value(raw):
+    s=str(raw).strip()
+    if not re.fullmatch(r"(?:[0-9]+|[0-9]{1,3}(?:,[0-9]{3})+)(?:\.[0-9]+)?",s):
+        raise ValueError("missing or malformed published rate")
+    return Fraction(s.replace(",",""))
+
+
+def parse(row,key):
+    if key=="taifex_fee_schedule" and row=={"Contract":""}:
+        return None   # Documented feed includes empty contract placeholders.
+    label=row["Contract"]
+    if not isinstance(label,str) or not label.strip():
+        raise ValueError("missing contract")
+    label=label.strip()
+    vals=tuple(value(row[x]) for x in FIELDS[key])
+    if key=="taifex_fee_schedule":
+        if not re.fullmatch(r"[A-Z0-9]{1,16}",label) or vals[-1]>1:
+            raise ValueError("invalid contract or tax fraction")
+        return label,None,"exchange_fee_components",vals
+    stamp=str(row["Date"])
+    if not re.fullmatch(r"[0-9]{8}",stamp):
+        raise ValueError("invalid margin reporting date")
+    day=date.fromisoformat(stamp[:4]+"-"+stamp[4:6]+"-"+stamp[6:])
+    category="option_risk_parameter" if re.search(r"風險保證金\([ABC]\)值",label) else "published_margin_levels"
+    return label,day.isoformat(),category,vals
+
+
+def evaluate(c,run,report,record,latest):
+    by_source={};all_checks=[]
+    for key,fields in FIELDS.items():
+        src=report.get(key,{})
+        doc=latest(c,key) if src.get("status")=="OBSERVED" else None
+        output={"status":"SOURCE_UNAVAILABLE","source_url":URLS[key],"normalized_rows":[],"blank_placeholders":0,"malformed_rows":0}
+        by_source[key]=output
+        if not doc:
+            continue
+        candidates={};ambiguous=set();checks=[]
+        for sec,loc,raw in c.execute("SELECT id,locator,text FROM document_sections WHERE document_id=? ORDER BY locator",(doc,)):
+            try:
+                row=parse(json.loads(raw),key)
+                if row is None:
+                    output["blank_placeholders"]+=1;continue
+                label,day,category,vals=row;identity=(label,day)
+                if identity in candidates and candidates[identity][2]!=row:
+                    ambiguous.add(identity)
+                candidates.setdefault(identity,(sec,loc,row,raw))
+            except (ValueError,KeyError,TypeError,ZeroDivisionError):
+                output["malformed_rows"]+=1
+        for identity,(sec,loc,(label,day,category,vals),raw) in candidates.items():
+            if identity in ambiguous:continue
+            # Keep the full source-specific rows. Option scenario A/B/C is not
+            # a direct cash requirement. Exchange components are not summed or
+            # relabelled as a broker's customer fee, nor asserted current.
+            ev=evidence(c,doc,loc,raw,sec)
+            output["normalized_rows"].append({
+                "contract":label,"report_date":day,"kind":category,
+                "published":dict(zip(fields,map(str,vals))),"evidence_id":ev,
+            })
+            q=z3.Reals(" ".join(fields));solver=z3.Solver()
+            solver.add(*(var==z3.RealVal(str(n)) for var,n in zip(q,vals)))
+            if key=="taifex_index_margin":
+                solver.add(z3.Or(q[0]<0,q[1]<q[0],q[2]<q[1]))
+                description="exchange margin tier ordering; option A/B/C rows are only formula parameters"
+            else:
+                solver.add(z3.Or(q[0]<0,q[1]<0,q[2]<0,q[3]<0,q[3]>1))
+                description="separate exchange components and published tax fraction; no customer fee or tax base"
+            checks.append(record(c,run,"futures",key+":"+loc,solver,"UNSAT",[ev],description))
+        output["ambiguous_identities"]=len(ambiguous)
+        output["checks"]=len(checks)
+        output["status"]="DIAGNOSTIC_Z3" if checks and all(x["matched"] for x in checks) and not ambiguous and not output["malformed_rows"] else "FAILED"
+        all_checks+=checks
+    if all(x["status"]=="DIAGNOSTIC_Z3" for x in by_source.values()):
+        status="DIAGNOSTIC_Z3"
+    elif any(x["status"]=="DIAGNOSTIC_Z3" for x in by_source.values()):
+        status="PARTIAL_Z3"
+    else:
+        status="FAILED"
+    return {"status":status,"sources":by_source,"checks":all_checks,
+            "scope":"published exchange schedules only; no margin estimate, executable quote or realized cash flow",
+            "missing":"broker commissions and add-ons, account eligibility, tax basis, live pricing and complete settlement"}

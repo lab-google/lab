@@ -43,6 +43,8 @@ URLS={
  "commodity_csv":"https://data.moa.gov.tw/Service/OpenData/FromM/FarmTransData.aspx?FOTT=CSV&IsTransData=1&UnitId=037",
 }
 URLS.update(PROCUREMENT_HISTORY_URLS)
+from core.taifex_public_costs import URLS as TAIFEX_COST_URLS
+URLS.update(TAIFEX_COST_URLS)
 
 def fetch_once(url):
     with requests.get(url,stream=True,timeout=(10,45),headers={"User-Agent":"LAB public data research/1.0"}) as r:
@@ -147,7 +149,7 @@ def index(c,key,raw,h):
         if new:
             for i,row in enumerate(rows):section(c,doc,str(i),canonical(row))
         return {"status":"OBSERVED","rows":len(rows),"raw_sha256":h,"semantic_rules":0}
-    if key in ("stock","stock_company","commodity","commodity_csv","commodity_page","commodity_historical","bank_deposit","bank_deposit_en","bank_deposit_dated","bank_deposit_cbc","procurement_sme","futures_day","options_day"):
+    if key in ("stock","stock_company","commodity","commodity_csv","commodity_page","commodity_historical","bank_deposit","bank_deposit_en","bank_deposit_dated","bank_deposit_cbc","procurement_sme","futures_day","options_day",*TAIFEX_COST_URLS):
         if key=="commodity_historical":
             rows=historical_crop(raw)
         elif key in ("bank_deposit","bank_deposit_en","bank_deposit_dated"):
