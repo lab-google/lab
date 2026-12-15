@@ -291,4 +291,14 @@ class PlannerPolicyTests(unittest.TestCase):
         self.assertEqual(plan([a],{"cash":2},"cash",1,0,policies=[p],policy_facts={"restricted":True})["status"],"NO_MODEL")
         self.assertEqual(plan([a],{"cash":2},"cash",1,0,policies=[p],policy_facts={"restricted":True,"exception":False})["status"],"NO_MODEL")
         self.assertEqual(plan([a],{"cash":2},"cash",1,0,policies=[p],policy_facts={"restricted":True,"exception":True})["status"],"SAT")
+class SemanticQueueTests(unittest.TestCase):
+    def test_exact_candidate_and_compiler(self):
+        from core.semantic_queue import deterministic,validate,compile_candidate
+        import z3
+        t="每人每年不得超過新臺幣五萬元。"
+        obj=next(deterministic(t));v=validate(obj,t)
+        self.assertEqual(v["value"],"50000")
+        a,g,p=compile_candidate(v,"fixture")
+        s=z3.Solver();s.add(a,g,z3.Not(p));self.assertEqual(s.check(),z3.unsat)
+        with self.assertRaises(ValueError):validate({**obj,"value":"50001"},t)
 if __name__=="__main__":unittest.main()

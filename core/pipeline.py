@@ -251,6 +251,9 @@ def main():
         report["source_discovery"]=discover(c,run)
         report["discovered_fetch"]=fetch_discovered(c,run,OUT)
         report["source_coverage"]=coverage(c,run)
+    from core.semantic_queue import run as semantic_run
+    from core.usability import record
+    report["semantic_extraction"]=semantic_run(c,run,record,max(0,min(8,int(os.environ.get("LAB_SEMANTIC_LIMIT","0")))))
     check(c);c.commit()
     report["stored_models_reload"]=reload_solver_models(c,run)
     from core.daily_report import write as write_daily

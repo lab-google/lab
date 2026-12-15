@@ -1,6 +1,11 @@
 name: LAB persistent database
 on:
   workflow_dispatch:
+    inputs:
+      semantic_limit:
+        description: "CPU semantic proposals per run (0-8)"
+        type: number
+        default: 4
   push:
     branches: [main]
     paths:
@@ -61,8 +66,15 @@ jobs:
         run: |
           bash storage.sh prepare
           bash database_store.sh restore
+      - name: Install optional local semantic model runtime
+        if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.semantic_limit > 0)
+        run: |
+          pip install torch==2.6.0 --index-url https://download.pytorch.org/whl/cpu
+          pip install transformers==4.51.3
       - name: Import and solve
         id: collect
+        env:
+          LAB_SEMANTIC_LIMIT: ${{ github.event_name == 'schedule' && '4' || github.event_name == 'workflow_dispatch' && inputs.semantic_limit || '0' }}
         run: python -m core.pipeline
       - name: Archive source evidence
         if: ${{ !cancelled() && steps.restore.outcome == 'success' && (steps.collect.outcome == 'success' || steps.collect.outcome == 'failure') }}
