@@ -668,4 +668,26 @@ class SourceBoundModelSelectionTests(unittest.TestCase):
         self.assertEqual(model.extract_actions("點數可兌換現金。"),[])
         model._choose_ab=lambda system,prompt:"B"
         self.assertEqual(model.extract_actions(text),[])
+class CorpusReconciliationTests(unittest.TestCase):
+    def test_snapshot_and_missing_article_detection(self):
+        from core.pipeline import laws
+        from core.corpus_reconciliation import reconcile,history
+        from core.db import digest
+        import json
+        fixture=[{"LawName":"測試法","LawPCode":"T1","LawURL":"https://example.org/law","LawArticles":[{"ArticleNo":"第 1 條","ArticleContent":"第一條文字"},{"ArticleNo":"第 2 條","ArticleContent":"第二條文字"}]}]
+        raw=json.dumps(fixture,ensure_ascii=False).encode()
+        with tempfile.TemporaryDirectory() as d:
+            c=connect(Path(d)/"laws.sqlite");source(c,"law","https://example.org","law")
+            laws(c,"law",raw,digest(raw))
+            r=reconcile(c,"run1","law",raw,digest(raw))
+            self.assertEqual(r["status"],"MATCH")
+            self.assertEqual(r["matched_articles"],2)
+            lid=digest(["law","T1"])
+            self.assertEqual(len(history(c,lid)),1)
+            c.execute("DELETE FROM law_articles WHERE article_no='第 2 條'")
+            r=reconcile(c,"run2","law",raw,digest(raw))
+            self.assertEqual(r["status"],"MISMATCH")
+            self.assertEqual(r["matched_articles"],1)
+            self.assertEqual(r["issues"]["article_content_or_count_mismatch"],1)
+            c.close()
 if __name__=="__main__":unittest.main()

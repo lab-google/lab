@@ -276,6 +276,8 @@ def main():
                     source(c,key,URLS[key],key,"FAILED");task(c,run,key,"FAILED",info)
                 report[key]={"status":"FAILED",**info}
     with c:
+        from core.corpus_reconciliation import from_archive
+        report["corpus_reconciliation"]=from_archive(c,run,report,RAW)
         report["policy"]=extract_from_corpus(c,run)
     from core.action_store import init as init_action_store
     init_action_store(c)

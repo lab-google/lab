@@ -33,7 +33,7 @@ def write(c,run,report,out):
     from core.opportunity_verifier import summary as opportunity_summary
     verified=opportunity_summary(c,run)
     provenance=trace(c,run,report)
-    result={"run":run,"commit":os.environ.get("GITHUB_SHA","LOCAL_UNKNOWN"),"provenance":provenance,"changes":report.get("changes",{}),"evidence_gap_research":report.get("evidence_gap_research",{}),"semantic_coverage":report.get("semantic_coverage",{}),"generated_at":now(),"status":"INCOMPLETE","confirmed_real_profit":verified["confirmed_profit_count"],"verified_bounded_models":verified["verified_bounded_models"],
+    result={"run":run,"commit":os.environ.get("GITHUB_SHA","LOCAL_UNKNOWN"),"provenance":provenance,"changes":report.get("changes",{}),"evidence_gap_research":report.get("evidence_gap_research",{}),"semantic_coverage":report.get("semantic_coverage",{}),"corpus_reconciliation":report.get("corpus_reconciliation",{}),"generated_at":now(),"status":"INCOMPLETE","confirmed_real_profit":verified["confirmed_profit_count"],"verified_bounded_models":verified["verified_bounded_models"],
             "conditional_candidates_this_run":fresh,"invalidated_query_count":invalidated,
             "active_rule_records":current,"historical_rule_records":hist,
             "source_coverage":report.get("source_coverage",{}),"domain_status":audit.get("acceptance",{}).get("domain_status",{}),
