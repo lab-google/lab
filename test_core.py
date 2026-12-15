@@ -690,4 +690,18 @@ class CorpusReconciliationTests(unittest.TestCase):
             self.assertEqual(r["matched_articles"],1)
             self.assertEqual(r["issues"]["article_content_or_count_mismatch"],1)
             c.close()
+class OperationsAuditTests(unittest.TestCase):
+    def test_daily_sla_does_not_count_push_or_manual(self):
+        from core.operations import compute
+        from datetime import datetime,timezone,timedelta
+        at=datetime(2026,12,15,12,tzinfo=timezone.utc)
+        latest=datetime(2026,12,13,22,tzinfo=timezone.utc)
+        def run(i,event="schedule",status="success"):
+            return {"id":i+100,"event":event,"created_at":(latest-timedelta(days=i)+timedelta(minutes=5)).isoformat(),"status":"completed","conclusion":status}
+        r=compute([run(i) for i in range(29)]+[run(29,"push")],at)
+        self.assertEqual(r["successful_slots"],29)
+        self.assertEqual(r["slots_with_actual_runs"],29)
+        self.assertEqual(r["status"],"INCOMPLETE")
+        self.assertEqual(compute([run(i) for i in range(30)],at)["status"],"PASS")
+        self.assertEqual(compute([run(i,status="failure" if i<2 else "success") for i in range(30)],at)["status"],"INCOMPLETE")
 if __name__=="__main__":unittest.main()

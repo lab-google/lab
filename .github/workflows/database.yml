@@ -85,6 +85,10 @@ jobs:
         run: |
           pip install torch==2.6.0 --index-url https://download.pytorch.org/whl/cpu
           pip install transformers==4.51.3
+      - name: Collect independent scheduled-run history
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python -m core.operations
       - name: Import and solve
         id: collect
         env:
