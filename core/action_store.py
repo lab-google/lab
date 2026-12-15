@@ -19,7 +19,8 @@ def init(c):
     from core.review import DDL as REVIEW_DDL
     c.executescript(REVIEW_DDL)
 
-def market_actions(c,allowed_ids):
+def market_actions(c,allowed_ids,at=None):
+    at=at or datetime.now(timezone.utc)
     rows=c.execute("""SELECT r.id,r.ir,r.evidence_id,s.domain,d.fetched_at
     FROM rules r JOIN evidence e ON e.id=r.evidence_id JOIN documents d ON d.id=e.document_id
     JOIN sources s ON s.id=r.source_id
@@ -30,7 +31,7 @@ def market_actions(c,allowed_ids):
         if rid not in allowed_ids:continue
         obj=json.loads(raw)
         # Age guard: do not import historical books into current relaxed models.
-        age=(datetime.now(timezone.utc)-datetime.fromisoformat(stamp)).total_seconds()
+        age=(at-datetime.fromisoformat(stamp)).total_seconds()
         if not 0<=age<=600:continue
         payload={"id":rid,"domain":domain,"evidence":[ev],"inputs":obj["inputs"],"outputs":obj["outputs"],
                  "minimum":obj["minimum"],"maximum":obj["capacity"],"limit":{"id":rid,"max_uses":obj["uses"],"max_volume":obj["capacity"]},
@@ -112,15 +113,16 @@ def latest_action_ids(c):
     return [r[0] for r in c.execute("SELECT action_id FROM run_action_set WHERE run_id=? ORDER BY action_id",(row[0],))]
 
 def current_actions(c,ids,at=None):
+    at=at or datetime.now(timezone.utc)
     return [a for a in load(c,list(dict.fromkeys(ids))) if action_is_current(c,a,at)]
 
 def replan_after_semantics(c,run,new_ids):
     """Use the latest persisted universe, not old quote data from worker inputs."""
     return plan_action_ids(c,run,latest_action_ids(c)+list(new_ids),import_review=False)
 
-def invalidate(c,run,current):
+def invalidate(c,run,current,at=None):
     from core.review import context_hash
-    active_context=context_hash(c,current)
+    active_context=context_hash(c,current,at=at)
     # Full candidate universe is a dependency: newly introduced actions may
     # change a previous UNSAT, not just the SAT witness.
     current=set(current);invalidated=0
@@ -138,7 +140,8 @@ def run_planner(c,run,market_report,audit=None):
     init(c)
     # A failed venue may have left previously saved market rows; explicitly exclude.
     allowed={rid for item in market_report.values() for rid in item.get("current_rule_ids",[])}
-    ids=market_actions(c,allowed)
+    at=datetime.now(timezone.utc)
+    ids=market_actions(c,allowed,at)
     fresh=[]
     for rid in ids:
         sid=c.execute("SELECT source_id FROM rules WHERE id=?",(rid,)).fetchone()[0]
@@ -148,7 +151,7 @@ def run_planner(c,run,market_report,audit=None):
     fresh.extend(audit.get("fx_action_ids",[]))
     fresh.extend(audit.get("semantic_action_ids",[]))
     fresh.extend(audit.get("bank_alternative",{}).get("action_ids",[]))
-    return plan_action_ids(c,run,fresh)
+    return plan_action_ids(c,run,fresh,_as_of=at)
 
 def save_opportunity(c,run,rid,cash,result,actions,horizon,policies,proofs,query_type):
     from core.opportunity_verifier import classify,persist,witness_diagnostics
@@ -166,16 +169,17 @@ def save_opportunity(c,run,rid,cash,result,actions,horizon,policies,proofs,query
     result["diagnostics"]=verification["diagnostics"]
     c.execute("UPDATE opportunities SET details=? WHERE id=?",(canonical(result),oid))
 
-def plan_action_ids(c,run,ids,import_review=True):
+def plan_action_ids(c,run,ids,import_review=True,*,_as_of=None):
     from core.review import resolve,context_hash,import_manifest
     import os
-    active=current_actions(c,ids)
+    at=_as_of or datetime.now(timezone.utc)
+    active=current_actions(c,ids,at)
     fresh=[a.id for a in active]
     if import_review and os.environ.get("LAB_PRIVATE_REVIEW_MANIFEST"):
         import_manifest(c,os.environ["LAB_PRIVATE_REVIEW_MANIFEST"])
-    invalidated=invalidate(c,run,fresh)
-    actions,policies,proofs=resolve(c,active);results=[]
-    ctx=context_hash(c,fresh)
+    invalidated=invalidate(c,run,fresh,at)
+    actions,policies,proofs=resolve(c,active,at);results=[]
+    ctx=context_hash(c,fresh,at=at)
     groups=group_context(c,actions)
     c.execute("DELETE FROM run_action_set WHERE run_id=?",(run,))
     for aid in fresh:c.execute("INSERT INTO run_action_set VALUES(?,?)",(run,aid))
@@ -183,8 +187,10 @@ def plan_action_ids(c,run,ids,import_review=True):
     # without explicit documented transfers. No inferred transfer at par.
     from core.planner import input_keys,output_keys
     all_cash_assets=sorted({k for a in actions for k in input_keys(a)|output_keys(a) if k.endswith(":TWD") and k not in ("consumption:TWD","scenario:TWD")})
-    cash_assets=all_cash_assets[:24]
-    horizon=min(366,max([a.closes+a.duration for a in actions]+[0]))
+    cash_limit=24
+    cash_assets=all_cash_assets[:cash_limit]
+    requested_horizon=max([a.closes+a.duration for a in actions]+[0])
+    horizon=min(366,requested_horizon)
     for cash in cash_assets:
         for strict in (True,False):
             result=plan(actions,{cash:10000},cash,horizon=horizon,steps=6,strict=strict,policies=policies,**groups)
@@ -197,7 +203,7 @@ def plan_action_ids(c,run,ids,import_review=True):
                 c.execute("INSERT OR IGNORE INTO plan_dependencies VALUES(?,?,?)",(rid,id,h))
             if result["status"]=="SAT":
                 save_opportunity(c,run,rid,cash,result,actions,horizon,policies,proofs,"CASH_CLOSURE")
-            results.append({"cash":cash,**result})
+            results.append({"cash":cash,"query_type":"CASH_CLOSURE",**result})
         # Explicit cross-domain objective, separate from ordinary cash closure.
         r=plan(actions,{cash:10000},cash,horizon=horizon,steps=6,strict=False,policies=policies,min_domains=2,min_sources=3,**groups)
         model=r.pop("model","");rid=digest([run,"cross_domain",cash])
@@ -217,9 +223,18 @@ def plan_action_ids(c,run,ids,import_review=True):
         for aid in fresh:
             h=c.execute("SELECT version_hash FROM action_ir WHERE id=?",(aid,)).fetchone()[0]
             c.execute("INSERT OR IGNORE INTO plan_dependencies VALUES(?,?,?)",(rid,aid,h))
-        results.append({"cash":"scenario:TWD",**r})
+        results.append({"cash":"scenario:TWD","query_type":"NONCASH_GOAL",**r})
     from core.opportunity_verifier import summary as opportunity_summary
-    result={"opportunity_summary":opportunity_summary(c,run),"status":"PARTIAL_Z3" if any(x["status"] in ("SAT","UNSAT") for x in results) else "FAILED",
+    outcomes={}
+    for row in results:
+        key=row["query_type"]+("_STRICT" if row["strict"] else "_CONDITIONAL")
+        counts=outcomes.setdefault(key,{})
+        counts[row["status"]]=counts.get(row["status"],0)+1
+    search_scope={"as_of_utc":at.astimezone(timezone.utc).isoformat(),
+                  "cash_asset_cap":cash_limit,"cash_assets_omitted":len(all_cash_assets)-len(cash_assets),
+                  "requested_horizon":requested_horizon,"horizon":horizon,
+                  "max_cash_steps":6,"noncash_steps":2,"solver_timeout_ms":8000,"outcomes":outcomes}
+    result={"search_scope":search_scope,"opportunity_summary":opportunity_summary(c,run),"status":"PARTIAL_Z3" if any(x["status"] in ("SAT","UNSAT") for x in results) else "FAILED",
             "action_count":len(actions),"input_action_count":len(set(ids)),"expired_or_inactive_actions":len(set(ids))-len(actions),"cash_assets_total":len(all_cash_assets),"cash_assets_searched":len(cash_assets),"horizon":horizon,"invalidated_previous_queries":invalidated,"queries":results,
             "domains":sorted({a.domain for a in actions}),"reviewed_actions":len(proofs),"policy_bindings":len(policies),"missing":"conditional market, physical FX and consumption mappings; verified transfers, legal permissions, settlement terms and other domains remain incomplete"}
     task(c,run,"temporal_planner",result["status"],result)

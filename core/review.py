@@ -127,7 +127,8 @@ def resolve(c,actions,at=None):
         result.append(a)
     return result,policies,proofs
 
-def context_hash(c,ids):
+def context_hash(c,ids,at=None):
+    at=at or datetime.now(timezone.utc)
     values=[]
     for aid in sorted(ids):
         a=c.execute("SELECT version_hash FROM action_ir WHERE id=?",(aid,)).fetchone()
@@ -135,7 +136,7 @@ def context_hash(c,ids):
         reviews=c.execute("SELECT id,valid_until FROM action_reviews WHERE action_id=? ORDER BY id",(aid,)).fetchall()
         valid=[]
         for rid, in c.execute("SELECT id FROM action_reviews WHERE action_id=?",(aid,)):
-            try:validate_stored_review(c,rid,aid);valid.append(rid)
+            try:validate_stored_review(c,rid,aid,at);valid.append(rid)
             except (ValueError,KeyError,TypeError):pass
         from core.references import evidence_dependencies
         payload=c.execute("SELECT payload FROM action_ir WHERE id=?",(aid,)).fetchone()

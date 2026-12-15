@@ -34,6 +34,7 @@ def summarize(report):
         "confirmed_profit_count": report.get("confirmed_profit_count"),
         "source_status": {k: v.get("status") for k, v in sources.items() if isinstance(v, dict) and "status" in v},
         "reload": {k: v for k, v in sources.get("stored_models_reload", {}).items() if k != "details"},
+        "temporal_search_scope": sources.get("temporal_planner", {}).get("search_scope", {}),
         "acceptance": sources.get("z3_input_audit", {}).get("acceptance", {}),
         "acceptance_failures": failures(report),
         "statutory_references": sources.get("statute_references", {}),
