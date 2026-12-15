@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: ['.github/workflows/source-diagnostic.yml']
+    paths: ['.github/workflows/source-diagnostic.yml', 'tools/official_archive_diagnostic.py', 'tools/test_official_archive_diagnostic.py']
 permissions:
   contents: read
 jobs:
@@ -11,16 +11,20 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
+      - uses: actions/checkout@v4
+      - name: Verify official archive diagnostic
+        run: python -m unittest tools.test_official_archive_diagnostic
       - name: Download and inspect public sources
         run: |
           python - <<'PY'
-          import urllib.request as u, json, csv, io, zipfile, re, hashlib
-          import xml.etree.ElementTree as ET
+          import urllib.request as u, json, csv, io, hashlib
+          from tools.official_archive_diagnostic import inspect as inspect_official_archive
           from concurrent.futures import ThreadPoolExecutor
           from html.parser import HTMLParser
           S = {
             "gov_catalog":("csv","https://data.gov.tw/datasets/export/csv"),
             "laws":("zip","https://sendlaw.moj.gov.tw/PublicData/GetFile.ashx?AuData=CF&DType=XML"),
+            "orders":("zip","https://sendlaw.moj.gov.tw/PublicData/GetFile.ashx?DType=XML&AuData=CM"),
             "procurement":("json","https://pcc-api.openfun.app/api/listbydate?date=20261214"),
             "twse":("json","https://openapi.twse.com.tw/v1/exchangeReport/STOCK_DAY_ALL"),
             "twse_catalog":("json","https://openapi.twse.com.tw/v1/swagger.json"),
@@ -76,14 +80,7 @@ jobs:
                       if len(header)<2:raise ValueError("not a CSV table")
                       r.update(fields=header[:25],rows=sum(1 for row in reader if row),status="PARSED")
                   elif kind=="zip":
-                      with zipfile.ZipFile(io.BytesIO(raw)) as z:
-                          r["files"]=z.namelist()[:10]
-                          for info in z.infolist():
-                              if info.filename.lower().endswith(".xml") and info.file_size<200*1024*1024:
-                                  root=ET.fromstring(z.read(info))
-                                  r.update(root=root.tag,root_children=len(root),law_names=sum(1 for e in root.iter() if e.tag=="法規名稱"),articles=sum(1 for e in root.iter() if e.tag=="條文內容"))
-                                  break
-                      r["status"]="PARSED" if "root" in r else "ZIP_ONLY"
+                      r.update(inspect_official_archive(raw,"law" if name=="laws" else "order"))
                   else:
                       p=Text();p.feed(raw.decode("utf-8",errors="replace"))
                       text=" ".join(p.parts)
