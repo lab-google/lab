@@ -430,6 +430,10 @@ def audit(c,run,report):
     cached_laws=all(c.execute("SELECT 1 FROM laws WHERE kind=? AND status=\'LISTED\' LIMIT 1",(k,)).fetchone() for k in ("law","order"))
     result=corpus(c,run,fresh_laws or cached_laws)
     result["statutory_source_freshness"]={"status":"FRESH" if fresh_laws else ("CACHED_UNVERIFIED" if cached_laws else "FAILED"),"scope":"cached previously ingested articles may be used only for historical/conditional analysis"}
+    from core.gazette_calendar import evaluate as gazette_calendar
+    try:gazette=gazette_calendar(c,run,report,record)
+    except (ValueError,KeyError,TypeError) as e:gazette={"status":"FAILED","error":type(e).__name__}
+    result["gazette_publication_calendar"]=gazette
     for k in ("invoice","sports","lottery_eligibility"):
         if k in result:result[k]["freshness_verified"]=fresh_laws
     result["lottery_draws"]=lottery(c,run,report.get("lottery",{}).get("observations",[]))

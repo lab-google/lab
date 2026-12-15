@@ -1,0 +1,46 @@
+from pathlib import Path
+import tempfile
+import unittest
+from xml.etree import ElementTree as E
+
+from core import gazette_calendar as g
+from core.db import connect, digest, source
+from core.pipeline import index
+from core.rehydrate import reload_solver_models
+from core.usability import record
+
+
+def xml(*records):
+    root = E.Element("Gazette")
+    for id, published, deadline, days in records:
+        node = E.SubElement(root, "Record")
+        for k, v in zip(("MetaId", "Date_Published", "Comment_Deadline", "Comment_Days", "Title"),
+                        (id, published, deadline, days, "測試")):
+            E.SubElement(node, k).text = v
+    return E.tostring(root, encoding="utf-8")
+
+
+class GazetteCalendarTest(unittest.TestCase):
+    def test_future_conflict_no_deadline_and_exact_snapshot(self):
+        a, d = "中華民國115年12月15日", "中華民國115年12月29日"
+        raw = xml(("1", a, d, "14"), ("2", a, "", ""), ("3", a, d, "21"),
+                  ("4", "中華民國115年12月30日", "", ""), ("5", a, "", ""), ("5", a, "", ""))
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp)/"test.sqlite"
+            with connect(db) as c:
+                source(c, g.KEY, g.URL, g.KEY)
+                r = index(c, g.KEY, raw, digest(raw))
+                # Later snapshots cannot substitute for the exact raw digest.
+                raw2 = xml(("7", a, "", ""))
+                index(c, g.KEY, raw2, digest(raw2))
+                data = g.evaluate(c, "fixture", {g.KEY:r}, record, as_of="2026-12-29")
+                self.assertEqual(data["counts"], {"deadline_day":1, "no_deadline_listed":1})
+                self.assertEqual(data["excluded"], {"invalid_or_inconsistent_deadline":1,
+                    "future_publication":1, "missing_or_nonunique_identity":2})
+                self.assertEqual(data["notices"][0]["meta_id"], "1")
+                self.assertTrue(all(x["matched"] and not x["executable_profit"] for x in data["checks"]))
+                self.assertEqual(g.evaluate(c, "wrong", {g.KEY:{**r,"raw_sha256":"missing"}}, record)["status"],"SOURCE_UNAVAILABLE")
+                with self.assertRaisesRegex(ValueError, "invalid gazette XML"):
+                    index(c, g.KEY, b"<!DOCTYPE Gazette><Gazette/>", "irrelevant")
+            with connect(db) as c:
+                self.assertEqual(reload_solver_models(c, "fixture")["reloaded"], 2)

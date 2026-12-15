@@ -13,6 +13,7 @@ from core.rehydrate import market_rules,reload_solver_models
 from core.procurement_history import URLS as PROCUREMENT_HISTORY_URLS
 from core.sme_award_pairs import KEY as SME_AWARD_KEY,URL as SME_AWARD_URL,store as store_sme_awards
 
+from core.gazette_calendar import KEY as GAZETTE_KEY,URL as GAZETTE_URL,store as store_gazette
 from core.agri_trace import KEY as AGRI_TRACE_KEY,URL as AGRI_TRACE_URL,store as store_agri_trace
 
 OUT=Path("out")
@@ -46,6 +47,7 @@ URLS={
  "commodity_csv":"https://data.moa.gov.tw/Service/OpenData/FromM/FarmTransData.aspx?FOTT=CSV&IsTransData=1&UnitId=037",
 }
 URLS[AGRI_TRACE_KEY]=AGRI_TRACE_URL
+URLS[GAZETTE_KEY]=GAZETTE_URL
 URLS.update(PROCUREMENT_HISTORY_URLS)
 URLS[SME_AWARD_KEY]=SME_AWARD_URL
 from core.taifex_public_costs import URLS as TAIFEX_COST_URLS
@@ -86,7 +88,7 @@ def failure_info(exc):
     if response is not None:out["http_status"]=response.status_code
     if isinstance(exc,ValueError):
         # Only parser errors with an explicitly known public-facing message.
-        if str(exc) in {"no quote date","no deposit rows","conflicting rates","invalid rate","unknown observation schema","insufficient text","unknown law schema","unexpected archive"}:
+        if str(exc) in {"no quote date","no deposit rows","conflicting rates","invalid rate","unknown observation schema","insufficient text","unknown law schema","unexpected archive","invalid gazette XML","unknown gazette schema"}:
             out["parser_reason"]=str(exc)
     return out
 
@@ -150,6 +152,7 @@ def index(c,key,raw,h):
         if new:
             for item in result["observations"]:section(c,doc,item["game"]+":"+item["issue"],canonical(item))
         return dict(result,raw_sha256=h,semantic_rules=0)
+    if key==GAZETTE_KEY:return store_gazette(c,raw,h)
     if key==AGRI_TRACE_KEY:return store_agri_trace(c,decode_json(raw),h)
     if key==SME_AWARD_KEY:return store_sme_awards(c,decode_json(raw),h)
     if key in PROCUREMENT_HISTORY_URLS:
@@ -287,7 +290,7 @@ def main():
             try:
                 raw,h=job.result()
                 with c:
-                    source(c,key,URLS[key],key,license="OGDL-1.0" if key in ("law","order","government","bank_deposit_cbc","procurement_sme",SME_AWARD_KEY,AGRI_TRACE_KEY) else None)
+                    source(c,key,URLS[key],key,license="OGDL-1.0" if key in ("law","order","government","bank_deposit_cbc","procurement_sme",SME_AWARD_KEY,AGRI_TRACE_KEY,GAZETTE_KEY) else None)
                     result=laws(c,key,raw,h) if key in ("law","order") else index(c,key,raw,h)
                     task(c,run,key,result["status"],result)
                 report[key]=result
