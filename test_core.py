@@ -480,4 +480,19 @@ class OfficialDataAdaptersTests(unittest.TestCase):
         rows=rows_from([{"案號":"x","計畫名稱":"測試","公告日期-起":"2026-12-14","公告日期-迄":"2026-12-20","本年度預計金額":"100,000"}])
         self.assertEqual(rows[0]["planned_amount_twd"],100000)
         with self.assertRaises(ValueError):rows_from([{"案號":"x","金額":100}])
+class CommerceAdapterTests(unittest.TestCase):
+    def test_same_product_instock_and_date(self):
+        from core.commerce import ids_from_list,product_rows
+        from datetime import date
+        uid="20000000-0000-4000-8000-000000000001"
+        url="https://bijia.tw/p/"+uid
+        self.assertEqual(ids_from_list({"currency":"TWD","items":[{"id":uid,"productUrl":url}]}),[uid])
+        a={"id":uid,"productUrl":url,"currency":"TWD","title":"fixture","stores":[
+          {"store":"a","storeUrl":"https://a.example/item","price":100,"inStock":True,"dataDate":"2026-12-15"},
+          {"store":"b","storeUrl":"https://b.example/item","price":150,"inStock":False,"dataDate":"2026-12-15"},
+          {"store":"c","storeUrl":"https://c.example/item","price":200,"inStock":True,"dataDate":"2026-11-15"}]}
+        r=product_rows(a,uid,date(2026,12,15))
+        self.assertEqual(len(r),1)
+        self.assertEqual(r[0]["price_twd"],100)
+        self.assertEqual(product_rows({**a,"warning":"異常價格"},uid,date(2026,12,15)),[])
 if __name__=="__main__":unittest.main()

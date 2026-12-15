@@ -444,6 +444,7 @@ def audit(c,run,report):
         if k in result:result[k]["freshness_verified"]=fresh_laws
     result["lottery_draws"]=lottery(c,run,report.get("lottery",{}).get("observations",[]))
     result["commodity"]=commodity(c,run,report)
+    result["commerce"]=report.get("commerce",{"status":"FAILED","missing":"retail product observations"})
     result["stock"]=stock(c,run,report.get("stock",{}))
     try:
         data=bank(c,run);result.update(data)

@@ -269,6 +269,8 @@ def main():
     init_action_store(c)
     report["markets"]=market(c,run)
     with c:
+        from core.commerce import collect as commerce_collect
+        report["commerce"]=commerce_collect(c,run,fetch)
         report["z3_input_audit"]=audit(c,run,report)
     from core.action_store import run_planner
     from core.references import scan as scan_references

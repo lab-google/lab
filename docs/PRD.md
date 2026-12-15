@@ -661,3 +661,5 @@ SAT 與 UNSAT 都可能是正確求解結果，不能因為沒有正向獲利就
 
 - 中央銀行每日金融機構牌告存放款利率：[資料集 9464](https://data.gov.tw/dataset/9464)、[CSV](https://www.cbc.gov.tw/public/data/OpenData/Rate.csv)。普通額度、銀行代號、利率型別及資料日期分開處理，不將歷史利率視為未來保證。
 - 中小及新創企業署年度委辦招標資訊：[資料集 16370](https://data.gov.tw/dataset/16370)、[JSON](https://pms.sme.gov.tw/PMSApi/v2/ODT/OPN)。此為單一機關來源，預計金額不是決標收入。新增解析器及有界模型，實際擷取與資料格式仍須由 Run 確認。
+
+- 商品比價：新增 [bijia.tw 公開開發文件](https://bijia.tw/developers) 與 [OpenAPI](https://bijia.tw/openapi.json)，每次最多 12 個熱門商品，限同商品 UUID、同觀測日、不同商店的有貨報價。以 Z3 驗證價格差額與額外成本的條件；零售標價不視為轉售收入。完整實際商品資料與可成交性仍待驗證。
