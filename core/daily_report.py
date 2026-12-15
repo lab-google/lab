@@ -39,12 +39,14 @@ def write(c,run,report,out):
             "source_coverage":report.get("source_coverage",{}),"domain_status":audit.get("acceptance",{}).get("domain_status",{}),
             "planner":planner,"semantic_extraction":{k:v for k,v in report.get("semantic_extraction",{}).items() if k!="checks"},"missing":{k:v.get("missing") for k,v in audit.items() if isinstance(v,dict) and v.get("missing")},
             "model_reload":report.get("stored_models_reload",{}),
+            "document_provenance":report.get("document_provenance",{}),
             "disclaimer":"Verified bounded models, conditional witnesses and actual transactions are separate. No real transaction is executed."}
     out=Path(out);out.mkdir(exist_ok=True,parents=True)
     (out/"daily_research.json").write_text(json.dumps(result,ensure_ascii=False,indent=2),encoding="utf-8")
     lines=["# LAB Daily research", "", "Run: "+run,"Commit: "+result["commit"],
            "Data version (active source documents): "+provenance["data_version"],
            "Active source documents: "+str(provenance["active_source_documents"]),
+           "Document provenance coverage: "+canonical(result["document_provenance"].get("current_versions",{})),
            "Planner scope: "+canonical(provenance["planner_scope"]),
            "Current-run solver outcomes: "+canonical(provenance["current_run_solver_outcomes"]),
            "Failed source categories: "+canonical(provenance["failed_sources"]),"",

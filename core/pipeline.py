@@ -163,7 +163,11 @@ def index(c,key,raw,h):
         else:
             obj=decode_json(raw);rows=obj if isinstance(obj,list) else obj.get("Data",obj.get("data",[]))
         if not isinstance(rows,list) or not rows:raise ValueError("unknown observation schema")
-        doc,new=document(c,key,"snapshot",h,h,{"rows":len(rows)})
+        metadata={"rows":len(rows)}
+        if key in ("bank_deposit_cbc","procurement_sme"):
+            # These stable official URLs directly serve the indexed snapshot, not a directory.
+            metadata["source_url"]=URLS[key]
+        doc,new=document(c,key,"snapshot",h,h,metadata)
         if new:
             for i,row in enumerate(rows):section(c,doc,str(i),canonical(row))
         return {"status":"OBSERVED","rows":len(rows),"raw_sha256":h,"semantic_rules":0}
@@ -313,6 +317,8 @@ def main():
         report["semantic_coverage"]=semantic_coverage(c)
     check(c);c.commit()
     report["stored_models_reload"]=reload_solver_models(c,run)
+    from core.provenance_audit import audit as audit_document_provenance
+    report["document_provenance"]=audit_document_provenance(c)
     from core.daily_report import write as write_daily
     report["daily_research"]=write_daily(c,run,report,OUT)
     from core.opportunity_verifier import summary as opportunity_summary
