@@ -242,6 +242,11 @@ def main():
     report["markets"]=market(c,run)
     with c:
         report["z3_input_audit"]=audit(c,run,report)
+    from core.action_store import run_planner
+    from core.references import scan as scan_references
+    with c:
+        report["temporal_planner"]=run_planner(c,run,report["markets"])
+        report["statute_references"]=scan_references(c)
     check(c);c.commit()
     report["stored_models_reload"]=reload_solver_models(c,run)
     result={"run":run,"sources":report,"before":before,"after":counts(c),"confirmed_profit_count":0,"integrity":"ok","limitations":["law corpus indexed; only explicitly tested partial statutory predicates compiled","entry pages are not complete rules","market sample is gross conditional analysis, not bank cash","no complete cross-domain or legal validation"]}

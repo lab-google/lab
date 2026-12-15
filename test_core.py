@@ -189,4 +189,41 @@ class FetchTests(unittest.TestCase):
         with patch("core.pipeline.fetch_once",side_effect=requests.HTTPError(response=r)) as f:
             with self.assertRaises(requests.HTTPError):fetch("https://example.org")
             self.assertEqual(f.call_count,1)
+class TemporalPlannerTests(unittest.TestCase):
+    def action(self,id,src,dst,rate,**kw):
+        from core.planner import Action,Limit
+        return Action(id,kw.pop("domain","test"),("synthetic",),{src:F(1)},{dst:F(rate)},F(1),F(10),
+          kw.pop("limit",Limit(id,1,F(10))),lot=F(1),closes=10,reviewed=True,costs_known=True,validity_known=True,exceptions_resolved=True,**kw)
+    def test_temporal_cross_domain(self):
+        from core.planner import plan
+        rules=[self.action("a","cash","asset",2,duration=2,domain="a"),self.action("b","asset","ticket",1,domain="b"),self.action("c","ticket","cash",1,domain="c",fixed_inputs={"cash":F(1)})]
+        x=plan(rules,{"cash":10},"cash",3,4)
+        self.assertEqual(x["status"],"SAT")
+        self.assertEqual(x["replay"],"MATCH")
+        self.assertGreaterEqual(x["trace"][1]["time"],x["trace"][0]["time"]+2)
+        self.assertEqual(plan(rules,{"cash":10},"cash",3,1)["status"],"UNSAT")
+    def test_guard_and_fixed_fee(self):
+        from core.planner import plan,stress
+        rules=[self.action("a","cash","asset",2,requires=("eligible",)),self.action("b","asset","cash",1)]
+        self.assertEqual(plan(rules,{"cash":10},"cash",2,2)["status"],"UNSAT")
+        x=plan(rules,{"cash":10},"cash",2,2,{"eligible":"TRUE"})
+        self.assertEqual(x["status"],"SAT")
+        self.assertEqual(stress(rules,{"cash":10},"cash",x["trace"],2,{"eligible":"TRUE"},{"lost":{"eligible":"FALSE"}})[0]["status"],"COUNTEREXAMPLE")
+    def test_shared_and_repetition(self):
+        from core.planner import plan,Limit,replay
+        shared=Limit("once",1,F(10))
+        rules=[self.action("a","cash","asset",2,shared_limits=(shared,)),self.action("b","asset","cash",1)]
+        x=plan(rules,{"cash":10},"cash",2,2)
+        self.assertEqual(x["status"],"SAT")
+        balance,ledger=replay(rules,{"cash":10},x["trace"],2,{})
+        self.assertEqual(plan(rules,balance,"cash",2,2,prior=ledger)["status"],"UNSAT")
+    def test_period_and_obligation(self):
+        from core.planner import plan,Action,Limit
+        a=Action("a","a",("test",),{"cash":F(1)},{"cash":F(2),"debt":F(1)},F(1),F(1),Limit("a",1,F(1),1),closes=3,reviewed=True,costs_known=True,validity_known=True,exceptions_resolved=True,obligation_resources=("debt",))
+        self.assertEqual(plan([a],{"cash":2},"cash",2,3)["status"],"UNSAT")
+class ReferenceTests(unittest.TestCase):
+    def test_number(self):
+        from core.references import article_key
+        self.assertEqual(article_key("第 11-1 條"),"11-1")
+        self.assertEqual(article_key("第十一條之一"),"11-1")
 if __name__=="__main__":unittest.main()

@@ -1,0 +1,93 @@
+"""Persist typed action IR, run a common planner, track rule dependencies.
+Market adapters are deliberately conditional pending verified settlement and fees.
+"""
+import json
+from fractions import Fraction as F
+from datetime import datetime,timezone
+from core.db import canonical,digest,now,task
+from core.planner import Action,Limit,plan
+
+DDL="""
+CREATE TABLE IF NOT EXISTS action_ir(id TEXT PRIMARY KEY,source_rule_id TEXT NOT NULL REFERENCES rules(id),payload TEXT NOT NULL,version_hash TEXT NOT NULL,created_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS plan_dependencies(result_id TEXT NOT NULL REFERENCES solver_results(id),action_id TEXT NOT NULL REFERENCES action_ir(id),version_hash TEXT NOT NULL,PRIMARY KEY(result_id,action_id));
+CREATE TABLE IF NOT EXISTS plan_invalidation(result_id TEXT NOT NULL REFERENCES solver_results(id),reason TEXT NOT NULL,detected_at TEXT NOT NULL,PRIMARY KEY(result_id,reason));
+CREATE TABLE IF NOT EXISTS statute_references(source_section TEXT NOT NULL REFERENCES document_sections(id),target_name TEXT NOT NULL,target_article TEXT NOT NULL,target_section TEXT REFERENCES document_sections(id),span TEXT NOT NULL,status TEXT NOT NULL,PRIMARY KEY(source_section,target_name,target_article,span));
+"""
+def init(c):c.executescript(DDL)
+
+def market_actions(c):
+    rows=c.execute("""SELECT r.id,r.ir,r.evidence_id,s.domain,d.fetched_at
+    FROM rules r JOIN evidence e ON e.id=r.evidence_id JOIN documents d ON d.id=e.document_id
+    JOIN sources s ON s.id=r.source_id
+    WHERE r.kind IN ('buy','sell') AND r.system_to IS NULL AND d.system_to IS NULL
+      AND e.verified=1 AND s.status='FETCHED'""").fetchall()
+    ids=[]
+    for rid,raw,ev,domain,stamp in rows:
+        obj=json.loads(raw)
+        # Age guard: do not import historical books into current relaxed models.
+        age=(datetime.now(timezone.utc)-datetime.fromisoformat(stamp)).total_seconds()
+        if not 0<=age<=600:continue
+        payload={"id":rid,"domain":domain,"evidence":[ev],"inputs":obj["inputs"],"outputs":obj["outputs"],
+                 "minimum":obj["minimum"],"maximum":obj["capacity"],"limit":{"id":rid,"max_uses":obj["uses"],"max_volume":obj["capacity"]},
+                 "opens":0,"closes":0,"requires":["market_execution_eligible"],"costs_known":False,"reviewed":False,
+                 "exceptions_resolved":False,"validity_known":False}
+        h=digest(payload)
+        c.execute("INSERT OR IGNORE INTO action_ir VALUES(?,?,?,?,?)",(rid,rid,canonical(payload),h,now()))
+        ids.append(rid)
+    return ids
+
+def load(c,ids):
+    actions=[]
+    for id in ids:
+        row=c.execute("SELECT payload,version_hash FROM action_ir WHERE id=?",(id,)).fetchone()
+        if not row:raise ValueError("missing action")
+        obj=json.loads(row[0])
+        if digest(obj)!=row[1]:raise ValueError("action hash mismatch")
+        for k in ("minimum","maximum","lot"):
+            if k in obj:obj[k]=F(obj[k])
+        def lim(x):return Limit(x["id"],int(x["max_uses"]),F(x["max_volume"]),int(x.get("period",0)))
+        obj["limit"]=lim(obj["limit"]);obj["shared_limits"]=tuple(lim(x) for x in obj.get("shared_limits",[]))
+        for k in ("evidence","requires","prohibits","obligation_resources"):obj[k]=tuple(obj.get(k,[]))
+        actions.append(Action(**obj))
+    return actions
+
+def invalidate(c,run,current):
+    # Full candidate universe is a dependency: newly introduced actions may
+    # change a previous UNSAT, not just the SAT witness.
+    current=set(current);invalidated=0
+    for (res,) in c.execute("SELECT DISTINCT result_id FROM plan_dependencies").fetchall():
+        old={x[0] for x in c.execute("SELECT action_id FROM plan_dependencies WHERE result_id=?",(res,))}
+        if old!=current:
+            cur=c.execute("INSERT OR IGNORE INTO plan_invalidation VALUES(?,?,?)",(res,"candidate universe changed",now()))
+            invalidated+=cur.rowcount
+    return invalidated
+
+def run_planner(c,run,market_report):
+    init(c)
+    # A failed venue may have left previously saved market rows; explicitly exclude.
+    ids=market_actions(c)
+    fresh=[]
+    for rid in ids:
+        sid=c.execute("SELECT source_id FROM rules WHERE id=?",(rid,)).fetchone()[0]
+        v=sid.split(":")[-1]
+        if market_report.get(v,{}).get("stored_rules_loaded",0)>0:fresh.append(rid)
+    invalidated=invalidate(c,run,fresh)
+    actions=load(c,fresh);results=[]
+    # Joint universe is supplied to each query; source-scoped assets cannot cross
+    # without explicit documented transfers. No inferred transfer at par.
+    cash_assets=sorted({k for a in actions for k in set(a.inputs)|set(a.outputs) if k.endswith(":TWD")})
+    for cash in cash_assets:
+        for strict in (True,False):
+            result=plan(actions,{cash:10000},cash,horizon=0,steps=4,strict=strict)
+            model=result.pop("model","")
+            rid=digest([run,"temporal_planner",cash,strict])
+            c.execute("INSERT OR REPLACE INTO solver_results VALUES(?,?,?,?,?)",(rid,run,result["status"],model,canonical(result)))
+            for id in fresh:
+                h=c.execute("SELECT version_hash FROM action_ir WHERE id=?",(id,)).fetchone()[0]
+                c.execute("INSERT OR IGNORE INTO plan_dependencies VALUES(?,?,?)",(rid,id,h))
+            results.append({"cash":cash,**result})
+    result={"status":"PARTIAL_Z3" if any(x["status"] in ("SAT","UNSAT") for x in results) else "FAILED",
+            "action_count":len(actions),"invalidated_previous_queries":invalidated,"queries":results,
+            "missing":"only current market actions mapped; no verified cross-domain transfers, legal permissions or settlement terms"}
+    task(c,run,"temporal_planner",result["status"],result)
+    return result
