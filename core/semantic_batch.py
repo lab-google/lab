@@ -61,6 +61,8 @@ def worker(input_path,output_path):
     packet=envelope(input_path);p=packet["payload"]
     if p["run"]!=run_key():raise ValueError("wrong run")
     rows=[];model=None
+    from collections import Counter
+    reasons=Counter()
     if p["items"]:
         from core.local_semantic_model import Extractor
         model=Extractor()
@@ -76,8 +78,10 @@ def worker(input_path,output_path):
                     b=model.extract_actions(chunk)
                     if not isinstance(b,list) or len(b)>12:raise ValueError("action shape")
                     row["actions"].extend(b)
-            row["status"]="PROPOSED"
-        except Exception as e:row.update(status="FAILED",reason=type(e).__name__,proposals=[],actions=[])
+            row["status"]="PROPOSED" if row["proposals"] or row["actions"] else "ABSTAINED"
+        except Exception as e:
+            reasons[type(e).__name__]+=1
+            row.update(status="FAILED",reason=type(e).__name__,proposals=[],actions=[])
         rows.append(row)
         # Checkpoint locally after each section; merger accepts only identified tasks.
         result={"run":p["run"],"slot":p["slot"],"input_hash":packet["sha256"],"extractor":model.identity,"rows":rows}
@@ -86,11 +90,14 @@ def worker(input_path,output_path):
         result={"run":p["run"],"slot":p["slot"],"input_hash":packet["sha256"],"extractor":"EMPTY_BATCH","rows":[]}
         write(output_path,{"payload":result,"sha256":digest(result)})
     print("SEMANTIC_WORKER_RESULT",p["slot"],len(rows),sum(r["status"]=="PROPOSED" for r in rows),flush=True)
+    print("SEMANTIC_WORKER_DIAGNOSTIC "+canonical({"slot":p["slot"],"failed":dict(reasons),"abstained":sum(r["status"]=="ABSTAINED" for r in rows)}),flush=True)
 
 def ingest(c,directory,batch_id,workers):
     if not re.fullmatch(r"(?:[0-9]+|local)-[0-9]+",batch_id) or not 1<=workers<=15:raise ValueError("batch scope")
     previous=c.execute("SELECT summary FROM semantic_batch_imports WHERE batch_id=?",(batch_id,)).fetchone()
     if previous:return {**json.loads(previous[0]),"already_imported":True}
+    from collections import Counter
+    reasons=Counter();abstained=0
     attempted=accepted=invalid=missing=failed=actions=duplicates=0;seen=set();directory=Path(directory)
     for slot in range(workers):
         inp=envelope(directory/("input-"+str(slot)+".json"));p=inp["payload"]
@@ -120,12 +127,17 @@ def ingest(c,directory,batch_id,workers):
               WHERE s.id=? AND (d.source_id NOT IN ('law','order') OR EXISTS(SELECT 1 FROM laws l WHERE l.latest_document_id=d.id AND l.status='LISTED'))""",(sec,)).fetchone()
             if not actual or actual[4] is not None or actual[5]!="FETCHED" or actual[0]!=item["document_id"] or actual[3]!=item["document_hash"] or digest(actual[2])!=item["text_hash"] or row["text_hash"]!=item["text_hash"]:
                 invalid+=1;continue
-            if actual[6] in ("MODEL_PROPOSED","MODEL_FAILED"):
+            if actual[6] in ("MODEL_PROPOSED","MODEL_FAILED","MODEL_ABSTAINED"):
                 duplicates+=1;continue
             if actual[6] not in ("MODEL_PENDING","MODEL_RETRY"):
                 invalid+=1;continue
+            if row.get("status")=="ABSTAINED" or (row.get("status")=="PROPOSED" and not row.get("proposals") and not row.get("actions")):
+                abstained+=1
+                c.execute("UPDATE semantic_queue SET status='MODEL_ABSTAINED',attempts=attempts+1,updated_at=?,reason='no accepted literal candidate' WHERE section_id=?",(now(),sec))
+                continue
             if row.get("status")!="PROPOSED":
                 failed+=1
+                reasons["worker_"+str(row.get("reason","unknown"))[:48]]+=1
                 c.execute("UPDATE semantic_queue SET status=CASE WHEN attempts>=2 THEN 'MODEL_FAILED' ELSE 'MODEL_RETRY' END,attempts=attempts+1,updated_at=?,reason='worker failed' WHERE section_id=?",(now(),sec))
                 continue
             if not isinstance(row.get("proposals"),list) or not isinstance(row.get("actions"),list) or len(row["proposals"])>96 or len(row["actions"])>96:
@@ -133,18 +145,20 @@ def ingest(c,directory,batch_id,workers):
             valid=0;bad=0
             for candidate in row["proposals"]:
                 try:store(c,sec,actual[0],actual[1],actual[2],candidate,identity);valid+=1
-                except (ValueError,KeyError,TypeError,ZeroDivisionError):bad+=1
+                except (ValueError,KeyError,TypeError,ZeroDivisionError) as exc:
+                    bad+=1;reasons["rule_"+str(exc)[:80]]+=1
             for candidate in row["actions"]:
                 try:add(c,sec,actual[0],actual[1],actual[2],candidate,identity);actions+=1
-                except (ValueError,KeyError,TypeError,ZeroDivisionError):bad+=1
+                except (ValueError,KeyError,TypeError,ZeroDivisionError) as exc:
+                    bad+=1;reasons["action_"+str(exc)[:80]]+=1
             accepted+=valid;invalid+=bad
             # Invalid model output does not count as fully processed.
             status="MODEL_RETRY" if bad else "MODEL_PROPOSED"
             c.execute("UPDATE semantic_queue SET status=CASE WHEN ?='MODEL_RETRY' AND attempts>=2 THEN 'MODEL_FAILED' ELSE ? END,attempts=attempts+1,updated_at=?,reason=? WHERE section_id=?",(status,status,now(),"invalid candidate" if bad else None,sec))
     summary={"batch_id":batch_id,"attempted_sections":attempted,"missing_sections":missing,
         "failed_sections":failed,"invalid_outputs":invalid,"accepted_rule_proposals":accepted,
-        "accepted_action_proposals":actions,"duplicate_or_final_sections":duplicates,
-        "status":"PARTIAL" if missing or failed or invalid else "BATCH_COMPLETE"}
+        "accepted_action_proposals":actions,"duplicate_or_final_sections":duplicates,"abstained_sections":abstained,"rejection_reasons":dict(reasons),
+        "status":"PARTIAL" if missing or failed or invalid or abstained else "BATCH_COMPLETE"}
     c.execute("INSERT INTO semantic_batch_imports VALUES(?,?,?)",(batch_id,canonical(summary),now()))
     return summary
 

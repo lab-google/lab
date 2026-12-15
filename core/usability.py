@@ -382,16 +382,22 @@ def deposit(c,run,report):
     from datetime import datetime
     from zoneinfo import ZoneInfo
     today=datetime.now(ZoneInfo("Asia/Taipei")).date().isoformat()
-    candidates={}
+    candidates={};observed_dates=set()
     for key in keys:
         d=latest(c,key)
         for sec,loc,raw in c.execute("SELECT id,locator,text FROM document_sections WHERE document_id=?",(d,)):
             row=json.loads(raw)
-            if row.get("quoted_date")!=today:continue
-            identity=(row.get("bank_code","004"),row["kind"],row.get("rate_mode","unspecified"))
+            quoted=row.get("quoted_date")
+            if not quoted or quoted>today:continue
+            observed_dates.add(quoted)
+            bank=row.get("bank_code","004")
+            if len(bank)==7 and bank.endswith("0000"):bank=bank[:3]
+            identity=(bank,row["kind"],row.get("rate_mode","unspecified"),quoted)
             candidates.setdefault(identity,[]).append((key,d,sec,loc,raw,row))
     checks=[];conflicts=[]
+    latest_date=max(observed_dates,default=None)
     for kind,items in candidates.items():
+        if kind[-1]!=latest_date:continue
         if len({i[5]["annual_rate"] for i in items})!=1:
             conflicts.append(kind);continue
         key,doc,sec,loc,raw,row=items[0]
@@ -401,10 +407,10 @@ def deposit(c,run,report):
         ir=profit_ir(variables={"principal":"real","cost":"real"},constraints=[
             C(O("eq",V("principal"),N(10000)),assumption="illustrative 10000 TWD principal"),
             C(O("ge",V("cost"),N(0)),assumption="unknown withholding and charges")],
-            objective=O("sub",S(rate,V("principal")),V("cost")),evidence=[ev],scope="CONDITIONAL",
+            objective=O("sub",S(rate,V("principal")),V("cost")),evidence=[ev],scope="CONDITIONAL" if latest_date==today else "HISTORICAL",
             missing=["actual deposit eligibility","interest convention","future rate","tax and fees"])
         checks.extend(analyze(c,run,"bank_deposit",":".join(kind),ir)["checks"])
-    return {"status":"PARTIAL_Z3" if checks and not conflicts and all(x["matched"] for x in checks) else "FAILED","checks":checks,"sources":keys,"conflicts":conflicts,"quoted_date":today,"missing":"actual account eligibility, daily interest convention, future rate, fees and tax"}
+    return {"status":"PARTIAL_Z3" if checks and not conflicts and all(x["matched"] for x in checks) else "FAILED","checks":checks,"sources":keys,"conflicts":conflicts,"quoted_date":latest_date,"current_date":today,"freshness":"TODAY" if latest_date==today else "HISTORICAL","missing":"actual account eligibility, daily interest convention, future rate, fees and tax"}
 
 def card_notice(c,run):
     doc=latest(c,"credit_notice")

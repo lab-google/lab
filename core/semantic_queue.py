@@ -90,8 +90,9 @@ def deterministic_pass(c,limit=20000):
     WHERE q.status='PENDING' AND d.system_to IS NULL AND EXISTS(SELECT 1 FROM sources x WHERE x.id=d.source_id AND x.status='FETCHED') AND (d.source_id NOT IN ('law','order') OR EXISTS(SELECT 1 FROM laws l WHERE l.latest_document_id=d.id AND l.status='LISTED')) ORDER BY q.priority DESC,q.section_id LIMIT ?""",(limit,)).fetchall()
     made=0
     for sec,doc,loc,text in rows:
-        for obj in deterministic(text):
-            try:store(c,sec,doc,loc,text,obj,"explicit_quantities_v1");made+=1
+        from core.literal_rules import enumerate_candidates
+        for obj in enumerate_candidates(text):
+            try:store(c,sec,doc,loc,text,obj,"explicit_literal_v2");made+=1
             except (ValueError,ZeroDivisionError):continue
         c.execute("UPDATE semantic_queue SET status='MODEL_PENDING',updated_at=? WHERE section_id=?",(now(),sec))
     return {"processed":len(rows),"proposals":made}

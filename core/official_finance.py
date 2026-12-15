@@ -16,6 +16,12 @@ def date_value(s):
     if not 2000<=y<=2100:raise ValueError("date year")
     return date(y,m,d)
 
+def rate_value(raw):
+    # CBC OAS 9464: 00705 is 00.705 percent, not 705 percent.
+    if re.fullmatch(r"\d{5}",raw):return F(int(raw),100000)
+    if re.fullmatch(r"\d{1,2}(?:\.\d{1,3})?",raw):return F(raw)/100
+    return None
+
 def parse(raw):
     # Strict decoding and exact documented column names; keep original cells.
     for codec in ("utf-8-sig","cp950"):
@@ -23,7 +29,7 @@ def parse(raw):
         except UnicodeDecodeError:continue
     else:raise ValueError("unknown CSV encoding")
     reader=csv.DictReader(io.StringIO(text))
-    def name(k):return re.sub(r"^\d+","",unicodedata.normalize("NFKC",k).strip())
+    def name(k):return re.sub(r"^\d+\s*[.、:]?\s*","",unicodedata.normalize("NFKC",k).strip())
     if not reader.fieldnames:raise ValueError("no header")
     fields={name(k):k for k in reader.fieldnames}
     required=("資料日期","金融機構代號","金融機構名稱","牌告利率名稱","額度代碼","生效日期")
@@ -35,7 +41,7 @@ def parse(raw):
         def get(k):return unicodedata.normalize("NFKC",str(original[fields[k]] or "")).strip()
         label=get("牌告利率名稱")
         kind={"活期存款":"demand","活期儲蓄存款":"savings"}.get(label)
-        if not kind or get("額度代碼") not in ("00",):continue
+        if not kind or get("額度代碼") not in ("00","00000"):continue
         bank=get("金融機構代號")
         if not bank or not get("金融機構名稱"):continue
         try:
@@ -44,9 +50,8 @@ def parse(raw):
         if effective>dt:continue
         for mode,column in rates.items():
             raw_rate=unicodedata.normalize("NFKC",str(original.get(column) or "")).strip()
-            if not re.fullmatch(r"\d{1,2}(?:\.\d{1,3})?",raw_rate):continue
-            rate=F(raw_rate)/100
-            if not 0<rate<=1:continue
+            rate=rate_value(raw_rate)
+            if rate is None or not 0<rate<=1:continue
             key=(bank,kind,mode,dt.isoformat())
             if key in seen:
                 if seen[key]!=rate:raise ValueError("conflicting CBC rates")

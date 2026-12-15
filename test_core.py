@@ -578,4 +578,19 @@ class DailyResearchTraceTests(unittest.TestCase):
             for expected in ("tested-sha",data["data_version"],"ConnectTimeout",'"UNSAT":1'):
                 self.assertIn(expected,md)
             self.assertNotIn("secret=hidden",md)
+class LiteralAndRateTests(unittest.TestCase):
+    def test_cbc_fixed_width_official_example(self):
+        from core.official_finance import parse
+        t="0資料日期,1金融機構代號,2金融機構名稱,4牌告利率名稱,8額度代碼,10生效日期,12固定利率(2位整數/3位小數),13機動利率(2位整數/3位小數)\n1151214,0040000,臺灣銀行,活期存款,00000,1130325,00000,00705\n"
+        r=parse(t.encode("utf-8-sig"))
+        self.assertEqual(len(r),1)
+        self.assertEqual(r[0]["annual_rate"],"141/20000")
+        self.assertEqual(r[0]["quoted_date"],"2026-12-14")
+    def test_literal_proposals_not_permissions(self):
+        from core.literal_rules import enumerate_candidates
+        from core.semantic_queue import validate
+        t="申請人不得轉讓點數。申請人應提出證明。申請人不得不繳費。"
+        out=enumerate_candidates(t)
+        self.assertEqual([x["effect"] for x in out],["deny","require"])
+        self.assertTrue(all(validate(x,t)["status"]=="UNKNOWN" for x in out))
 if __name__=="__main__":unittest.main()
