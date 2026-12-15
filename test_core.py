@@ -246,4 +246,25 @@ class DiscoveryTests(unittest.TestCase):
         t="<p>掛牌日期 ： 2026/12/15</p><table><tr><td>活期存款利率</td><td>0.705</td></tr><tr><td>活期儲蓄存款利率</td><td>0.825</td></tr></table>"
         x=deposit_rows(t.encode())
         self.assertEqual({r["kind"]:r["annual_rate"] for r in x},{"demand":"141/20000","savings":"33/4000"})
+class VerificationTests(unittest.TestCase):
+    def test_exact_optimum_and_qualification_counterexample(self):
+        from core.planner import Action,Limit,plan
+        from core.verify import maximize_cents,qualification_counterexample
+        a=Action("a","test",("fixture",),{"cash":F(1)},{"cash":F(2)},F(1),F(3),Limit("a",1,F(3)),lot=F(1),closes=0,requires=("eligible",),reviewed=True,costs_known=True,validity_known=True,exceptions_resolved=True)
+        r=maximize_cents([a],{"cash":10},"cash",1,0,{"eligible":"TRUE"})
+        self.assertEqual(r["lower_gain"],"3")
+        self.assertTrue(r["cent_optimal"])
+        x=qualification_counterexample([a],r["best"]["trace"],{"eligible":"TRUE"},{"eligible"})
+        self.assertEqual(x["status"],"SAT")
+        self.assertFalse(x["counterexample"]["eligible"])
+    def test_100_explicit_periods(self):
+        from core.planner import Action,Limit
+        from core.verify import repeat
+        a=Action("a","test",("fixture",),{"cash":F(1)},{"cash":F(2)},F(1),F(1),Limit("a",1,F(1),1),lot=F(1),closes=99,reviewed=True,costs_known=True,validity_known=True,exceptions_resolved=True)
+        x=repeat([a],{"cash":10},"cash",[{"id":"a","time":0,"qty":"1"}],{},100,1)
+        self.assertEqual(x["completed"],100)
+        self.assertEqual(x["net"],"100")
+        from dataclasses import replace
+        b=replace(a,limit=Limit("a",1,F(1)))
+        self.assertEqual(repeat([b],{"cash":10},"cash",[{"id":"a","time":0,"qty":"1"}],{},100,1)["completed"],1)
 if __name__=="__main__":unittest.main()

@@ -213,7 +213,7 @@ def market(c,run):
                     c.execute("INSERT INTO opportunities VALUES(?,?,?,?,?,?)",(oid,run,"CONDITIONAL","10000",result["net"],canonical(result)))
                     for i,(rid,amount) in enumerate(result["trace"]):c.execute("INSERT INTO opportunity_steps(opportunity_id,step,rule_id,details) VALUES(?,?,?,?)",(oid,i,rid,canonical({"amount":amount})))
                 checks.append({k:v for k,v in result.items() if k!="trace"})
-            report[venue]={"catalog":len(rows),"sample":len(selected),"books":len(books),"rules":len(rules),"stored_rules_loaded":len(rules),"fee_observed":str(fee) if fee is not None else None,"coverage_truncated":cut or len(found)>len(selected),"checks":checks}
+            report[venue]={"catalog":len(rows),"sample":len(selected),"books":len(books),"rules":len(rules),"stored_rules_loaded":len(rules),"current_rule_ids":[r.id for r in rules],"fee_observed":str(fee) if fee is not None else None,"coverage_truncated":cut or len(found)>len(selected),"checks":checks}
             c.commit()
         except Exception as e:
             c.rollback();report[venue]={"status":"FAILED","error":type(e).__name__}

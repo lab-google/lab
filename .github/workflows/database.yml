@@ -84,7 +84,8 @@ jobs:
           a=r["sources"]["z3_input_audit"]["acceptance"]
           reload=r["sources"]["stored_models_reload"]
           print("Z3_INPUT_GATE "+json.dumps({"domains":a["domain_status"],"fully_usable_domains":a["fully_usable_domains"],"reload":reload},ensure_ascii=False))
-          if reload["status"]!="PASS" or any(v!="FULL_Z3" for k,v in a["domain_status"].items() if k!="coverage"):
+          planner=r["sources"].get("temporal_planner",{})
+          if reload["status"]!="PASS" or planner.get("status") not in ("FULL_Z3",) or any(v!="FULL_Z3" for k,v in a["domain_status"].items() if k!="coverage"):
               raise SystemExit("Z3 data acceptance incomplete; stored observations are not full usable models")
           PY
       - name: Remove temporary credentials

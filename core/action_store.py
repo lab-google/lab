@@ -15,7 +15,7 @@ CREATE TABLE IF NOT EXISTS statute_references(source_section TEXT NOT NULL REFER
 """
 def init(c):c.executescript(DDL)
 
-def market_actions(c):
+def market_actions(c,allowed_ids):
     rows=c.execute("""SELECT r.id,r.ir,r.evidence_id,s.domain,d.fetched_at
     FROM rules r JOIN evidence e ON e.id=r.evidence_id JOIN documents d ON d.id=e.document_id
     JOIN sources s ON s.id=r.source_id
@@ -23,6 +23,7 @@ def market_actions(c):
       AND e.verified=1 AND s.status='FETCHED'""").fetchall()
     ids=[]
     for rid,raw,ev,domain,stamp in rows:
+        if rid not in allowed_ids:continue
         obj=json.loads(raw)
         # Age guard: do not import historical books into current relaxed models.
         age=(datetime.now(timezone.utc)-datetime.fromisoformat(stamp)).total_seconds()
@@ -65,7 +66,8 @@ def invalidate(c,run,current):
 def run_planner(c,run,market_report):
     init(c)
     # A failed venue may have left previously saved market rows; explicitly exclude.
-    ids=market_actions(c)
+    allowed={rid for item in market_report.values() for rid in item.get("current_rule_ids",[])}
+    ids=market_actions(c,allowed)
     fresh=[]
     for rid in ids:
         sid=c.execute("SELECT source_id FROM rules WHERE id=?",(rid,)).fetchone()[0]
@@ -85,6 +87,11 @@ def run_planner(c,run,market_report):
             for id in fresh:
                 h=c.execute("SELECT version_hash FROM action_ir WHERE id=?",(id,)).fetchone()[0]
                 c.execute("INSERT OR IGNORE INTO plan_dependencies VALUES(?,?,?)",(rid,id,h))
+            if result["status"]=="SAT":
+                oid=digest([run,"temporal",cash,strict])
+                c.execute("INSERT OR REPLACE INTO opportunities VALUES(?,?,?,?,?,?)",(oid,run,"CONDITIONAL","10000",result["net"],canonical(result)))
+                for i,row in enumerate(result["trace"]):
+                    c.execute("INSERT INTO opportunity_steps(opportunity_id,step,rule_id,details) VALUES(?,?,?,?)",(oid,i,row["id"],canonical(row)))
             results.append({"cash":cash,**result})
     result={"status":"PARTIAL_Z3" if any(x["status"] in ("SAT","UNSAT") for x in results) else "FAILED",
             "action_count":len(actions),"invalidated_previous_queries":invalidated,"queries":results,
