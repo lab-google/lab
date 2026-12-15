@@ -1,0 +1,36 @@
+name: LAB validation
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'lab.py'
+      - 'test_lab.py'
+      - 'requirements.txt'
+      - '.github/workflows/lab.yml'
+  schedule:
+    - cron: '25 4 * * *'
+permissions:
+  contents: read
+concurrency:
+  group: lab-validation
+  cancel-in-progress: false
+jobs:
+  evaluate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - run: pip install -r requirements.txt
+      - run: python -m unittest -v
+      - run: python lab.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: lab-result
+          path: out/result.json
+          retention-days: 7
