@@ -114,3 +114,28 @@ class CBCTermDepositsTests(unittest.TestCase):
             self.assertEqual([x["status"] for x in out["checks"]],["SAT","UNSAT"])
             self.assertTrue(all(len(x["evidence"])==6 and not x["executable_profit"] for x in out["checks"]))
             self.assertEqual(reload_solver_models(c,"pairs")["status"],"PASS")
+
+    def test_raw_line_locator_keeps_blank_and_multiline_records_and_both_modes(self):
+        from core.official_finance import locator,resolve_row
+        original=row(rate="01100",floating="01000")
+        original[2]="示例\n銀行"
+        bytes0=make([original,row(lower="00060",upper="00089",label="2月")])
+        first,rest=bytes0.split(b"\r\n",1)
+        data=first+b"\r\n\r\n"+rest
+        h=digest(data)
+        records=parse(data,include_terms=True)
+        self.assertEqual([locator(r) for r in records],[
+            "csv:lines:3-4:fixed","csv:lines:3-4:floating","csv:lines:5-5:fixed"])
+        for r in records:
+            self.assertEqual(resolve_row(data,h,locator(r))["original"],r["original"])
+        with self.assertRaisesRegex(ValueError,"checksum"):
+            resolve_row(data+b"\n",h,locator(records[0]))
+        with self.assertRaisesRegex(ValueError,"not present"):
+            resolve_row(data,h,"csv:lines:3-3:fixed")
+        with tempfile.TemporaryDirectory() as tmp:
+            c=connect(Path(tmp)/"raw.sqlite")
+            self.addCleanup(c.close)
+            source(c,"bank_deposit_cbc",URL,"finance")
+            index(c,"bank_deposit_cbc",data,h)
+            self.assertEqual({x[0] for x in c.execute("SELECT locator FROM document_sections")},
+                             {locator(r) for r in records})

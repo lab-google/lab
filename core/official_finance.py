@@ -22,23 +22,33 @@ def rate_value(raw):
     if re.fullmatch(r"\d{1,2}(?:\.\d{1,3})?",raw):return F(raw)/100
     return None
 
-def parse(raw,*,include_terms=False):
-    # Strict decoding and exact documented column names; keep original cells.
+def decode_csv(raw):
+    # Strict decoding keeps all published cell text intact.
     for codec in ("utf-8-sig","cp950"):
-        try:text=raw.decode(codec);break
+        try:return raw.decode(codec)
         except UnicodeDecodeError:continue
     else:raise ValueError("unknown CSV encoding")
-    reader=csv.DictReader(io.StringIO(text))
+
+
+def parse(raw,*,include_terms=False):
+    reader=csv.reader(io.StringIO(decode_csv(raw),newline=""),strict=True)
+    header=next(reader,None)
     def name(k):return re.sub(r"^\d+\s*[.、:]?\s*","",unicodedata.normalize("NFKC",k).strip())
-    if not reader.fieldnames:raise ValueError("no header")
-    fields={name(k):k for k in reader.fieldnames}
+    if not header or len(set(header))!=len(header):raise ValueError("invalid CBC header")
+    fields={name(k):k for k in header}
     required=("資料日期","金融機構代號","金融機構名稱","牌告利率名稱","額度代碼","生效日期")
     if include_terms:required+=("牌告利率項目","存期起日","存期迄日","存期中文","額度代碼中文","生效時間")
     if not all(k in fields for k in required):raise ValueError("unknown CBC header")
     rates={kind:next((original for key,original in fields.items() if key.startswith(label)),None) for kind,label in (("fixed","固定利率"),("floating","機動利率"))}
     if not all(rates.values()):raise ValueError("missing rate fields")
     rows=[];seen={}
-    for original in reader:
+    while True:
+        first_line=reader.line_num+1
+        cells=next(reader,None)
+        if cells is None:break
+        if not cells:continue
+        if len(cells)!=len(header):raise ValueError("invalid CBC row width")
+        original=dict(zip(header,cells))
         def get(k):return unicodedata.normalize("NFKC",str(original[fields[k]] or "")).strip()
         label=get("牌告利率名稱")
         kind={"活期存款":"demand","活期儲蓄存款":"savings"}.get(label)
@@ -72,6 +82,26 @@ def parse(raw,*,include_terms=False):
                 continue
             seen[key]=(rate,effective,term)
             rows.append({"bank_code":bank,"bank_name":get("金融機構名稱"),"kind":kind,"rate_mode":mode,
-                         "annual_rate":str(rate),"quoted_date":dt.isoformat(),"effective_date":effective.isoformat(),"original":original,**(term or {})})
+                         "annual_rate":str(rate),"quoted_date":dt.isoformat(),"effective_date":effective.isoformat(),
+                         "source_lines":[first_line,reader.line_num],"original":original,**(term or {})})
     if not rows:raise ValueError("no ordinary deposit rate rows")
     return rows
+
+
+def locator(row):
+    """Zero inference: a fixed/floating cell is pinned to the original CSV span."""
+    first,last=row["source_lines"]
+    return f"csv:lines:{first}-{last}:{row['rate_mode']}"
+
+def resolve_row(raw,expected_sha256,section_locator):
+    """Return raw cells at an indexed locator, only after the archive digest matches."""
+    import hashlib
+    if hashlib.sha256(raw).hexdigest()!=expected_sha256:
+        raise ValueError("CBC archive checksum mismatch")
+    m=re.fullmatch(r"csv:lines:([1-9][0-9]*)-([1-9][0-9]*):(fixed|floating)",section_locator)
+    if not m:raise ValueError("invalid CBC locator")
+    lo,hi=int(m[1]),int(m[2])
+    for row in parse(raw,include_terms=True):
+        if row["source_lines"]==[lo,hi] and row["rate_mode"]==m[3]:
+            return row
+    raise ValueError("CBC locator not present")

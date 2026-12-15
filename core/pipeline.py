@@ -193,11 +193,16 @@ def index(c,key,raw,h):
         if key in ("bank_deposit_cbc","procurement_sme"):
             # These stable official URLs directly serve the indexed snapshot, not a directory.
             metadata["source_url"]=URLS[key]
-        # The same raw bytes must be re-indexed when the CBC section schema expands.
-        version={"raw_sha256":h,"parser":"cbc-term-snapshot-v1"} if key=="bank_deposit_cbc" else h
+        # Preserve older raw observations; re-index the same bytes once for the new schema.
+        if key=="bank_deposit_cbc":
+            from core.official_finance import locator
+            metadata["locator_scheme"]="csv-physical-lines-and-rate-mode-v1"
+        version={"raw_sha256":h,"parser":"cbc-term-snapshot-v2"} if key=="bank_deposit_cbc" else h
         doc,new=document(c,key,"snapshot",version,h,metadata)
         if new:
-            for i,row in enumerate(rows):section(c,doc,str(i),canonical(row))
+            for i,row in enumerate(rows):
+                label=locator(row) if key=="bank_deposit_cbc" else str(i)
+                section(c,doc,label,canonical(row))
         return {"status":"OBSERVED","rows":len(rows),"raw_sha256":h,"semantic_rules":0}
     from bs4 import BeautifulSoup
     soup=BeautifulSoup(raw,"html.parser");t=" ".join(soup.stripped_strings)
