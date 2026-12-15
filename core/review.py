@@ -66,6 +66,18 @@ def validate_review(c,obj,at=None):
         raise ValueError("review does not cover cited statutory sections")
     return True
 
+def validate_stored_review(c,review_id,action_id,at=None):
+    """Validate the same review receipt at import, resolution and certification boundaries."""
+    row=c.execute("""SELECT action_id,action_hash,payload,reviewed_at,valid_until
+        FROM action_reviews WHERE id=? AND action_id=?""",(review_id,action_id)).fetchone()
+    if row is None:raise ValueError("review not bound to action")
+    obj=json.loads(row[2])
+    if (not isinstance(obj,dict) or digest(obj)!=review_id or
+        any(obj.get(key)!=value for key,value in zip(("action_id","action_hash","reviewed_at","valid_until"),
+            (row[0],row[1],row[3],row[4])))):
+        raise ValueError("review receipt integrity")
+    return validate_review(c,obj,at)
+
 def bind(c,action_id,eid,p):
     from core.semantics import evaluate
     if not isinstance(p,dict) or p.get("effect") not in ("deny","require") or not p.get("id"):raise ValueError("policy")
@@ -98,9 +110,9 @@ def resolve(c,actions,at=None):
     result=[];policies=[];proofs={}
     for a in actions:
         valid=None
-        for rid,raw in c.execute("SELECT id,payload FROM action_reviews WHERE action_id=? ORDER BY reviewed_at DESC,id",(a.id,)):
+        for rid, in c.execute("SELECT id FROM action_reviews WHERE action_id=? ORDER BY reviewed_at DESC,id",(a.id,)):
             try:
-                obj=json.loads(raw);validate_review(c,obj,at)
+                validate_stored_review(c,rid,a.id,at)
                 valid=rid;break
             except (ValueError,KeyError,TypeError):continue
         if valid:
@@ -122,8 +134,8 @@ def context_hash(c,ids):
         rows=c.execute("SELECT id,review_id,payload FROM policy_bindings WHERE action_id=? ORDER BY id",(aid,)).fetchall()
         reviews=c.execute("SELECT id,valid_until FROM action_reviews WHERE action_id=? ORDER BY id",(aid,)).fetchall()
         valid=[]
-        for rid,raw in c.execute("SELECT id,payload FROM action_reviews WHERE action_id=?",(aid,)):
-            try:validate_review(c,json.loads(raw));valid.append(rid)
+        for rid, in c.execute("SELECT id FROM action_reviews WHERE action_id=?",(aid,)):
+            try:validate_stored_review(c,rid,aid);valid.append(rid)
             except (ValueError,KeyError,TypeError):pass
         from core.references import evidence_dependencies
         payload=c.execute("SELECT payload FROM action_ir WHERE id=?",(aid,)).fetchone()

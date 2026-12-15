@@ -3,10 +3,9 @@ A verified opportunity is not an executed trade or a guarantee of future profit.
 """
 from fractions import Fraction as F
 from collections import defaultdict
-import json
 from core.db import canonical,digest,now
 from core.planner import replay,input_keys,output_keys,amount,qualification
-from core.review import validate_review,current_evidence
+from core.review import validate_stored_review,current_evidence
 
 DDL="""
 CREATE TABLE IF NOT EXISTS opportunity_verifications(opportunity_id TEXT PRIMARY KEY REFERENCES opportunities(id),status TEXT NOT NULL,payload TEXT NOT NULL,verified_at TEXT NOT NULL);
@@ -52,9 +51,8 @@ def classify(c,actions,initial,cash,result,horizon,facts,policies,policy_facts,p
     for a in chosen:
         if qualification(a,facts,policies,policy_facts)!="TRUE":reasons.append("unresolved eligibility/policy/cost: "+a.id)
         rid=proofs.get(a.id)
-        row=c.execute("SELECT payload FROM action_reviews WHERE id=?",(rid,)).fetchone() if rid else None
-        if not row:reasons.append("independent review missing: "+a.id);continue
-        try:validate_review(c,json.loads(row[0]))
+        if not rid:reasons.append("independent review missing: "+a.id);continue
+        try:validate_stored_review(c,rid,a.id)
         except (ValueError,KeyError,TypeError):reasons.append("review expired or invalid: "+a.id)
     if not all(current_evidence(c,e)[0] for e in scope["evidence"]):reasons.append("stale evidence")
     try:
@@ -90,10 +88,16 @@ def witness_diagnostics(c,run,oid,actions,initial,cash,result,horizon,facts,poli
     return {"guard_counterexample":guard,"repeatability":cycles,"scope":"bounded explicit conditions; not a promise of repeated realized cash"}
 
 def persist(c,oid,verification):
+    status=verification["status"]
+    if status not in ("VERIFIED_BOUNDED_MODEL","CONDITIONAL","NOT_A_WITNESS"):
+        raise ValueError("unexpected opportunity verification")
+    row=c.execute("SELECT status FROM opportunities WHERE id=?",(oid,)).fetchone()
+    if row is None:raise ValueError("unknown opportunity")
+    if row[0]=="STALE":return {**verification,"status":"STALE"}
     c.execute(DDL.strip().rstrip(";"))
-    c.execute("INSERT OR REPLACE INTO opportunity_verifications VALUES(?,?,?,?)",(oid,verification["status"],canonical(verification),now()))
-    if verification["status"]=="VERIFIED_BOUNDED_MODEL":
-        c.execute("UPDATE opportunities SET status='VERIFIED_BOUNDED_MODEL' WHERE id=?",(oid,))
+    c.execute("INSERT OR REPLACE INTO opportunity_verifications VALUES(?,?,?,?)",(oid,status,canonical(verification),now()))
+    # A newer adverse review must never leave the older verified badge active.
+    c.execute("UPDATE opportunities SET status=? WHERE id=? AND status!='STALE'",(status,oid))
     return verification
 
 def summary(c,run):

@@ -122,7 +122,7 @@ def invalidate(c,run,current):
     for (res,) in c.execute("SELECT DISTINCT result_id FROM plan_dependencies").fetchall():
         old={x[0] for x in c.execute("SELECT action_id FROM plan_dependencies WHERE result_id=?",(res,))}
         ctx=c.execute("SELECT context_hash FROM query_context WHERE result_id=?",(res,)).fetchone()
-        if old!=current or (ctx and ctx[0]!=active_context):
+        if old!=current or not ctx or ctx[0]!=active_context:
             cur=c.execute("INSERT OR IGNORE INTO plan_invalidation VALUES(?,?,?)",(res,"candidate or policy universe changed",now()))
             invalidated+=cur.rowcount
             c.execute("UPDATE opportunities SET status=\'STALE\' WHERE id IN (SELECT opportunity_id FROM opportunity_result WHERE result_id=?)",(res,))
