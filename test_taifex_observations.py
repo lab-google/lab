@@ -61,7 +61,7 @@ class TaifexObservations(unittest.TestCase):
         base={"Contract":"TXO","StrikePrice":"20,000","CallPut":"買權",
               "ContractMonth(Week)":"202612W4","TradingHalt":""}
         row=lambda **c:observed_row("options_day",**{**base,**c})
-        data=[row(),row(CallPut="賣權",StrikePrice="20000.0",Close="3"),
+        data=[row(),row(CallPut="賣權",StrikePrice="20000.0",Close="3",Volume="1,000"),
               row(StrikePrice="21000"),row(StrikePrice="21000",CallPut="賣權",TradingSession="盤後"),
               row(StrikePrice="22000"),row(StrikePrice="22000",CallPut="賣權",**{"ContractMonth(Week)":"202612"}),
               row(StrikePrice="23000"),row(StrikePrice="23000",CallPut="賣權",TradingHalt="暫停"),
@@ -75,6 +75,7 @@ class TaifexObservations(unittest.TestCase):
                 for i,x in enumerate(data):section(c,doc,str(i),canonical(x))
                 actual=evaluate_option_pairs(c,"options",{"options_day":{"status":"OBSERVED"}},record,latest)
                 self.assertEqual((actual["status"],actual["pairs"],actual["sessions"]),("DIAGNOSTIC_Z3",1,{"一般":1}))
+                self.assertEqual(actual["paired_reported_volumes"],{"一般":{"call":1234,"put":1000,"call_minus_put":234}})
                 self.assertEqual(actual["counts"]["conflicting_keys"],1)
                 self.assertTrue(all(x["matched"] and not x["executable_profit"] and len(x["evidence"])==2 for x in actual["checks"]))
             with connect(p) as reopened:

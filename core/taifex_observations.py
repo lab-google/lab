@@ -147,7 +147,7 @@ def evaluate_option_pairs(c,run,report,record,latest,*,as_of=None):
             counts["one_or_no_traded_side"]+=1
             continue
         call,put=(sides[x][0] for x in ("CALL","PUT"))
-        pairs.append((key,call[0][1][1],put[0][1][1],
+        pairs.append((key,call[0][1][1],put[0][1][1],call[0][0],put[0][0],
                       [evidence(c,doc,x[2],x[3],x[1]) for x in (call,put)]))
     checks=[]
     for offset in range(0,len(pairs),64):
@@ -155,19 +155,29 @@ def evaluate_option_pairs(c,run,report,record,latest,*,as_of=None):
         selected=z3.Int("selected_pair")
         key=z3.String("observed_contract_date_session_expiry_strike")
         call,put,diff=z3.Reals("call_close put_close close_difference")
+        cv,pv,vd=z3.Ints("call_reported_volume put_reported_volume reported_volume_difference")
         predicates=[];refs=[]
-        for i,(identity,cprice,pprice,ev) in enumerate(batch):
+        for i,(identity,cprice,pprice,cvolume,pvolume,ev) in enumerate(batch):
             refs.extend(ev)
             predicates.append(z3.And(selected==i,key==z3.StringVal("|".join(identity)),
-                                      call==z3.RealVal(str(cprice)),put==z3.RealVal(str(pprice))))
+                                      call==z3.RealVal(str(cprice)),put==z3.RealVal(str(pprice)),cv==cvolume,pv==pvolume))
         for label,condition,expected in (
             ("observed_pair",z3.BoolVal(True),"SAT"),
-            ("wrong_close_difference",z3.Or(*[z3.And(selected==i,diff!=z3.RealVal(str(a-b)))
-                                                     for i,(_,a,b,_) in enumerate(batch)]),"UNSAT")):
-            s=z3.Solver();s.set(timeout=10000);s.add(z3.Or(*predicates),diff==call-put,condition)
+            ("wrong_close_or_volume_difference",z3.Or(*[z3.And(selected==i,z3.Or(diff!=z3.RealVal(str(a-b)),vd!=u-v, cv<=0, pv<=0))
+                                                     for i,(_,a,b,u,v,_) in enumerate(batch)]),"UNSAT")):
+            s=z3.Solver();s.set(timeout=10000);s.add(z3.Or(*predicates),diff==call-put,vd==cv-pv,condition)
             checks.append(record(c,run,"taifex_option_pairs",f"{offset}:{label}",s,expected,refs,
                 "Historical same identity and session, two traded closes; no synchronized quote or net return"))
+    session_volumes={}
+    if checks and all(x["matched"] for x in checks):
+        for identity,_,_,call_volume,put_volume,_ in pairs:
+            row=session_volumes.setdefault(identity[1],{"call":0,"put":0,"call_minus_put":0})
+            row["call"]+=call_volume
+            row["put"]+=put_volume
+            row["call_minus_put"]+=call_volume-put_volume
     return {"status":"DIAGNOSTIC_Z3" if checks and all(x["matched"] for x in checks) else
             "FAILED" if checks else "INVENTORY_ONLY",
-            "pairs":len(pairs),"as_of_taipei_date":cutoff,"counts":dict(counts),"sessions":dict(Counter(k[1] for k,_,_,_ in pairs)),
-            "dates":sorted({k[0] for k,_,_,_ in pairs}),"checks":checks}
+            "pairs":len(pairs),"as_of_taipei_date":cutoff,"counts":dict(counts),"sessions":dict(Counter(k[1] for k,*_ in pairs)),
+            "paired_reported_volumes":session_volumes,
+            "paired_volume_scope":"Published volume of paired rows only; not market-wide volume or executable liquidity.",
+            "dates":sorted({k[0] for k,*_ in pairs}),"checks":checks}
