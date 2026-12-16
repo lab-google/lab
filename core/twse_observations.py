@@ -68,6 +68,24 @@ def latest_observed_trade_day(c,doc,as_of):
     return max(days,default=None)
 
 
+def source_document(c, receipt):
+    """Find the exact archived TWSE snapshot, never the most recent substitute."""
+    if not isinstance(receipt, dict) or receipt.get("status")!="OBSERVED":
+        return None
+    raw=receipt.get("raw_sha256"); count=receipt.get("rows")
+    if not isinstance(raw,str) or not re.fullmatch(r"[0-9a-f]{64}",raw) or type(count) is not int or not 1<=count<=10000:
+        return None
+    docs=c.execute("SELECT id,metadata FROM documents WHERE source_id='stock' AND external_id='snapshot' AND raw_sha256=?",(raw,)).fetchall()
+    if len(docs)!=1:return None
+    doc,meta=docs[0]
+    try:
+        declared=json.loads(meta).get("rows")
+        if type(declared) is not int or declared!=count:return None
+    except (ValueError,AttributeError,TypeError):
+        return None
+    locs=[r[0] for r in c.execute("SELECT locator FROM document_sections WHERE document_id=?",(doc,))]
+    return doc if len(locs)==count and set(locs)=={str(i) for i in range(count)} else None
+
 def current_day():
     return datetime.now(ZoneInfo("Asia/Taipei")).date()
 
@@ -75,7 +93,8 @@ def evaluate(c,run,source_report,record,latest,*,as_of=None):
     as_of=as_of or current_day()
     if source_report.get("status")!="OBSERVED":
         return {"status":"FAILED","missing":"TWSE daily trade snapshot"}
-    doc=latest(c,"stock")
+    doc=source_document(c,source_report)
+    if doc is None:return {"status":"FAILED","missing":"complete TWSE snapshot matching the current source receipt"}
     rows,rejections=read(c,doc,quote,("trading_date","code"),as_of,"trading_date")
     day=latest_observed_trade_day(c,doc,as_of)
     batch_rows=[r for r in rows if r[0]["trading_date"]==day]
@@ -115,7 +134,7 @@ def turnover_row(row):
 def evaluate_turnover(c,run,source_report,record,latest,*,as_of=None):
     """Retain a computed amount/share ratio without equating its scope to OHLC."""
     as_of=as_of or current_day()
-    doc=latest(c,"stock") if source_report.get("status")=="OBSERVED" else None
+    doc=source_document(c,source_report)
     if doc is None:return {"status":"SOURCE_UNAVAILABLE","checks":[]}
     rows,rejected=read(c,doc,turnover_row,("trading_date","code"),as_of,"trading_date")
     day=latest_observed_trade_day(c,doc,as_of)

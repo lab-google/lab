@@ -86,3 +86,23 @@ class TWSEObservationTests(unittest.TestCase):
                 self.assertNotEqual(out["status"],"DIAGNOSTIC_Z3")
                 self.assertEqual(out["latest_observed_trade_date"],"2026-12-15")
                 self.assertFalse(out.get("checks"))
+
+class TWSERunReceiptTest(unittest.TestCase):
+    def test_historical_receipt_never_picks_later_snapshot_or_partial_rows(self):
+        from core.twse_observations import source_document
+        from core.db import source, connect, digest
+        from core.pipeline import index, URLS
+        import json
+        c=connect(":memory:")
+        source(c,"stock",URLS["stock"],"stock")
+        receipts=[]
+        for n in (1,2):
+            raw=json.dumps([{"test":n},{"test":n+1}]).encode()
+            receipts.append(index(c,"stock",raw,digest(raw)))
+        first,second=[source_document(c,x) for x in receipts]
+        self.assertTrue(first and second and first!=second)
+        self.assertIsNone(source_document(c,{**receipts[0],"rows":1}))
+        self.assertIsNone(source_document(c,{**receipts[0],"raw_sha256":"f"*64}))
+        c.execute("DELETE FROM document_sections WHERE document_id=? AND locator='0'",(first,))
+        self.assertIsNone(source_document(c,receipts[0]))
+        self.assertEqual(source_document(c,receipts[1]),second)
