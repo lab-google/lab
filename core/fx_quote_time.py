@@ -5,7 +5,7 @@ from zoneinfo import ZoneInfo
 
 TAIPEI=ZoneInfo("Asia/Taipei")
 MAX_QUOTE_GAP_SECONDS=600
-MARKER="fx_quote_time_v1"
+MARKER="fx_quote_time_v2"
 STAMP=r"(20\d{2})[/.-](\d{1,2})[/.-](\d{1,2})\s+(\d{1,2}):(\d{2})(?::(\d{2}))?"
 LABELS={"s01":r"牌價最新掛牌時間|掛牌時間","s02":r"牌告(?:匯率)?時間|更新時間",
         "s03":r"更新時間","s04":r"牌告(?:匯率)?時間|更新時間"}
@@ -19,9 +19,18 @@ def quote_instant(value):
 def explicit_quote_time(source,text):
     label=LABELS.get(source)
     if not label:return None
-    matches=re.findall(r"(?:"+label+r")\s*[：:]\s*("+STAMP+r")",text)
-    valid={quote_instant(m[0]):m[0] for m in matches if quote_instant(m[0]) is not None}
+    # A damaged second publication label is ambiguity, not evidence that
+    # the first label is authoritative. Do not accept a timestamp prefix.
+    labels=list(re.finditer(r"(?:"+label+r")\s*[：:]\s*",text))
+    valid={}
+    for found in labels:
+        stamp=re.match(STAMP+r"(?![\d:./-])",text[found.end():])
+        if not stamp:return None
+        instant=quote_instant(stamp[0])
+        if instant is None:return None
+        valid[instant]=stamp[0]
     return next(iter(valid.values())) if len(valid)==1 else None
+
 
 def live_quote_time(value,at):
     stamp=quote_instant(value)

@@ -17,6 +17,12 @@ class FXQuoteTimeTests(unittest.TestCase):
         self.assertIsNone(explicit_quote_time("s01","新聞時間 2026/12/15 08:55"))
         self.assertEqual(explicit_quote_time("s01","新聞 2026/12/15 08:55 牌價最新掛牌時間：2026/12/15 09:00"),"2026/12/15 09:00")
         self.assertIsNone(explicit_quote_time("s03","更新時間：2026/12/15 09:00 更新時間：2026/12/15 10:00"))
+    def test_malformed_label_or_timestamp_suffix_prevents_freshness(self):
+        base="牌價最新掛牌時間：2026/12/15 09:00"
+        self.assertEqual(explicit_quote_time("s01",base+" 掛牌時間：2026/12/15 09:00:00"),"2026/12/15 09:00:00")
+        for suffix in (":9", ":999", "0", ".123", " 更新 掛牌時間：資料缺漏",
+                       " 掛牌時間：2026/02/30 09:00"):
+            self.assertIsNone(explicit_quote_time("s01",base+suffix),suffix)
     def test_stale_different_day_and_missing_are_not_paired(self):
         a=row("a","2026/12/16 00:01")
         for stamp in (None,"2026/12/15 23:59","2026/12/16 00:11:01","invalid"):
