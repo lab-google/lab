@@ -110,3 +110,17 @@ class ProcurementAwardTimelineTests(unittest.TestCase):
         self.assertEqual(eligible_award_observations([r,later],"2025-01-10"),([],{"ambiguous":2}))
         self.assertEqual(eligible_award_observations([r,{**later,"publication_date":None}],"2025-01-09"),
                          ([],{"ambiguous":2}))
+
+    def test_altered_archived_amount_cannot_reach_solver(self):
+        from core.procurement_history import evaluate as full_history
+        with tempfile.TemporaryDirectory() as d:
+            c=connect(Path(d)/"work.db");source(c,KEY,URLS[KEY],"procurement")
+            report={KEY:index(c,KEY,RAW,digest(RAW))}
+            result=full_history(c,"intact",report,latest,record,as_of="2025-01-09")
+            self.assertEqual(result["historical_awards_modeled"],1)
+            original=parse(RAW,KEY)[0]
+            c.execute("UPDATE document_sections SET text=? WHERE document_id=?",
+                      (canonical({**original,"award_twd":12000}),latest(c,KEY)))
+            invalid=full_history(c,"tampered",report,latest,record,as_of="2025-01-09")
+            self.assertEqual((invalid["historical_awards_modeled"],invalid["checks"]),(0,[]))
+            self.assertEqual(invalid["unverified_archives"],[KEY])

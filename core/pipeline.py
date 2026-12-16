@@ -230,7 +230,7 @@ def index(c,key,raw,h):
     if key in PROCUREMENT_HISTORY_URLS:
         from core.procurement_history import parse,CATALOG
         rows=parse(raw,key)
-        version={"raw_sha256":h,"parser":"official-award-publication-v2"} if key!="procurement_gpa_tender" else h
+        version=[3,h,rows]
         doc,new=document(c,key,"snapshot",version,h,{"rows":len(rows),"catalog":CATALOG[key],"source_url":URLS[key]})
         if new:
             for i,row in enumerate(rows):section(c,doc,str(i),canonical(row))

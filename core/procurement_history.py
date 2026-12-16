@@ -4,7 +4,7 @@ from collections import defaultdict
 from datetime import date,datetime
 from zoneinfo import ZoneInfo
 from core.official_finance import date_value
-from core.db import evidence
+from core.db import digest,evidence
 from core.decision import V,N,O,C,analyze,profit_ir
 
 URLS={
@@ -78,13 +78,29 @@ def exact_join(tenders,awards):
 def evaluate(c,run,report,latest,record,*,as_of=None):
     today=as_of or datetime.now(ZoneInfo("Asia/Taipei")).date().isoformat()
     cutoff=date.fromisoformat(today).toordinal()
-    rows={};checks=[]
+    rows={};checks=[];unverified=[]
     for key in URLS:
         rows[key]=[]
-        if report.get(key,{}).get("status")!="OBSERVED":continue
+        receipt=report.get(key,{})
+        if receipt.get("status")!="OBSERVED":continue
         doc=latest(c,key)
-        for sec,loc,raw in c.execute("SELECT id,locator,text FROM document_sections WHERE document_id=?",(doc,)):
-            r=json.loads(raw);rows[key].append({**r,"evidence_id":evidence(c,doc,loc,raw,sec)})
+        try:
+            meta=c.execute("SELECT sha256,metadata FROM documents WHERE id=? AND source_id=? AND raw_sha256=? AND system_to IS NULL",
+                           (doc,key,receipt["raw_sha256"])).fetchone()
+            count=receipt["rows"]
+            records=list(c.execute("SELECT id,locator,text FROM document_sections WHERE document_id=?",(doc,)))
+            if not meta or type(count) is not int or count<=0 or len(records)!=count or json.loads(meta[1])["rows"]!=count:
+                raise ValueError("unverified archive count")
+            by_position={loc:(sec,raw) for sec,loc,raw in records}
+            ordered=[by_position[str(i)] for i in range(count)]
+            parsed=[json.loads(raw) for sec,raw in ordered]
+            if digest([3,receipt["raw_sha256"],parsed])!=meta[0]:
+                raise ValueError("unverified archive content")
+        except (TypeError,ValueError,KeyError):
+            unverified.append(key)
+            continue
+        rows[key]=[{**r,"evidence_id":evidence(c,doc,str(i),raw,sec)}
+                   for i,(r,(sec,raw)) in enumerate(zip(parsed,ordered))]
     pairs,ambiguous=exact_join(rows["procurement_gpa_tender"],rows["procurement_gpa_award"])
     from core.procurement_award_timeline import eligible_award_observations,evaluate as evaluate_timeline
     observed=[{**award,"related_evidence":[tender["evidence_id"]]} for tender,award in pairs]
@@ -112,7 +128,7 @@ def evaluate(c,run,report,latest,record,*,as_of=None):
         "INVENTORY_ONLY" if any(rows.values()) else "FAILED")
     return {"status":status,"as_of":today,"historical_awards_excluded":excluded,
        "mof_publication_timeline":timeline,
-       "source_rows":{k:len(v) for k,v in rows.items()},"exact_tender_award_joins":len(pairs),
+       "unverified_archives":unverified,"source_rows":{k:len(v) for k,v in rows.items()},"exact_tender_award_joins":len(pairs),
        "ambiguous_joins_excluded":ambiguous,"historical_awards_modeled":len(bounded),"checks":checks,
        "tenders_with_future_deadline":sum(r["deadline"]>=today for r in rows["procurement_gpa_tender"]),
        "missing":"live national tender coverage, detailed qualification, delivery costs and actual settlement"}
