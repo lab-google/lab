@@ -1,7 +1,7 @@
 """Read-only research interface for the persisted action universe.
 No trading, claims, payments or state-changing external operations.
 """
-import argparse,json,sqlite3
+import argparse,json,sqlite3,sys
 from datetime import datetime,timezone
 from pathlib import Path
 from fractions import Fraction as F
@@ -35,12 +35,22 @@ def main():
     lh=sub.add_parser("law-history");lh.add_argument("law_id")
     dl=sub.add_parser("decisions");dl.add_argument("--run");dl.add_argument("--domain");dl.add_argument("--limit",type=int,default=50);dl.add_argument("--offset",type=int,default=0)
     dd=sub.add_parser("decision");dd.add_argument("decision_id");dd.add_argument("--evidence-limit",type=int,default=20);dd.add_argument("--evidence-offset",type=int,default=0)
+    inv=sub.add_parser("invoice-check");inv.add_argument("--period",required=True)
     q=sub.add_parser("query");q.add_argument("--run");q.add_argument("--cash",required=True);q.add_argument("--capital",required=True)
     q.add_argument("--steps",type=int,default=4);q.add_argument("--horizon",type=int,default=0)
     q.add_argument("--facts-json");q.add_argument("--conditional",action="store_true");q.add_argument("--minimize-capital",action="store_true");q.add_argument("--minimum-gain",default="0.01");q.add_argument("--maximize-gain",action="store_true");q.add_argument("--minimum-domains",type=int,default=1);q.add_argument("--minimum-source-hosts",type=int,default=0)
     q.add_argument("--goal-resource");q.add_argument("--goal-amount");q.add_argument("--max-spend")
     args=p.parse_args();c=readonly(args.db)
     try:
+        if args.cmd=="invoice-check":
+            from core.invoice_draw import check_number
+            if sys.stdin.isatty():
+                from getpass import getpass
+                number=getpass("8-digit invoice number: ")
+            else:number=sys.stdin.readline(64).rstrip("\r\n")
+            try:result=check_number(c,args.period,number)
+            except ValueError as exc:p.error(str(exc))
+            print(json.dumps(result,ensure_ascii=False,indent=2));return
         if args.cmd=="evidence":
             from core.evidence_search import search
             print(json.dumps(search(c,args.phrase,args.limit),ensure_ascii=False,indent=2));return

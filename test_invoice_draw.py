@@ -35,3 +35,32 @@ class InvoiceDrawTests(unittest.TestCase):
             parse(fixture(True))
         with self.assertRaises(ValueError):
             parse(fixture().replace(b"00000 001",b"00000"))
+
+    def test_read_only_ordinary_number_check_matches_highest_tier_and_preserves_zeroes(self):
+        from core.invoice_draw import check_number
+        raw=fixture()
+        with tempfile.TemporaryDirectory() as tmp:
+            db=Path(tmp)/"test.sqlite"
+            with connect(db) as c:
+                source(c,KEY,URL,KEY)
+                store(c,raw,digest(raw))
+            from core.query import readonly
+            with readonly(db) as c:
+                before=c.total_changes
+                first=check_number(c,"2026-09/10","00000001",as_of="2026-12-06")
+                self.assertEqual((first["tier"],first["face_value_twd"]),("頭獎",200000))
+                self.assertNotIn("00000001",str(first))
+                self.assertEqual(first["provenance"]["raw_sha256"],digest(raw))
+                top=check_number(c,"2026-09/10","12345678",as_of="2026-12-05")
+                self.assertEqual(top["tier"],"特別獎")
+                self.assertFalse(top["published_window"]["within"])
+                suffix=check_number(c,"2026-09/10","10000001")
+                self.assertEqual(suffix["tier"],"二獎")
+                self.assertNotEqual(suffix["provenance"]["tier_locator"],suffix["provenance"]["number_locator"])
+                self.assertEqual(check_number(c,"2026-09/10","00000000")["status"],"NO_MATCH")
+                self.assertEqual(check_number(c,"2026-07/08","00000001")["status"],"DRAW_UNAVAILABLE")
+                with self.assertRaises(ValueError):check_number(c,"2026-09/10","0000001")
+                self.assertEqual(c.total_changes,before)
+            with connect(db) as c:source(c,KEY,URL,KEY,status="FAILED")
+            with readonly(db) as c:
+                self.assertEqual(check_number(c,"2026-09/10","00000001")["status"],"DRAW_UNAVAILABLE")

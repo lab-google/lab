@@ -86,6 +86,19 @@ def store(c,raw,h):
         section(c,doc,obj["calendar_locator"],canonical({k:obj[k] for k in ("period","claim_start","claim_end")}))
     return {"status":"OBSERVED","period":obj["period"],"rows":len(obj["tiers"]),"raw_sha256":h}
 
+def draw_model(rows):
+    n=z3.Int("invoice_number")
+    first=rows[2]["numbers"]
+    conditions=[]
+    for i,r in enumerate(rows):
+        digits=r["suffix_digits"]
+        nums=r["numbers"] if i<3 else first
+        conditions.append(z3.Or(*[n%(10**digits)==int(x[-digits:]) for x in nums]))
+    expr=z3.IntVal(0)
+    for r,match in reversed(list(zip(rows,conditions))):
+        expr=z3.If(match,r["amount_twd"],expr)
+    return n,conditions,expr
+
 def evaluate(c,run,report,latest,record,as_of=None):
     if report.get(KEY,{}).get("status")!="OBSERVED":return {"status":"SOURCE_UNAVAILABLE","checks":[]}
     doc=latest(c,KEY)
@@ -100,17 +113,8 @@ def evaluate(c,run,report,latest,record,as_of=None):
     rows.sort(key=lambda r:TIERS.index(r["tier"]))
     start,end=(date.fromisoformat(calendar[k]) for k in ("claim_start","claim_end"))
     cut=date.fromisoformat(as_of) if as_of else datetime.now(ZoneInfo("Asia/Taipei")).date()
-    n=z3.Int("invoice_number")
+    n,conditions,expr=draw_model(rows)
     award=z3.Int("published_face_value")
-    first=rows[2]["numbers"]
-    conditions=[]
-    for i,r in enumerate(rows):
-        digits=r["suffix_digits"]
-        nums=r["numbers"] if i<3 else first
-        conditions.append(z3.Or(*[n%(10**digits)==int(x[-digits:]) for x in nums]))
-    expr=z3.IntVal(0)
-    for r,match in reversed(list(zip(rows,conditions))):
-        expr=z3.If(match,r["amount_twd"],expr)
     day=z3.Int("claim_day")
     within=z3.Bool("within_published_window")
     base=[n>=0,n<10**8,award==expr,within==z3.And(day>=start.toordinal(),day<=end.toordinal())]
@@ -128,3 +132,48 @@ def evaluate(c,run,report,latest,record,as_of=None):
     return {"status":"DIAGNOSTIC_Z3" if all(x["matched"] for x in checks) else "FAILED",
         **calendar,"as_of":cut.isoformat(),"within_published_dates":start<=cut<=end,
         "tier_amounts_twd":{r["tier"]:r["amount_twd"] for r in rows},"checks":checks,"scope":scope}
+
+
+def check_number(c,period,number,as_of=None):
+    """Read a single published draw; never retain/echo the input or assert eligibility."""
+    if not isinstance(period,str) or not re.fullmatch(r"[0-9]{4}-[0-9]{2}/[0-9]{2}",period):
+        raise ValueError("explicit draw period required (YYYY-MM/MM)")
+    if not isinstance(number,str) or not re.fullmatch(r"[0-9]{8}",number):
+        raise ValueError("invoice number must contain exactly eight ASCII digits")
+    cut=date.fromisoformat(as_of) if as_of else datetime.now(ZoneInfo("Asia/Taipei")).date()
+    doc=c.execute("""SELECT d.id,d.raw_sha256,d.fetched_at
+        FROM documents d JOIN sources s ON s.id=d.source_id
+        WHERE d.source_id=? AND d.external_id='draw' AND s.status='FETCHED'
+          AND d.system_to IS NULL AND json_extract(d.metadata,'$.period')=?""",(KEY,period)).fetchall()
+    if len(doc)!=1:
+        return {"status":"DRAW_UNAVAILABLE","period":period}
+    doc_id,raw_hash,fetched_at=doc[0]
+    values={};calendar=[]
+    for loc,body in c.execute("SELECT locator,text FROM document_sections WHERE document_id=?",(doc_id,)):
+        obj=json.loads(body)
+        if loc.endswith(":redemption"):
+            calendar.append((loc,obj))
+        else:
+            tier=obj.get("tier")
+            if tier in values:return {"status":"DRAW_UNAVAILABLE","period":period}
+            values[tier]=obj
+    if set(values)!=set(TIERS) or len(calendar)!=1 or calendar[0][1].get("period")!=period:
+        return {"status":"DRAW_UNAVAILABLE","period":period}
+    loc,cal=calendar[0]
+    start,end=(date.fromisoformat(cal[k]) for k in ("claim_start","claim_end"))
+    ordered=[values[k] for k in TIERS]
+    n,conditions,face=draw_model(ordered)
+    s=z3.Solver();s.set(timeout=1500);s.add(n==int(number))
+    if s.check()!=z3.sat:
+        return {"status":"UNDETERMINED","period":period}
+    m=s.model()
+    matches=next((i for i,rule in enumerate(conditions) if z3.is_true(m.eval(rule))),None)
+    return {"status":"MATCH" if matches is not None else "NO_MATCH","period":period,
+            "tier":TIERS[matches] if matches is not None else None,
+            "face_value_twd":m.eval(face).as_long(),
+            "published_window":{**cal,"as_of":cut.isoformat(),"within":start<=cut<=end},
+            "provenance":{"url":URL,"document_id":doc_id,"raw_sha256":raw_hash,
+                          "fetched_at":fetched_at,"calendar_locator":loc,
+                          "tier_locator":ordered[matches]["locator"] if matches is not None else None,
+                          "number_locator":ordered[min(matches,2)]["locator"] if matches is not None else None},
+            "scope":"ordinary published numbers and face value only; no claim, eligibility, cloud prize, withholding or payment determination"}
