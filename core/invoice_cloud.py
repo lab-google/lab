@@ -1,5 +1,7 @@
 """Cross-check the Ministry of Finance cloud million-prize PDFs, not claims."""
 import io,json,re
+from datetime import date,datetime
+from zoneinfo import ZoneInfo
 from urllib.parse import urljoin
 from bs4 import BeautifulSoup
 from pypdf import PdfReader
@@ -57,7 +59,8 @@ def store(c,raw,h,fetch):
     if order["sorted"]!=sorted(order["sorted"]) or set(order["sorted"])!=set(order["draw"]):
         raise ValueError("cloud PDF versions disagree")
     positions={v:i for i,v in enumerate(order["draw"],1)}
-    packet={**meta,"listing_sha256":h,"pdf_sha256":hashes,"tier_twd":1_000_000}
+    packet={**meta,"listing_sha256":h,"pdf_sha256":hashes,"tier_twd":1_000_000,
+            "entry_count":len(positions),"entries_sha256":digest(order["sorted"])}
     doc,new=document(c,KEY,"published_million",packet,hashes["sorted"],{"source_url":meta["pdf_urls"]["sorted"],**packet})
     if new:
         section(c,doc,"official_listing",canonical(packet))
@@ -65,16 +68,76 @@ def store(c,raw,h,fetch):
             section(c,doc,f"sorted:page:1:entry:{i}",canonical({"serial":serial,"draw_ordinal":positions[serial]}))
     return {"status":"OBSERVED","period":meta["period"],"entries":len(positions)}
 
+def read_entries(c,doc):
+    """Return a verified complete persisted list or fail closed."""
+    meta=None;winners=[];evidence_rows=[]
+    for sid,loc,body in c.execute("SELECT id,locator,text FROM document_sections WHERE document_id=?",(doc,)):
+        obj=json.loads(body)
+        evidence_rows.append((sid,loc,body))
+        if loc=="official_listing":
+            if meta is not None:raise ValueError("duplicate cloud listing")
+            meta=obj
+            continue
+        m=re.fullmatch(r"sorted:page:1:entry:([1-9][0-9]?)",loc)
+        if not m or not re.fullmatch(TOKEN,obj.get("serial","")) or type(obj.get("draw_ordinal")) is not int:
+            raise ValueError("invalid stored cloud list entry")
+        winners.append((int(m.group(1)),obj["serial"],obj["draw_ordinal"],loc))
+    winners.sort()
+    count=len(winners);expected=list(range(1,count+1));serials=[x[1] for x in winners]
+    if not meta or count<1 or meta.get("entry_count")!=count or meta.get("entries_sha256")!=digest(serials) or \
+       [i for i,*_ in winners]!=expected or sorted(x[2] for x in winners)!=expected or serials!=sorted(set(serials)):
+        raise ValueError("incomplete or unverified stored cloud list")
+    return meta,winners,evidence_rows
+
+def matching(rows):
+    serial=z3.String("cloud_invoice_serial")
+    return serial,z3.Or(*[serial==z3.StringVal(item) for item in rows])
+
+def check_number(c,period,number,as_of=None):
+    """Look up the published million list without persisting the input or claiming."""
+    if not isinstance(period,str) or not re.fullmatch(r"[0-9]{4}-[0-9]{2}/[0-9]{2}",period):
+        raise ValueError("explicit draw period required (YYYY-MM/MM)")
+    if not isinstance(number,str) or not re.fullmatch(TOKEN,number):
+        raise ValueError("expected two uppercase ASCII letters followed by eight digits")
+    cut=date.fromisoformat(as_of) if as_of else datetime.now(ZoneInfo("Asia/Taipei")).date()
+    docs=c.execute("""SELECT d.id,d.fetched_at FROM documents d
+        JOIN sources s ON s.id=d.source_id
+        WHERE d.source_id=? AND d.external_id='published_million' AND s.status='FETCHED'
+          AND d.system_to IS NULL AND json_extract(d.metadata,'$.period')=?""",(KEY,period)).fetchall()
+    unavailable={"status":"DRAW_UNAVAILABLE","period":period}
+    if len(docs)!=1:return unavailable
+    doc_id,fetched=docs[0]
+    try:
+        meta,rows,_=read_entries(c,doc_id)
+        if meta["period"]!=period:return unavailable
+        start,end=(date.fromisoformat(meta[x]) for x in ("claim_start","claim_end"))
+        hashes,urls=meta["pdf_sha256"],meta["pdf_urls"]
+    except (ValueError,TypeError,KeyError):
+        return unavailable
+    serial,rule=matching([x[1] for x in rows])
+    solver=z3.Solver();solver.set(timeout=1500);solver.add(serial==z3.StringVal(number),rule)
+    result=solver.check()
+    if result==z3.unknown:return {"status":"UNDETERMINED","period":period}
+    match=next((row for row in rows if row[1]==number),None) if result==z3.sat else None
+    if result==z3.sat and match is None:return unavailable
+    return {"status":"MATCH_MILLION" if match else "NO_MATCH_MILLION","period":period,
+            "listed_face_value_twd":1_000_000 if match else None,
+            "window":{"start":start.isoformat(),"end":end.isoformat(),"as_of":cut.isoformat(),"within":start<=cut<=end},
+            "provenance":{"listing_url":URL,"listing_sha256":meta["listing_sha256"],"pdf_urls":urls,"pdf_sha256":hashes,
+                          "document_id":doc_id,"fetched_at":fetched,"sorted_locator":match[3] if match else None,
+                          "draw_ordinal":match[2] if match else None},
+            "scope":"published cloud million-prize list only; no determination of other awards, carrier, eligibility or payment"}
+
 def evaluate(c,run,report,latest,record):
     if report.get(KEY,{}).get("status")!="OBSERVED":return {"status":"SOURCE_UNAVAILABLE","checks":[]}
     doc=latest(c,KEY)
-    rows=[];refs=[]
-    for sid,loc,body in c.execute("SELECT id,locator,text FROM document_sections WHERE document_id=?",(doc,)):
-        refs.append(evidence(c,doc,loc,body,sid))
-        if loc!="official_listing":rows.append(json.loads(body)["serial"])
-    if not rows or len(rows)!=len(set(rows)):return {"status":"FAILED","checks":[]}
-    serial=z3.String("cloud_invoice_serial")
-    full=z3.Or(*[serial==z3.StringVal(item) for item in rows])
+    try:
+        _,verified,evidence_rows=read_entries(c,doc)
+    except (ValueError,TypeError,KeyError):
+        return {"status":"FAILED","checks":[]}
+    rows=[x[1] for x in verified]
+    refs=[evidence(c,doc,loc,body,sid) for sid,loc,body in evidence_rows]
+    serial,full=matching(rows)
     same_digits=z3.Or(*[z3.SuffixOf(z3.StringVal(item[2:]),serial) for item in rows])
     accepted=z3.Bool("matches_official_full_track_and_number")
     checks=[]

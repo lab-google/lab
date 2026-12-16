@@ -34,3 +34,28 @@ class InvoiceCloud(unittest.TestCase):
             with patch("core.invoice_cloud.PdfReader",side_effect=values),self.assertRaisesRegex(ValueError,"disagree"):
                 store(c,PAGE,digest(PAGE),fetch)
             self.assertEqual(c.execute("SELECT count(*) FROM documents").fetchone()[0],0)
+
+    def test_read_only_number_query_requires_both_track_and_intact_snapshot(self):
+        import tempfile
+        from pathlib import Path
+        from core.invoice_cloud import check_number
+        from core.query import readonly
+        pdf=b"%PDF-sample"
+        with tempfile.TemporaryDirectory() as tmp:
+            db=Path(tmp)/"cloud.sqlite"
+            with connect(db) as c,patch("core.invoice_cloud.PdfReader",return_value=reader(TITLE+"第1~1筆\nAB00000001")):
+                source(c,KEY,URL,KEY)
+                store(c,PAGE,digest(PAGE),lambda u:(pdf,digest(pdf)))
+            with readonly(db) as c:
+                result=check_number(c,"2026-09/10","AB00000001",as_of="2026-12-06")
+                self.assertEqual(result["status"],"MATCH_MILLION")
+                self.assertTrue(result["window"]["within"])
+                self.assertNotIn("AB00000001",str(result))
+                self.assertEqual(result["provenance"]["draw_ordinal"],1)
+                self.assertEqual(check_number(c,"2026-09/10","AC00000001")["status"],"NO_MATCH_MILLION")
+                self.assertEqual(check_number(c,"2026-07/08","AB00000001")["status"],"DRAW_UNAVAILABLE")
+                self.assertEqual(c.total_changes,0)
+                with self.assertRaises(ValueError):check_number(c,"2026-09/10","00000001")
+            with connect(db) as c:c.execute("DELETE FROM document_sections WHERE locator LIKE 'sorted:%'")
+            with readonly(db) as c:
+                self.assertEqual(check_number(c,"2026-09/10","AB00000001")["status"],"DRAW_UNAVAILABLE")

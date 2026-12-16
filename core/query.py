@@ -36,17 +36,23 @@ def main():
     dl=sub.add_parser("decisions");dl.add_argument("--run");dl.add_argument("--domain");dl.add_argument("--limit",type=int,default=50);dl.add_argument("--offset",type=int,default=0)
     dd=sub.add_parser("decision");dd.add_argument("decision_id");dd.add_argument("--evidence-limit",type=int,default=20);dd.add_argument("--evidence-offset",type=int,default=0)
     inv=sub.add_parser("invoice-check");inv.add_argument("--period",required=True)
+    cloud=sub.add_parser("cloud-million-check");cloud.add_argument("--period",required=True)
     q=sub.add_parser("query");q.add_argument("--run");q.add_argument("--cash",required=True);q.add_argument("--capital",required=True)
     q.add_argument("--steps",type=int,default=4);q.add_argument("--horizon",type=int,default=0)
     q.add_argument("--facts-json");q.add_argument("--conditional",action="store_true");q.add_argument("--minimize-capital",action="store_true");q.add_argument("--minimum-gain",default="0.01");q.add_argument("--maximize-gain",action="store_true");q.add_argument("--minimum-domains",type=int,default=1);q.add_argument("--minimum-source-hosts",type=int,default=0)
     q.add_argument("--goal-resource");q.add_argument("--goal-amount");q.add_argument("--max-spend")
     args=p.parse_args();c=readonly(args.db)
     try:
-        if args.cmd=="invoice-check":
-            from core.invoice_draw import check_number
+        if args.cmd in ("invoice-check","cloud-million-check"):
+            if args.cmd=="invoice-check":
+                from core.invoice_draw import check_number
+                prompt="8-digit invoice number: "
+            else:
+                from core.invoice_cloud import check_number
+                prompt="2-letter, 8-digit cloud invoice number: "
             if sys.stdin.isatty():
                 from getpass import getpass
-                number=getpass("8-digit invoice number: ")
+                number=getpass(prompt)
             else:number=sys.stdin.readline(64).rstrip("\r\n")
             try:result=check_number(c,args.period,number)
             except ValueError as exc:p.error(str(exc))
