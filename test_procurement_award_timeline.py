@@ -126,3 +126,13 @@ class ProcurementAwardTimelineTests(unittest.TestCase):
             invalid=full_history(c,"tampered",report,latest,record,as_of="2025-01-09")
             self.assertEqual((invalid["historical_awards_modeled"],invalid["checks"]),(0,[]))
             self.assertEqual(invalid["unverified_archives"],[KEY])
+
+    def test_award_title_or_date_revision_cannot_create_a_second_award(self):
+        r={**parse(RAW,KEY)[0],"evidence_id":"original"}
+        edited={**r,"title":"更正標案名稱","award_date":"2025-01-08",
+                "publication_date":"2025-01-10","evidence_id":"revision"}
+        earlier,_=eligible_award_observations([r,edited],"2025-01-09")
+        self.assertEqual([x["refs"] for x in earlier],[["original"]])
+        self.assertEqual(eligible_award_observations([r,edited],"2025-01-10"),([] ,{"ambiguous":2}))
+        separate,excluded=eligible_award_observations([r,{**edited,"award_sequence":"002"}],"2025-01-10")
+        self.assertEqual((len(separate),excluded),(2,{}))

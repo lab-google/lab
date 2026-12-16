@@ -22,19 +22,21 @@ def eligible_award_observations(rows,as_of,*,require_budget=True):
         if published and published>cut:
             withheld["published_after_cutoff"]+=1
             continue
-        identity=(row["agency"],row["case"],row["title"],row["award_date"],row["award_sequence"])
+        # Titles and award dates can change in corrections. Without a validated
+        # supersession chain, do not count several versions of a case sequence.
+        identity=(row["agency"],row["case"],row["award_sequence"])
         grouped[identity].append(row)
     valid=[]
     for identity,observations in sorted(grouped.items()):
-        versions={(r.get("publication_date"),r.get("budget_twd"),r.get("award_twd"),r.get("reserve_price_twd")) for r in observations}
+        versions={(r.get("title"),r.get("award_date"),r.get("publication_date"),r.get("budget_twd"),r.get("award_twd"),r.get("reserve_price_twd")) for r in observations}
         if len(versions)!=1:
             withheld["ambiguous"]+=len(observations)
             continue
-        publication,budget,award,reserve=next(iter(versions))
+        _,award_date,publication,budget,award,reserve=next(iter(versions))
         try:notice_date=date.fromisoformat(publication or "")
         except ValueError:
             withheld["missing_publication_date"]+=len(observations);continue
-        try:awarded=date.fromisoformat(identity[3])
+        try:awarded=date.fromisoformat(award_date)
         except (ValueError,TypeError):
             withheld["missing_award_date"]+=len(observations);continue
         if notice_date<awarded:
