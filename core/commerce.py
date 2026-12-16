@@ -1,7 +1,7 @@
 """Documented public retail-price observations, not resale bids.
 Source: https://bijia.tw/developers and https://bijia.tw/openapi.json .
 """
-import json,time,re,uuid
+import json,time,re,uuid,unicodedata
 from datetime import datetime,date,timedelta
 from zoneinfo import ZoneInfo
 from urllib.parse import urlsplit
@@ -45,10 +45,30 @@ def product_rows(obj,uid,today):
         rows[key]=r
     return list(rows.values())
 
+def merchant_groups(entries):
+    """Conservative aliases, not proof of distinct corporate ownership."""
+    parents=list(range(len(entries)))
+    def root(i):
+        while i!=parents[i]:
+            parents[i]=parents[parents[i]]
+            i=parents[i]
+        return i
+    def identity(row):
+        label="".join(unicodedata.normalize("NFKC",row["store"]).split()).casefold()
+        host=row["store_host"].rstrip(".").removeprefix("www.")
+        return label,host
+    keys=[identity(row) for row,_ in entries]
+    for i,(name,host) in enumerate(keys):
+        for j,(other,domain) in enumerate(keys[:i]):
+            if (name and name==other) or host==domain or host.endswith("."+domain) or domain.endswith("."+host):
+                parents[root(i)]=root(j)
+    return [root(i) for i in range(len(entries))]
+
+
 def collect(c,run,fetch,today=None,limit=12):
     today=today or datetime.now(ZoneInfo("Asia/Taipei")).date()
     if not 1<=limit<=20:raise ValueError("commerce collection bound")
-    errors=[];products=0;observations=0;checks=[];groups=0;comparisons=[];empty_products=0
+    errors=[];products=0;observations=0;checks=[];groups=0;comparisons=[];empty_products=0;withheld_aliases=0
     try:
         raw,h=fetch(TRENDING);obj=json.loads(raw)
         ids=ids_from_list(obj,limit)
@@ -81,31 +101,33 @@ def collect(c,run,fetch,today=None,limit=12):
                 ev=evidence(c,doc,loc,text,sec)
                 bydate.setdefault(row["date"],[]).append((row,ev))
             for dt,entries in bydate.items():
-                if len({r["store_host"] for r,_ in entries})<2:continue
+                families=merchant_groups(entries)
+                withheld_aliases+=sum(a==b for i,a in enumerate(families) for j,b in enumerate(families) if i!=j)
+                if len(set(families))<2:continue
                 evs=[ev for _,ev in entries];options=[]
                 for i,(r,_ev) in enumerate(entries):
                     for j,(s,_ev2) in enumerate(entries):
-                        if r["store_host"]==s["store_host"]:continue
+                        if families[i]==families[j]:continue
                         options.append(O("and",O("eq",V("purchase_quote"),N(i)),O("eq",V("benchmark_quote"),N(j)),
                             O("eq",V("spread"),N(s["price_twd"]-r["price_twd"]))))
                 # Cap at 512 options (decision IR arity), explicitly report truncation.
                 if not options:continue
                 # Select the largest observed difference between DISTINCT hosts.
                 # Store exact witnesses, including ties, without inferring resale.
-                best=max(s["price_twd"]-r["price_twd"] for r,_ in entries for s,_ in entries if r["store_host"]!=s["store_host"])
+                best=max(s["price_twd"]-r["price_twd"] for i,(r,_) in enumerate(entries) for j,(s,_) in enumerate(entries) if families[i]!=families[j])
                 witnesses=[{"lower_store":r["store"],"higher_store":s["store"],
                     "lower_price_twd":r["price_twd"],"higher_price_twd":s["price_twd"],
                     "lower_url":r["store_url"],"higher_url":s["store_url"],
                     "lower_evidence":e1,"higher_evidence":e2}
-                    for r,e1 in entries for s,e2 in entries
-                    if r["store_host"]!=s["store_host"] and s["price_twd"]-r["price_twd"]==best]
+                    for i,(r,e1) in enumerate(entries) for j,(s,e2) in enumerate(entries)
+                    if families[i]!=families[j] and s["price_twd"]-r["price_twd"]==best]
                 comparisons.append({"product_id":uid,"title":entries[0][0]["title"],"date":dt,
                     "gross_observed_savings_twd":best,"break_even_additional_cost_twd":best,
                     "witnesses":witnesses,"scope":"historical retail benchmark, not resale revenue"})
                 groups+=1
                 for offset in range(0,len(options),512):
                     ir=profit_ir(variables={"purchase_quote":"int","benchmark_quote":"int","spread":"real","additional_cost":"real"},
-                      constraints=[C(O("or",*options[offset:offset+512]),evs,"same aggregator item ID, same observation date, separate merchant hosts"),
+                      constraints=[C(O("or",*options[offset:offset+512]),evs,"same aggregator item ID, same observation date, no observed merchant alias"),
                                    C(O("ge",V("additional_cost"),N(0)),assumption="unknown incremental shipping/handling/cost")],
                       objective=O("sub",V("spread"),V("additional_cost")),evidence=evs,scope="COST_REDUCTION",
                       missing=["exact SKU/condition independently verified","current stock and checkout price","shipping and other cost","actual resale bid not provided"])
@@ -117,7 +139,8 @@ def collect(c,run,fetch,today=None,limit=12):
             if status in (403,429):break
     result={"status":"DIAGNOSTIC_Z3" if checks and all(x["matched"] for x in checks) else "FAILED",
        "products_discovered":len(ids),"products_observed":products,"merchant_observations":observations,"same_date_groups":groups,
-       "checks":checks,"errors":errors,"empty_products":empty_products,"attribution":DOCS,
+       "checks":checks,"errors":errors,"empty_products":empty_products,
+       "withheld_same_store_pair_candidates":withheld_aliases,"attribution":DOCS,
        "top_observed_savings":sorted((x for x in comparisons if x["gross_observed_savings_twd"]>0),
             key=lambda x:(-x["gross_observed_savings_twd"],x["product_id"],x["date"]))[:20],
        "scope":"quoted retail comparison, cost reduction only; retail ask is never executable resale price",
