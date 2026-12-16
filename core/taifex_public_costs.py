@@ -54,8 +54,19 @@ def evaluate(c,run,report,record,latest):
         by_source[key]=output
         if not doc:
             continue
+        matched=c.execute("SELECT 1 FROM documents WHERE id=? AND source_id=? AND raw_sha256=? AND system_to IS NULL",
+                          (doc,key,src.get("raw_sha256"))).fetchone()
+        if not matched or type(src.get("rows")) is not int or src["rows"]<=0:
+            output["reason"]="snapshot_receipt_mismatch"
+            continue
+        archived=c.execute("SELECT id,locator,text FROM document_sections WHERE document_id=? ORDER BY locator",(doc,)).fetchall()
+        # Proofs must use the complete indexed feed bound by this run's receipt,
+        # including the blank placeholders that affect source completeness.
+        if len(archived)!=src["rows"] or {row[1] for row in archived}!={str(i) for i in range(len(archived))}:
+            output["reason"]="incomplete_snapshot_sections"
+            continue
         candidates={};ambiguous=set();checks=[]
-        for sec,loc,raw in c.execute("SELECT id,locator,text FROM document_sections WHERE document_id=? ORDER BY locator",(doc,)):
+        for sec,loc,raw in archived:
             try:
                 row=parse(json.loads(raw),key)
                 if row is None:

@@ -34,7 +34,7 @@ class TaifexCosts(unittest.TestCase):
                 doc,_=document(c,key,"snapshot",rows,digest(rows))
                 for i,row in enumerate(rows):
                     section(c,doc,str(i),canonical(row))
-                report[key]={"status":"OBSERVED"}
+                report[key]={"status":"OBSERVED","rows":len(rows),"raw_sha256":digest(rows)}
             output=evaluate(c,"cost-test",report,record,latest)
             evidence_rows=c.execute("SELECT count(*) FROM evidence WHERE section_id IS NOT NULL").fetchone()[0]
             reload=reload_solver_models(c,"cost-test")
@@ -50,3 +50,27 @@ class TaifexCosts(unittest.TestCase):
         self.assertEqual(bad["status"],"FAILED")
         self.assertEqual(bad["sources"][FEES]["ambiguous_identities"],1)
         self.assertEqual(bad["sources"][MARGIN]["status"],"FAILED")
+
+    def test_observed_receipt_must_match_current_complete_sections(self):
+        with TemporaryDirectory() as tmp, connect(Path(tmp)/"lab.sqlite") as c:
+            source(c,FEES,URLS[FEES],FEES)
+            old_rows=[FEE,{"Contract":""}]
+            old,_=document(c,FEES,"snapshot",old_rows,digest(old_rows))
+            for i,row in enumerate(old_rows):
+                section(c,old,str(i),canonical(row))
+            current_rows=[{**FEE,"TransactionFee":"13"},{"Contract":""}]
+            current,_=document(c,FEES,"snapshot",current_rows,digest(current_rows))
+            for i,row in enumerate(current_rows):
+                section(c,current,str(i),canonical(row))
+            old_receipt={FEES:{"status":"OBSERVED","rows":2,"raw_sha256":digest(old_rows)}}
+            good_receipt={FEES:{"status":"OBSERVED","rows":2,"raw_sha256":digest(current_rows)}}
+            self.assertEqual(evaluate(c,"ok",good_receipt,record,latest)["sources"][FEES]["status"],"DIAGNOSTIC_Z3")
+            for run,receipt in (("old",old_receipt),("status-only",{FEES:{"status":"OBSERVED"}})):
+                with self.subTest(run=run):
+                    result=evaluate(c,run,receipt,record,latest)
+                    self.assertEqual(result["sources"][FEES]["status"],"SOURCE_UNAVAILABLE")
+                    self.assertEqual(result["checks"],[])
+            c.execute("DELETE FROM document_sections WHERE document_id=? AND locator='1'",(current,))
+            incomplete=evaluate(c,"incomplete",good_receipt,record,latest)
+            self.assertEqual(incomplete["sources"][FEES]["status"],"SOURCE_UNAVAILABLE")
+            self.assertEqual(incomplete["checks"],[])
