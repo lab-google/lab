@@ -55,6 +55,19 @@ def read(c,doc,parse,identity,as_of,date_field):
         result[key]=(row,sec,loc,raw)
     return [v for v in result.values() if v is not None],dict(reasons)
 
+def latest_observed_trade_day(c,doc,as_of):
+    # A reported day with no modelable trades is not permission to substitute
+    # older trades; retain the last dated observation before parsing OHLC.
+    days=[]
+    for (raw,) in c.execute("SELECT text FROM document_sections WHERE document_id=?",(doc,)):
+        try:
+            day=date_value(json.loads(raw)["Date"])
+        except (ValueError,TypeError,KeyError):
+            continue
+        if day<=as_of:days.append(day)
+    return max(days,default=None)
+
+
 def current_day():
     return datetime.now(ZoneInfo("Asia/Taipei")).date()
 
@@ -64,9 +77,11 @@ def evaluate(c,run,source_report,record,latest,*,as_of=None):
         return {"status":"FAILED","missing":"TWSE daily trade snapshot"}
     doc=latest(c,"stock")
     rows,rejections=read(c,doc,quote,("trading_date","code"),as_of,"trading_date")
-    if not rows:return {"status":"FAILED","rejections":rejections,"missing":"complete dated OHLC with reported trades"}
-    day=max(r[0]["trading_date"] for r in rows)
+    day=latest_observed_trade_day(c,doc,as_of)
     batch_rows=[r for r in rows if r[0]["trading_date"]==day]
+    if not batch_rows:return {"status":"FAILED","rejections":rejections,
+       "latest_observed_trade_date":day.isoformat() if day else None,"checks":[],
+       "missing":"complete OHLC with reported trades on the latest observed trade day"}
     checks=[]
     for start in range(0,len(batch_rows),100):
         batch=batch_rows[start:start+100]
@@ -103,9 +118,10 @@ def evaluate_turnover(c,run,source_report,record,latest,*,as_of=None):
     doc=latest(c,"stock") if source_report.get("status")=="OBSERVED" else None
     if doc is None:return {"status":"SOURCE_UNAVAILABLE","checks":[]}
     rows,rejected=read(c,doc,turnover_row,("trading_date","code"),as_of,"trading_date")
-    if not rows:return {"status":"INVENTORY_ONLY","rejections":rejected,"checks":[]}
-    day=max(r[0]["trading_date"] for r in rows)
+    day=latest_observed_trade_day(c,doc,as_of)
     same_day=[v for v in rows if v[0]["trading_date"]==day]
+    if not same_day:return {"status":"INVENTORY_ONLY","rejections":rejected,"checks":[],
+       "latest_observed_trade_date":day.isoformat() if day else None}
     checks=[];classes=Counter();outside=[]
     for offset in range(0,len(same_day),96):
         batch=same_day[offset:offset+96]

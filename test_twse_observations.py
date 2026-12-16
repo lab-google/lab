@@ -74,3 +74,15 @@ class TWSEObservationTests(unittest.TestCase):
                 self.assertTrue(all(x["matched"] and not x["executable_profit"] for x in report["checks"]))
             with connect(p) as c:
                 self.assertEqual(reload_solver_models(c,"ratio-testing")["reloaded"],2)
+
+    def test_never_relabel_older_quotes_as_the_latest_usable_day(self):
+        from core.twse_observations import evaluate_turnover
+        with tempfile.TemporaryDirectory() as d, connect(Path(d)/"stock.sqlite") as c:
+            seen=self.put(c,"stock",[dict(ROW,TradeValue="10,001"),
+                dict(ROW,Date="1151215",TradeVolume="0")])
+            as_of=date(2026,12,15)
+            for fn in (evaluate,evaluate_turnover):
+                out=fn(c,"old-fallback",seen,record,latest,as_of=as_of)
+                self.assertNotEqual(out["status"],"DIAGNOSTIC_Z3")
+                self.assertEqual(out["latest_observed_trade_date"],"2026-12-15")
+                self.assertFalse(out.get("checks"))
