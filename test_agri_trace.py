@@ -41,4 +41,8 @@ class AgriTraceTest(unittest.TestCase):
                 self.assertEqual(comparison["single_market_groups"],2)
                 [r]=comparison["reports"]
                 self.assertEqual((r["trace_code"],r["markets"],r["difference"]),("X",2,"3/10"))
+                self.assertEqual(r["min_markets"],["104"])
+                self.assertEqual(r["max_markets"],["105"])
+                self.assertEqual(r["hypothetical_break_even_extra_cost_per_kg"],"3/10")
+                self.assertEqual(comparison["top_historical_spreads"],[r])
                 self.assertTrue(all(x["matched"] and not x["executable_profit"] for x in comparison["checks"]))

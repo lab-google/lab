@@ -1,5 +1,5 @@
 import unittest
-from core.run_acceptance import failures, summarize
+from core.run_acceptance import failures, summarize, REQUIRED_DOMAINS
 
 def good():
     return {"integrity":"ok","sources":{
@@ -8,7 +8,7 @@ def good():
         "corpus_reconciliation":{"status":"MATCH"},
         "stored_models_reload":{"status":"PASS","reloaded":1,"failed":0,"unknown":0},
         "temporal_planner":{"status":"FULL_Z3"},
-        "z3_input_audit":{"acceptance":{"domain_status":{"coverage":"INVENTORY_ONLY","invoice":"FULL_Z3"}}},
+        "z3_input_audit":{"acceptance":{"domain_status":{"coverage":"INVENTORY_ONLY",**{k:"FULL_Z3" for k in REQUIRED_DOMAINS}}}},
     }}
 
 class RunAcceptance(unittest.TestCase):
@@ -37,3 +37,13 @@ class RunAcceptance(unittest.TestCase):
         report=good()
         report["sources"]["stored_models_reload"]["details"]=["large"]
         self.assertNotIn("details", summarize(report)["reload"])
+
+    def test_missing_domain_is_not_a_pass(self):
+        report=good()
+        del report["sources"]["z3_input_audit"]["acceptance"]["domain_status"]["credit_card"]
+        self.assertIn("missing_domain:credit_card",failures(report))
+
+    def test_failed_source_diagnostic_no_raw_response(self):
+        report=good()
+        report["sources"]["order"]={"status":"FAILED","error":"HTTPError","http_status":503,"body":"private response"}
+        self.assertEqual(summarize(report)["failed_source_diagnostics"]["order"],{"error":"HTTPError","http_status":503})

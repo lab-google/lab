@@ -87,6 +87,9 @@ def compare_markets(c,run,ready,record):
         pairs.append((minimum,maximum,items))
         facts.append({"date":day.isoformat(),"crop":crop,"trace_code":trace,"markets":len(items),
              "min_observed":str(minimum),"max_observed":str(maximum),"difference":str(maximum-minimum),
+             "min_markets":sorted({m for v,m,e in items if v==minimum}),
+             "max_markets":sorted({m for v,m,e in items if v==maximum}),
+             "hypothetical_break_even_extra_cost_per_kg":str(maximum-minimum),
              "min_evidence":[e for v,m,e in items if v==minimum],"max_evidence":[e for v,m,e in items if v==maximum]})
     checks=[];scope="Historical cross-market range for the same crop, date and trace code; no live price, grade, transport cost or executable profit"
     for start in range(0,len(pairs),64):
@@ -102,6 +105,13 @@ def compare_markets(c,run,ready,record):
             s=z3.Solver();s.set(timeout=10000);s.add(*terms,query)
             checks.append(record(c,run,"commodity_trace_market_range",f"{start}:{label}",s,want,
                                  [e for _,_,items in batch for _,_,e in items],scope))
+    # Ranking is of the absolute historical spread, not expected net returns.
+    # A hypothetical matching buy/sell requires all extra costs per kg to be
+    # strictly below this spread. No availability, grade, or quantity inferred.
+    ranked=sorted((f for f in facts if Fraction(f["difference"])>0),
+                  key=lambda f:(-Fraction(f["difference"]),f["date"],f["crop"],f["trace_code"]))
     return {"status":"DIAGNOSTIC_Z3" if checks and all(x["matched"] for x in checks) else ("FAILED" if checks else "NO_MODEL"),
             "market_groups":len(pairs),"single_market_groups":len(groups)-len(pairs),
-            "different_ranges":sum(hi>lo for lo,hi,_ in pairs),"reports":facts,"checks":checks,"scope":scope}
+            "different_ranges":sum(hi>lo for lo,hi,_ in pairs),"reports":facts,"checks":checks,"scope":scope,
+            "top_historical_spreads":ranked[:20],
+            "ranking_scope":"Absolute observed TWD/kg spread only; hypothetical positive difference requires all extra cost per kg strictly below spread; no executable opportunity inferred"}
