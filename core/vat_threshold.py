@@ -7,14 +7,14 @@ from zoneinfo import ZoneInfo
 from bs4 import BeautifulSoup
 import z3
 
-from core.db import canonical, document, evidence, section
+from core.db import canonical, digest, document, evidence, section
 
 LAW = "mof_vat_threshold_order"
 COPY = "mof_vat_threshold_etax"
 URLS = {LAW: "https://law-out.mof.gov.tw/LawContent.aspx?id=FL006090&media=print",
         COPY: "https://www.etax.nat.gov.tw/etwmain/tax-info/network-transaction-taxtation-area/regulation"}
 ORDER = "台財稅字第11304677940號"
-PARSER_VERSION = 2
+PARSER_VERSION = 3
 SCOPE = ("Historical MOF order and exact monthly threshold arithmetic for its two specified categories; "
          "not individual tax liability, registration advice, effective amendments, or a profit model")
 
@@ -49,15 +49,20 @@ def parse(raw, key):
         if not all(re.fullmatch(r"[\u3400-\u9fff]+業",term) for term in terms) or len(set(terms))!=len(terms):
             raise ValueError("unverified VAT order industry list")
         return terms
+    group_2,group_3=industries(pair[1]),industries(pair[3])
+    if set(group_2) & set(group_3):
+        raise ValueError("unverified VAT order industry overlap")
     return {"order":ORDER,"order_date":"2024-12-12","effective_from":"2025-01-01",
-            "group_2_industries":industries(pair[1]),"group_3_industries":industries(pair[3]),
+            "group_2_industries":group_2,"group_3_industries":group_3,
             "group_2_ntd":100_000,"group_3_ntd":50_000,"mixed_inclusive":True,
             "evidence_text":[pair[0],mix[0],eff[0]]}
 
 
 def store(c, key, raw, sha):
+    if digest(raw) != sha:
+        raise ValueError("unverified VAT order raw checksum")
     data = parse(raw,key)
-    doc,new = document(c,key,ORDER,[PARSER_VERSION,sha],sha,{"source_url":URLS[key],"order_date":data["order_date"],"parser_version":PARSER_VERSION})
+    doc,new = document(c,key,ORDER,[PARSER_VERSION,sha,data],sha,{"source_url":URLS[key],"order_date":data["order_date"],"parser_version":PARSER_VERSION})
     if new:
         section(c,doc,"order:"+ORDER+":points-2-5",canonical(data))
     return {"status":"OBSERVED","document_id":doc,"raw_sha256":sha,"rows":1,"semantic_rules":0}
@@ -70,13 +75,22 @@ def evaluate(c, run, report, record, *, as_of=None):
         item=report.get(key,{})
         if item.get("status") != "OBSERVED":
             return {"status":"SOURCE_UNAVAILABLE","checks":[]}
-        row=c.execute("""SELECT d.id,s.id,s.locator,s.text FROM documents d
+        row=c.execute("""SELECT d.id,s.id,s.locator,s.text,d.sha256 FROM documents d
             JOIN document_sections s ON s.document_id=d.id
             WHERE d.id=? AND d.source_id=? AND d.raw_sha256=? AND s.locator=?""",
             (item.get("document_id"),key,item.get("raw_sha256"),"order:"+ORDER+":points-2-5")).fetchone()
         if not row:
             return {"status":"SOURCE_UNAVAILABLE","checks":[]}
-        rows.append((*row,json.loads(row[-1])))
+        doc,sec,loc,text,archive_digest=row
+        try:
+            parsed=json.loads(text)
+            raw_sha=item.get("raw_sha256")
+            if (type(item.get("rows")) is not int or item["rows"] != 1 or
+                not isinstance(parsed,dict) or digest([PARSER_VERSION,raw_sha,parsed])!=archive_digest):
+                raise ValueError("invalid receipt or archive")
+        except (TypeError,ValueError):
+            return {"status":"SOURCE_INCOMPLETE","checks":[]}
+        rows.append((doc,sec,loc,text,parsed))
     one,two=(r[-1] for r in rows)
     if any(k not in one or k not in two for k in fields):
         return {"status":"SOURCE_UNAVAILABLE","checks":[]}

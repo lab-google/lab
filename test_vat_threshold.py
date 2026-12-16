@@ -47,3 +47,30 @@ class VatThresholdTest(TestCase):
             result=evaluate(c,"aligned",report,record,as_of="2025-01-01")
             self.assertEqual(result["status"],"DIAGNOSTIC_Z3")
             self.assertEqual(len(result["checks"]),5)
+
+    def test_overlap_or_archive_drift_does_not_form_a_model(self):
+        import json
+        from core.db import canonical
+        from core.vat_threshold import parse
+        overlap = ("<p>中華民國113年12月12日"+ORDER+"令"+BODY.replace("裝潢業等","裝潢業及買賣業等")+"</p>").encode()
+        with self.assertRaisesRegex(ValueError,"industry overlap"):
+            parse(overlap,COPY)
+        clean = ("<p>中華民國113年12月12日"+ORDER+"令"+BODY+"</p>").encode()
+        with TemporaryDirectory() as tmp, connect(Path(tmp)/"test.sqlite") as c:
+            source(c,COPY,URLS[COPY],COPY)
+            with self.assertRaisesRegex(ValueError,"raw checksum"):
+                store(c,COPY,clean,"0"*64)
+            report={COPY:store(c,COPY,clean,digest(clean))}
+            sec,text=c.execute("SELECT id,text FROM document_sections").fetchone()
+            changed=json.loads(text)
+            changed["group_2_ntd"]=123456
+            c.execute("UPDATE document_sections SET text=? WHERE id=?",(canonical(changed),sec))
+            self.assertEqual(evaluate(c,"modified",report,record),{"status":"SOURCE_UNAVAILABLE","checks":[]})
+            # Resolve the first source to reach the tampered copy and fail before Z3.
+            law=("<table class='tab-edit'><tr><th>法規名稱：</th><td>小規模營業人營業稅起徵點</td></tr>"
+                 "<tr><th>修正日期：</th><td>民國113年12月12日</td></tr>"
+                 "<tr><th>發文字號：</th><td>"+ORDER+"令</td></tr></table>"
+                 "<div class='law-content-render'>"+BODY+"</div>").encode()
+            source(c,LAW,URLS[LAW],LAW)
+            report[LAW]=store(c,LAW,law,digest(law))
+            self.assertEqual(evaluate(c,"modified",report,record),{"status":"SOURCE_INCOMPLETE","checks":[]})
