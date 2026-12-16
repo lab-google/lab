@@ -29,6 +29,17 @@ class SMEPairTest(unittest.TestCase):
                 self.assertEqual(out["amount_comparison"],{"below":1,"equal":0,"above":0})
                 self.assertEqual(out["status"],"DIAGNOSTIC_Z3")
                 self.assertFalse(out["publication_date_verified"])
+                top,=out["largest_amount_differences"]
+                self.assertEqual((top["plan_year_roc"],top["case_number"],top["case_title"]),(115,"one","one"))
+                self.assertEqual((top["planned_twd"],top["listed_award_twd"],top["difference_twd"]),(100,80,-20))
+                ev=top["evidence"]
+                self.assertNotEqual(ev["planned"],ev["listed_award"])
+                self.assertEqual(ev["planned"],out["checks"][0]["evidence"][0])
+                self.assertEqual(top["proof_batch_offset"],0)
+                bad=evaluate(c,"bad",report,latest,lambda *args: {"matched":False})
+                self.assertEqual(bad["status"],"FAILED")
+                self.assertEqual(bad["largest_amount_differences"],[])
+
                 self.assertTrue(all(len(row["evidence"])==2 and row["matched"] and not row["executable_profit"] for row in out["checks"]))
                 self.assertEqual(evaluate(c,"missing",{KEY:{"status":"FAILED"}},latest,record)["status"],"SOURCE_UNAVAILABLE")
             with connect(path) as c:

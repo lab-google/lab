@@ -7,6 +7,8 @@ from core.db import canonical,document,evidence,section
 KEY="procurement_sme_award"
 URL="https://pms.sme.gov.tw/PMSApi/v2/ODT/ATM"
 CATALOG="https://data.gov.tw/dataset/16371"
+BATCH=96
+DETAIL_LIMIT=20
 SCOPE="One published planned amount and one listed award amount, neither actual payment nor profit; no award publication date in this source"
 
 def identity(row):
@@ -49,7 +51,7 @@ def evaluate(c,run,report,latest,record):
     td,ad=(latest(c,k) for k in (tender_key,KEY))
     if not td or not ad:return {"status":"SOURCE_UNAVAILABLE","checks":[]}
     tender,tr=groups(c,td,tender=True);award,ar=groups(c,ad,tender=False)
-    counts=Counter();pairs=[]
+    counts=Counter();pairs=[];details=[]
     for key,ts in sorted(tender.items()):
         ws=award.get(key,())
         if not ws:counts["tender_without_exact_award_key"]+=1;continue
@@ -63,10 +65,15 @@ def evaluate(c,run,report,latest,record):
         except (KeyError,ValueError):
             counts["missing_amount"]+=1;continue
         refs=[evidence(c,td,loc,raw,ident),evidence(c,ad,wloc,wraw,wid)]
+        details.append({"plan_year_roc":key[0],"case_number":key[1],"case_title":key[2],
+                        "planned_twd":planned,"listed_award_twd":awarded,
+                        "difference_twd":awarded-planned,
+                        "proof_batch_offset":len(pairs)//BATCH*BATCH,
+                        "evidence":{"planned":refs[0],"listed_award":refs[1]}})
         pairs.append((planned,awarded,refs))
     checks=[]
-    for offset in range(0,len(pairs),96):
-        batch=pairs[offset:offset+96]
+    for offset in range(0,len(pairs),BATCH):
+        batch=pairs[offset:offset+BATCH]
         item,planned,awarded,diff=z3.Ints("sme_pair planned_twd listed_award_twd difference")
         terms=[z3.Or(*[z3.And(item==i,planned==p,awarded==a) for i,(p,a,_) in enumerate(batch)]),diff==awarded-planned]
         wrong=z3.Or(*[z3.And(item==i,diff!=a-p) for i,(p,a,_) in enumerate(batch)])
@@ -74,7 +81,10 @@ def evaluate(c,run,report,latest,record):
         for tag,q,want in (("evidenced_pair",z3.BoolVal(True),"SAT"),("cross_row_amount",wrong,"UNSAT")):
             solver=z3.Solver();solver.set(timeout=10000);solver.add(*terms,q)
             checks.append(record(c,run,"procurement_sme_award_pair",f"{offset}:{tag}",solver,want,refs,SCOPE))
-    return {"status":"DIAGNOSTIC_Z3" if checks and all(x["matched"] for x in checks) else ("FAILED" if checks else "NO_MODEL"),
+    status="DIAGNOSTIC_Z3" if checks and all(x["matched"] for x in checks) else ("FAILED" if checks else "NO_MODEL")
+    ranked=sorted(details,key=lambda x:(-abs(x["difference_twd"]),x["plan_year_roc"],x["case_number"],x["case_title"]))
+    return {"status":status,
+            "largest_amount_differences":ranked[:DETAIL_LIMIT] if status=="DIAGNOSTIC_Z3" else [],
             "paired":len(pairs),"withheld":dict(counts),"unmatched_award_keys":len(set(award)-set(tender)),
             "identity_rejections":{"tender":tr,"award":ar},
             "amount_comparison":{"below":sum(a<p for p,a,_ in pairs),"equal":sum(a==p for p,a,_ in pairs),"above":sum(a>p for p,a,_ in pairs)},
