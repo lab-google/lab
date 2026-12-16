@@ -20,7 +20,7 @@ def snapshot_date(value):
     return date(*(int(i) for i in m.groups()))
 
 
-def inspect(raw, kind, as_of=None):
+def inspect(raw, kind, as_of=None, *, consume_row=None):
     """Counts and provider update date are evidence, not freshness/coverage approval."""
     as_of = as_of or datetime.now(ZoneInfo("Asia/Taipei")).date()
     ids = set()
@@ -55,6 +55,8 @@ def inspect(raw, kind, as_of=None):
                 count = sum(bool((x.text or "").strip()) for x in row.iter("條文內容"))
                 articles += count
                 empty += not count
+                if consume_row is not None:
+                    consume_row(row, code[0])
                 root.remove(row)
     if not ids or not articles:
         raise ValueError("empty official statute snapshot")
