@@ -45,8 +45,10 @@ class TaifexContractLinks(unittest.TestCase):
                     if expected:
                         self.assertEqual(link["status"],"DIAGNOSTIC_Z3")
                         self.assertEqual(len(link["linked_contract_dates"][0]["evidence_ids"]),3)
-                        self.assertEqual([v["status"] for v in link["checks"]],["UNSAT","SAT"])
-                        self.assertEqual(reload_solver_models(c,"links")["reloaded"],4)
+                        self.assertEqual([v["status"] for v in link["checks"]],["UNSAT","SAT","UNSAT"])
+                        self.assertEqual(link["linked_contract_dates"][0]["historical_published_tier_differences"],
+                                         {"initial_minus_maintenance":"10","maintenance_minus_clearing":"10","initial_minus_clearing":"20"})
+                        self.assertEqual(reload_solver_models(c,"links")["reloaded"],5)
                     else:
                         self.assertEqual(link["status"],"NO_MODEL")
                         self.assertEqual(link["checks"],[])

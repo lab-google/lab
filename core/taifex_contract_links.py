@@ -99,8 +99,11 @@ def evaluate(c,run,report,costs,record,latest,*,as_of=None):
         if not best:
             result["unmatched_quote"]+=1;continue
         _,qs,ql,qraw=best
-        init=Fraction(row["published"]["InitialMargin"])
-        if init<=0:continue
+        init,maintenance,clearing=(Fraction(row["published"][key]) for key in
+                                   ("InitialMargin","MaintenanceMargin","ClearingMargin"))
+        if init<=0 or not 0<=clearing<=maintenance<=init:continue
+        initial_maintenance_gap=init-maintenance
+        maintenance_clearing_gap=maintenance-clearing
         ev=[evidence(c,mapsrc,ml,mraw,ms),evidence(c,quotesrc,ql,qraw,qs),row["evidence_id"]]
         capital=z3.Real("capital")
         lots=z3.Int("lots")
@@ -114,8 +117,23 @@ def evaluate(c,run,report,costs,record,latest,*,as_of=None):
             solver=z3.Solver();solver.add(*base,condition)
             checks.append(record(c,run,"futures","index-margin:"+code+":"+day+":"+tag,
                                  solver,expected,ev,"published collateral threshold only; no transaction or account qualification"))
+        i,m,k=z3.Reals("published_initial published_maintenance published_clearing")
+        gap=z3.Solver()
+        gap.add(i==z3.RealVal(str(init)),m==z3.RealVal(str(maintenance)),k==z3.RealVal(str(clearing)),
+                z3.Or(i-m!=z3.RealVal(str(initial_maintenance_gap)),
+                      m-k!=z3.RealVal(str(maintenance_clearing_gap)),
+                      i-k!=z3.RealVal(str(initial_maintenance_gap+maintenance_clearing_gap))))
+        tier_check=record(c,run,"futures","index-margin:"+code+":"+day+":inconsistent_published_tier_gap",
+                          gap,"UNSAT",ev,"historical differences between exchange-posted collateral tiers only")
+        checks.append(tier_check)
         result["checks"].extend(checks)
-        result["linked_contract_dates"].append({"contract":code,"reported_on":day,"evidence_ids":ev})
+        linked={"contract":code,"reported_on":day,"evidence_ids":ev}
+        if tier_check["matched"]:
+            linked["historical_published_tier_differences"]={
+                "initial_minus_maintenance":str(initial_maintenance_gap),
+                "maintenance_minus_clearing":str(maintenance_clearing_gap),
+                "initial_minus_clearing":str(initial_maintenance_gap+maintenance_clearing_gap)}
+        result["linked_contract_dates"].append(linked)
     if result["checks"]:
         result["status"]="DIAGNOSTIC_Z3" if all(x["matched"] for x in result["checks"]) else "FAILED"
     return result
