@@ -49,6 +49,7 @@ def extract(raw,period_code):
     return entries
 
 def store(c,raw,h,fetch):
+    if digest(raw)!=h:raise ValueError("cloud listing archive digest mismatch")
     meta=listing(raw)
     order={};hashes={}
     for k,url in meta["pdf_urls"].items():
@@ -60,19 +61,22 @@ def store(c,raw,h,fetch):
         raise ValueError("cloud PDF versions disagree")
     positions={v:i for i,v in enumerate(order["draw"],1)}
     packet={**meta,"listing_sha256":h,"pdf_sha256":hashes,"tier_twd":1_000_000,
-            "entry_count":len(positions),"entries_sha256":digest(order["sorted"])}
+            "entry_count":len(positions),"entries_sha256":digest([[v,positions[v]] for v in order["sorted"]])}
     doc,new=document(c,KEY,"published_million",packet,hashes["sorted"],{"source_url":meta["pdf_urls"]["sorted"],**packet})
     if new:
         section(c,doc,"official_listing",canonical(packet))
         for i,serial in enumerate(order["sorted"],1):
             section(c,doc,f"sorted:page:1:entry:{i}",canonical({"serial":serial,"draw_ordinal":positions[serial]}))
-    return {"status":"OBSERVED","period":meta["period"],"entries":len(positions)}
+    return {"status":"OBSERVED","period":meta["period"],"entries":len(positions),"document_id":doc,"listing_sha256":h}
 
 def read_entries(c,doc):
     """Return a verified complete persisted list or fail closed."""
+    receipt=c.execute("SELECT sha256,raw_sha256 FROM documents WHERE id=? AND source_id=? AND external_id='published_million'",(doc,KEY)).fetchone()
+    if not receipt:raise ValueError("missing cloud document receipt")
     meta=None;winners=[];evidence_rows=[]
     for sid,loc,body in c.execute("SELECT id,locator,text FROM document_sections WHERE document_id=?",(doc,)):
         obj=json.loads(body)
+        if not isinstance(obj,dict):raise ValueError("invalid cloud archive section")
         evidence_rows.append((sid,loc,body))
         if loc=="official_listing":
             if meta is not None:raise ValueError("duplicate cloud listing")
@@ -84,7 +88,7 @@ def read_entries(c,doc):
         winners.append((int(m.group(1)),obj["serial"],obj["draw_ordinal"],loc))
     winners.sort()
     count=len(winners);expected=list(range(1,count+1));serials=[x[1] for x in winners]
-    if not meta or count<1 or meta.get("entry_count")!=count or meta.get("entries_sha256")!=digest(serials) or \
+    if not isinstance(meta,dict) or digest(meta)!=receipt[0] or meta["pdf_sha256"]["sorted"]!=receipt[1] or count<1 or meta.get("entry_count")!=count or meta.get("entries_sha256")!=digest([[x[1],x[2]] for x in winners]) or \
        [i for i,*_ in winners]!=expected or sorted(x[2] for x in winners)!=expected or serials!=sorted(set(serials)):
         raise ValueError("incomplete or unverified stored cloud list")
     return meta,winners,evidence_rows
@@ -132,7 +136,10 @@ def evaluate(c,run,report,latest,record):
     if report.get(KEY,{}).get("status")!="OBSERVED":return {"status":"SOURCE_UNAVAILABLE","checks":[]}
     doc=latest(c,KEY)
     try:
-        _,verified,evidence_rows=read_entries(c,doc)
+        meta,verified,evidence_rows=read_entries(c,doc)
+        expected=report[KEY]
+        if doc!=expected.get("document_id") or meta["listing_sha256"]!=expected.get("listing_sha256") or len(verified)!=expected.get("entries"):
+            raise ValueError("cloud run receipt mismatch")
     except (ValueError,TypeError,KeyError):
         return {"status":"FAILED","checks":[]}
     rows=[x[1] for x in verified]

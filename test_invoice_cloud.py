@@ -59,3 +59,23 @@ class InvoiceCloud(unittest.TestCase):
             with connect(db) as c:c.execute("DELETE FROM document_sections WHERE locator LIKE 'sorted:%'")
             with readonly(db) as c:
                 self.assertEqual(check_number(c,"2026-09/10","AB00000001")["status"],"DRAW_UNAVAILABLE")
+
+
+    def test_draw_order_and_listing_integrity_shared_by_query_and_models(self):
+        from core.invoice_cloud import read_entries, evaluate
+        import json
+        from core.db import canonical
+        pdf=b"%PDF-sample"
+        with connect(":memory:") as c, patch("core.invoice_cloud.PdfReader",return_value=reader(TITLE+"第1~2筆\nAB00000001 AB00000002")):
+            source(c,KEY,URL,KEY)
+            report=store(c,PAGE,digest(PAGE),lambda _: (pdf,digest(pdf)))
+            doc=report["document_id"]
+            self.assertEqual(len(read_entries(c,doc)[1]),2)
+            record=lambda *_: {"matched":True}
+            self.assertEqual(evaluate(c,"baseline",{KEY:report},lambda *_:doc,record)["status"],"DIAGNOSTIC_Z3")
+            self.assertEqual(evaluate(c,"wrong",{KEY:{**report,"document_id":"different"}},lambda *_:doc,record)["status"],"FAILED")
+            for sid,text in c.execute("SELECT id,text FROM document_sections WHERE locator LIKE 'sorted:%'").fetchall():
+                row=json.loads(text);row["draw_ordinal"]=3-row["draw_ordinal"]
+                c.execute("UPDATE document_sections SET text=? WHERE id=?",(canonical(row),sid))
+            with self.assertRaises(ValueError):read_entries(c,doc)
+            self.assertEqual(evaluate(c,"forged",{KEY:report},lambda *_:doc,record),{"status":"FAILED","checks":[]})
