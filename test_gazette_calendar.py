@@ -43,6 +43,8 @@ class GazetteCalendarTest(unittest.TestCase):
                 for day, diff in (("2026-12-16", 13), ("2026-12-30", -1)):
                     near = g.evaluate(c, "deadline-distance", {g.KEY:r}, record, as_of=day)
                     self.assertEqual(near["notices"][0]["signed_calendar_days_until_deadline"], diff)
+                    self.assertEqual(near["notices"][0]["calendar_days_from_publication_to_deadline"], 14)
+                    self.assertEqual(near["notices"][0]["calendar_days_since_publication"], 14-diff)
                     self.assertTrue(all(x["matched"] for x in near["checks"]))
                 self.assertTrue(all(x["matched"] and not x["executable_profit"] for x in data["checks"]))
                 self.assertEqual(g.evaluate(c, "wrong", {g.KEY:{**r,"raw_sha256":"missing"}}, record)["status"],"SOURCE_UNAVAILABLE")

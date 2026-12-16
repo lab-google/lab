@@ -112,20 +112,27 @@ def evaluate(c, run, report, record, *, as_of=None):
             excluded["invalid_or_inconsistent_deadline"] += 1
             continue
         p, d, query, remaining = z3.Ints("official_publication_day listed_deadline_day query_calendar_day signed_days_until_deadline")
+        window, elapsed = z3.Ints("listed_window_days elapsed_since_publication_days")
         days_until = (end - cutoff).days
+        window_days, elapsed_days = (end - published).days, (cutoff - published).days
         label = "before_deadline_day" if cutoff < end else ("deadline_day" if cutoff == end else "after_deadline_day")
         categories = {"before_deadline_day": remaining > 0, "deadline_day": remaining == 0, "after_deadline_day": remaining < 0}
-        matches_calendar = z3.And(categories[label], remaining == days_until)
+        matches_calendar = z3.And(categories[label], remaining == days_until,
+                                  window == window_days, elapsed == elapsed_days,
+                                  window == elapsed + remaining)
         ev = evidence(c, doc, loc, text, sec)
         for name, condition, expected in (("stated", matches_calendar, "SAT"),
                                           ("opposite", z3.Not(matches_calendar), "UNSAT")):
             solver = z3.Solver()
             solver.add(p == published.toordinal(), d == end.toordinal(), query == cutoff.toordinal(),
-                       p <= query, d > p, remaining == d - query, condition)
+                       p <= query, d > p, remaining == d - query, window == d - p,
+                       elapsed == query - p, condition)
             checks.append(record(c, run, KEY, f"{id}:{cutoff}:{name}", solver, expected, [ev], SCOPE))
         counts[label] += 1
         notices.append({"meta_id": id, "published": str(published), "listed_deadline": str(end),
-                        "as_of_relation": label, "signed_calendar_days_until_deadline": days_until, "evidence": ev})
+                        "as_of_relation": label, "signed_calendar_days_until_deadline": days_until,
+                        "calendar_days_from_publication_to_deadline": window_days,
+                        "calendar_days_since_publication": elapsed_days, "evidence": ev})
     status = "DIAGNOSTIC_Z3" if checks and all(x["matched"] for x in checks) else (
         "FAILED" if checks else ("INVENTORY_ONLY" if by_day else "NO_MODEL"))
     return {"status": status, "scope": SCOPE, "as_of_date": str(cutoff),
