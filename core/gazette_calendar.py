@@ -32,7 +32,8 @@ def store(c, raw, sha):
         raise ValueError("unknown gazette schema")
     rows = []
     for node in root:
-        if node.tag != "Record" or any(len(node.findall(f)) != 1 for f in ("MetaId", "Date_Published", "Title")):
+        if node.tag != "Record" or any(len(node.findall(f)) != 1 for f in ("MetaId", "Date_Published", "Title")) or any(
+                len(node.findall(f)) > 1 for f in FIELDS):
             raise ValueError("unknown gazette schema")
         rows.append({k: (node.findtext(k) or "").strip() for k in FIELDS})
     doc, new = document(c, KEY, "snapshot", sha, sha, {"catalog": CATALOG, "source_url": URL, "rows": len(rows)})
@@ -56,14 +57,29 @@ def evaluate(c, run, report, record, *, as_of=None):
     source = report.get(KEY, {})
     if source.get("status") != "OBSERVED":
         return {"status": "SOURCE_UNAVAILABLE", "checks": []}
-    docs = c.execute("SELECT id FROM documents WHERE source_id=? AND id=? AND raw_sha256=?",
+    docs = c.execute("SELECT id,metadata FROM documents WHERE source_id=? AND id=? AND raw_sha256=?",
                      (KEY, source.get("document_id"), source.get("raw_sha256"))).fetchall()
     if len(docs) != 1:
         return {"status": "SOURCE_UNAVAILABLE", "checks": []}
-    doc = docs[0][0]
+    doc, metadata = docs[0]
     cutoff = date.fromisoformat(as_of) if as_of else datetime.now(ZoneInfo("Asia/Taipei")).date()
-    snapshots = [(sec, loc, text, json.loads(text)) for sec, loc, text in c.execute(
-        "SELECT id,locator,text FROM document_sections WHERE document_id=? ORDER BY locator", (doc,))]
+    try:
+        expected = json.loads(metadata)["rows"]
+        snapshots = [(sec, loc, text, json.loads(text)) for sec, loc, text in c.execute(
+            "SELECT id,locator,text FROM document_sections WHERE document_id=? ORDER BY locator", (doc,))]
+        if type(expected) is not int or not 1 <= expected <= 5000 or len(snapshots) != expected:
+            raise ValueError("incomplete archive")
+        positions = set()
+        for _, loc, _, row in snapshots:
+            hit = re.fullmatch(r"Record\[([1-9][0-9]*)\]:(.*)", loc)
+            if (not hit or set(row) != set(FIELDS) or any(not isinstance(row[f], str) for f in FIELDS)
+                    or hit[2] != row["MetaId"]):
+                raise ValueError("invalid archive locator")
+            positions.add(int(hit[1]))
+        if positions != set(range(1, expected+1)):
+            raise ValueError("incomplete archive positions")
+    except (KeyError, TypeError, ValueError):
+        return {"status": "SOURCE_INCOMPLETE", "checks": []}
     ids = Counter(row["MetaId"] for _, _, _, row in snapshots)
     counts, excluded, by_day = Counter(), Counter(), Counter()
     checks, notices = [], []

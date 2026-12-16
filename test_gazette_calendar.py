@@ -44,3 +44,24 @@ class GazetteCalendarTest(unittest.TestCase):
                     index(c, g.KEY, b"<!DOCTYPE Gazette><Gazette/>", "irrelevant")
             with connect(db) as c:
                 self.assertEqual(reload_solver_models(c, "fixture")["reloaded"], 2)
+
+    def test_missing_snapshot_section_blocks_calendar(self):
+        a, d = "中華民國115年12月15日", "中華民國115年12月29日"
+        raw = xml(("1", a, d, "14"), ("2", a, d, "14"))
+        with tempfile.TemporaryDirectory() as tmp:
+            with connect(Path(tmp)/"test.sqlite") as c:
+                source(c, g.KEY, g.URL, g.KEY)
+                r = index(c, g.KEY, raw, digest(raw))
+                c.execute("DELETE FROM document_sections WHERE document_id=? AND locator=?",
+                          (r["document_id"], "Record[2]:2"))
+                data = g.evaluate(c, "partial", {g.KEY:r}, record, as_of="2026-12-29")
+                self.assertEqual(data, {"status":"SOURCE_INCOMPLETE", "checks":[]})
+
+    def test_duplicate_deadline_fields_rejected_before_index(self):
+        raw = xml(("1", "中華民國115年12月15日", "中華民國115年12月29日", "14"))
+        raw = raw.replace(b"</Record>", b"<Comment_Deadline>different</Comment_Deadline></Record>")
+        with tempfile.TemporaryDirectory() as tmp:
+            with connect(Path(tmp)/"test.sqlite") as c:
+                source(c, g.KEY, g.URL, g.KEY)
+                with self.assertRaisesRegex(ValueError, "unknown gazette schema"):
+                    index(c, g.KEY, raw, digest(raw))
