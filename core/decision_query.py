@@ -64,7 +64,7 @@ def evidence_detail(c,eid):
     row=c.execute("""SELECT e.id,d.id,d.source_id,s.url,d.metadata,d.sha256,d.raw_sha256,
            d.fetched_at,e.locator,e.excerpt,ds.text FROM evidence e
            JOIN documents d ON d.id=e.document_id JOIN sources s ON s.id=d.source_id
-           LEFT JOIN document_sections ds ON ds.id=e.section_id WHERE e.id=?""",(eid,)).fetchone()
+           LEFT JOIN document_sections ds ON ds.id=e.section_id AND ds.document_id=d.id WHERE e.id=?""",(eid,)).fetchone()
     if row is None:return {"evidence_id":eid,"status":"MISSING"}
     eid,doc,sid,catalogue,metadata,h,raw,stamp,locator,excerpt,body=row
     meta=json.loads(metadata)

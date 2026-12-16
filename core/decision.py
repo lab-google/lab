@@ -89,7 +89,9 @@ def compile_ir(ir):
 
 def evidence_set(c,ids):
     for eid in ids:
-        row=c.execute("SELECT e.verified,d.sha256 FROM evidence e JOIN documents d ON d.id=e.document_id WHERE e.id=?",(eid,)).fetchone()
+        row=c.execute("""SELECT e.verified,d.sha256 FROM evidence e JOIN documents d ON d.id=e.document_id
+            LEFT JOIN document_sections ds ON ds.id=e.section_id AND ds.document_id=d.id
+            WHERE e.id=? AND (e.section_id IS NULL OR ds.id IS NOT NULL)""",(eid,)).fetchone()
         if not row or row[0]!=1:raise ValueError("invalid evidence")
 
 def analyze(c,run,domain,key,ir):

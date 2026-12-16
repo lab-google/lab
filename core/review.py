@@ -26,8 +26,8 @@ def instant(value):
 def current_evidence(c,eid):
     row=c.execute("""SELECT e.verified,d.system_to,s.status,d.sha256,e.section_id,e.excerpt,ds.text
     FROM evidence e JOIN documents d ON d.id=e.document_id JOIN sources s ON s.id=d.source_id
-    LEFT JOIN document_sections ds ON ds.id=e.section_id WHERE e.id=?""",(eid,)).fetchone()
-    return bool(row and row[0]==1 and row[1] is None and row[2]=="FETCHED" and not c.execute("""SELECT 1 FROM evidence e JOIN documents d ON d.id=e.document_id
+    LEFT JOIN document_sections ds ON ds.id=e.section_id AND ds.document_id=d.id WHERE e.id=?""",(eid,)).fetchone()
+    return bool(row and row[0]==1 and row[1] is None and row[2]=="FETCHED" and (row[4] is None or row[6] is not None) and not c.execute("""SELECT 1 FROM evidence e JOIN documents d ON d.id=e.document_id
         WHERE e.id=? AND d.source_id IN ('law','order') AND NOT EXISTS(SELECT 1 FROM laws l WHERE l.latest_document_id=d.id AND l.status='LISTED')""",(eid,)).fetchone()),row
 
 def validate_review(c,obj,at=None):

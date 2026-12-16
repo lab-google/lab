@@ -73,3 +73,17 @@ class ReviewReceiptTests(unittest.TestCase):
         self.assertEqual(persist(self.c,"candidate",{"status":"VERIFIED_BOUNDED_MODEL"})["status"],"STALE")
         self.assertEqual(get(),"STALE")
         check(self.c)
+
+    def test_review_cannot_use_same_words_from_a_different_document(self):
+        from core.review import current_evidence
+        from core.decision import evidence_set
+        from core.decision_query import evidence_detail
+        obj=self.receipt(self.a);rid=self.store(obj)
+        self.assertTrue(validate_stored_review(self.c,rid,self.a))
+        foreign,_=document(self.c,"test-rule","other",{"fixture":2},"other-hash")
+        foreign_section=section(self.c,foreign,"section","Isolated input only")
+        self.c.execute("UPDATE evidence SET section_id=? WHERE id=?",(foreign_section,self.ev))
+        self.assertFalse(current_evidence(self.c,self.ev)[0])
+        self.assertIsNone(evidence_detail(self.c,self.ev)["section_text"])
+        with self.assertRaisesRegex(ValueError,"invalid evidence"):evidence_set(self.c,[self.ev])
+        with self.assertRaisesRegex(ValueError,"source version/span"):validate_stored_review(self.c,rid,self.a)
