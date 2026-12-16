@@ -64,3 +64,12 @@ class AgriTraceTest(unittest.TestCase):
                     self.assertEqual(p["market_comparison"]["status"],expected_range)
                     self.assertEqual(p["status"],"FAILED")
                     self.assertEqual(p["market_comparison"]["top_historical_spreads"],[])
+
+    def test_altered_archived_row_cannot_be_used_as_official_evidence(self):
+        raw=json.dumps([row("valid"),row("pair",市場代號="105")],ensure_ascii=False).encode()
+        with tempfile.TemporaryDirectory() as tmp, connect(Path(tmp)/"test.sqlite") as c:
+            source(c,KEY,URL,KEY);info=index(c,KEY,raw,digest(raw));doc=latest(c,KEY)
+            adjusted=json.dumps(row("valid",交易金額_元="14250"),ensure_ascii=False)
+            c.execute("UPDATE document_sections SET text=? WHERE document_id=? AND locator='0'",(adjusted,doc))
+            result=evaluate(c,"run",{KEY:info},latest,record,as_of="2026-12-16")
+            self.assertEqual((result["status"],result["checks"]),("SOURCE_UNAVAILABLE",[]))

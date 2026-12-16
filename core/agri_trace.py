@@ -5,7 +5,7 @@ from fractions import Fraction
 from zoneinfo import ZoneInfo
 import json,re
 import z3
-from core.db import canonical,document,evidence,section
+from core.db import canonical,digest,document,evidence,section
 from core.ir import q
 
 KEY="commodity_trace"
@@ -17,7 +17,7 @@ SCOPE="Observed source amount per kilogram by date, crop, market and source trac
 def store(c,rows,h):
     if not isinstance(rows,list) or not rows or not any(isinstance(x,dict) and all(k in x for k in FIELDS) for x in rows):
         raise ValueError("unknown agriculture trace schema")
-    doc,new=document(c,KEY,"snapshot",h,h,{"catalog":CATALOG,"source_url":URL,"rows":len(rows)})
+    doc,new=document(c,KEY,"snapshot",[2,h],h,{"catalog":CATALOG,"source_url":URL,"rows":len(rows),"section_digest":digest(rows)})
     if new:
         for i,row in enumerate(rows):
             section(c,doc,str(i),canonical(row))
@@ -40,9 +40,24 @@ def evaluate(c,run,report,latest,record,*,as_of=None):
     doc=latest(c,KEY)
     if not doc:return {"status":"SOURCE_UNAVAILABLE","checks":[]}
     cutoff=date.fromisoformat(as_of) if as_of else datetime.now(ZoneInfo("Asia/Taipei")).date()
+    bound=c.execute("SELECT metadata FROM documents WHERE id=? AND source_id=? AND raw_sha256=? AND system_to IS NULL",
+                    (doc,KEY,report[KEY].get("raw_sha256"))).fetchone()
+    unavailable={"status":"SOURCE_UNAVAILABLE","reason":"unverified_archive_sections","checks":[]}
+    if not bound:return unavailable
+    try:
+        meta=json.loads(bound[0])
+        count=report[KEY].get("rows")
+        archive={loc:(sec,text) for sec,loc,text in c.execute(
+            "SELECT id,locator,text FROM document_sections WHERE document_id=?",(doc,))}
+        if type(count) is not int or count<=0 or count!=meta.get("rows") or count!=len(archive):
+            return unavailable
+        indexed=[(str(i),*archive[str(i)]) for i in range(count)]
+        parsed=[json.loads(text) for _,_,text in indexed]
+        if digest(parsed)!=meta.get("section_digest"):return unavailable
+    except (ValueError,TypeError,KeyError,AttributeError):
+        return unavailable
     groups=defaultdict(list);excluded=Counter();inventory=Counter()
-    for sec,loc,text in c.execute("SELECT id,locator,text FROM document_sections WHERE document_id=?",(doc,)):
-        row=json.loads(text)
+    for (loc,sec,text),row in zip(indexed,parsed):
         try:k=identity(row)
         except (AttributeError,ValueError,TypeError):excluded["invalid_identity"]+=1;continue
         inventory[k[0].isoformat()]+=1
