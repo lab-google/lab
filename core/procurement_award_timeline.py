@@ -70,7 +70,7 @@ def evaluate(c,run,rows,as_of,record):
           ("published_to_cutoff",z3.BoolVal(True),"SAT"),
           ("before_publication",known_day<publication_day,"UNSAT"),
           ("mixed_budget_and_award",z3.Or(*[z3.And(selected==i,z3.Or(gap!=r["budget"]-r["award"],
-                ratio*r["budget"]!=r["award"]))
+                ratio*r["budget"]!=r["award"],lag!=r["notice"]-r["award_date"],lag<0))
                 for i,r in enumerate(batch)]),"UNSAT")):
             s=z3.Solver();s.set(timeout=10000);s.add(*terms,query)
             checks.append(record(c,run,"procurement_mof_publication",f"{as_of}:{start}:{k}",s,want,ev,scope))
@@ -79,7 +79,8 @@ def evaluate(c,run,rows,as_of,record):
     ratios=[Fraction(r["award"],r["budget"]) for r in eligible]
     return {"status":"DIAGNOSTIC_Z3" if matched else "FAILED","as_of":as_of,
         "award_to_budget_ratio":{"min":str(min(ratios)),"median":str(median(ratios)),"max":str(max(ratios))} if matched else None,
-        "records":len(eligible),"excluded":excluded,"publication_lag_days":{"min":min(lags),"max":max(lags)},
+        "records":len(eligible),"excluded":excluded,"publication_lag_days":{"min":min(lags),"max":max(lags)} if matched else None,
+        "publication_lag_median_days":str(median([Fraction(x) for x in lags])) if matched else None,
         "award_vs_budget":{"below":sum(r["award"]<r["budget"] for r in eligible),
                            "equal":sum(r["award"]==r["budget"] for r in eligible),
                            "above":sum(r["award"]>r["budget"] for r in eligible)},
