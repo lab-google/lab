@@ -8,7 +8,7 @@ import re
 from pypdf import PdfReader
 import z3
 
-from core.db import canonical, document, evidence, section
+from core.db import canonical, digest, document, evidence, section
 from core.gazette_calendar import roc
 
 CATALOG = "https://data.gov.tw/dataset/150232"
@@ -71,9 +71,22 @@ def pdf_articles(raw):
             for article,pages,body in ((15,"39-40",a[1]),(47,"40",a[2]))]
 
 
+def verified_sections(c, key, doc, sha):
+    receipt = c.execute("SELECT metadata FROM documents WHERE id=? AND source_id=? AND raw_sha256=?",
+                        (doc,key,sha)).fetchone()
+    if not receipt:
+        return []
+    metadata = json.loads(receipt[0])
+    sections = list(c.execute("SELECT id,locator,text FROM document_sections WHERE document_id=? ORDER BY locator", (doc,)))
+    if len(sections) != metadata.get("rows") or digest([(loc,text) for _,loc,text in sections]) != metadata.get("section_digest"):
+        return []
+    return [(doc,sec,loc,text,json.loads(text)) for sec,loc,text in sections]
+
+
 def cached_issue(c):
     for doc, in c.execute("SELECT id FROM documents WHERE source_id=? AND raw_sha256=? AND system_to IS NULL", (GAZ,ISSUE_SHA)):
-        if c.execute("SELECT count(*) FROM document_sections WHERE document_id=?", (doc,)).fetchone() == (2,):
+        rows = verified_sections(c, GAZ, doc, ISSUE_SHA)
+        if len(rows) == 2:
             return {"status":"OBSERVED","rows":2,"document_id":doc,"raw_sha256":ISSUE_SHA,
                     "semantic_rules":0,"retrieval":"ARCHIVED_EXACT"}
     return None
@@ -83,11 +96,13 @@ def store(c, key, raw, sha):
     if key == GAZ and sha != ISSUE_SHA:
         raise ValueError("historical gazette checksum mismatch")
     rows = pdf_articles(raw) if key == GAZ else inventory(raw, key)
-    doc, new = document(c, key, "snapshot", sha, sha, {"catalog": CATALOG if key != GAZ else URLS[GAZ],
-                                                     "source_url": URLS[key],"rows":len(rows)})
+    encoded = sorted((loc,canonical(row)) for loc,row in rows)
+    doc, new = document(c, key, "snapshot", ["local-ordinance-v2",sha], sha,
+                        {"catalog": CATALOG if key != GAZ else URLS[GAZ],
+                         "source_url":URLS[key],"rows":len(encoded),"section_digest":digest(encoded)})
     if new:
-        for loc, row in rows:
-            section(c,doc,loc,canonical(row))
+        for loc,text in encoded:
+            section(c,doc,loc,text)
     return {"status":"OBSERVED","rows":len(rows),"document_id":doc,"raw_sha256":sha,"semantic_rules":0}
 
 
@@ -97,11 +112,7 @@ def evaluate(c, run, report, record):
         if s.get("status") != "OBSERVED":
             return []
         doc = s.get("document_id")
-        if not c.execute("SELECT 1 FROM documents WHERE id=? AND source_id=? AND raw_sha256=?",
-                         (doc,key,s.get("raw_sha256"))).fetchone():
-            return []
-        return [(doc,sec,loc,text,json.loads(text)) for sec,loc,text in c.execute(
-            "SELECT id,locator,text FROM document_sections WHERE document_id=?",(doc,))]
+        return verified_sections(c, key, doc, s.get("raw_sha256"))
     ords, rules, articles = (load(k) for k in (ORD,RULE,GAZ))
     matches = []
     for article in articles:

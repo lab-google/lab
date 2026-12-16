@@ -14,3 +14,16 @@ class LocalOrdinanceTest(unittest.TestCase):
             inventory(text.replace("04.18","02.30").encode(), ORD)
         with self.assertRaisesRegex(ValueError, "unknown Taoyuan gazette PDF"):
             pdf_articles(b"<html>not a PDF</html>")
+
+    def test_modified_stored_inventory_does_not_supply_model_evidence(self):
+        from core.db import connect, digest, source
+        from core.local_ordinance import URLS, store, evaluate
+        text = "序,日期,標題,法規類別\r\n1,113.04.18,桃園市建築管理自治條例,自治條例\r\n"
+        raw = text.encode()
+        db = connect(":memory:")
+        self.addCleanup(db.close)
+        source(db, ORD, URLS[ORD], "local")
+        receipt = store(db, ORD, raw, digest(raw))
+        self.assertEqual(evaluate(db, "r", {ORD:receipt}, None)["ordinance_inventory"], 1)
+        db.execute("UPDATE document_sections SET locator='csv-row:3'")
+        self.assertEqual(evaluate(db, "r", {ORD:receipt}, None)["ordinance_inventory"], 0)
