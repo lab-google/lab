@@ -73,3 +73,18 @@ class AgriTraceTest(unittest.TestCase):
             c.execute("UPDATE document_sections SET text=? WHERE document_id=? AND locator='0'",(adjusted,doc))
             result=evaluate(c,"run",{KEY:info},latest,record,as_of="2026-12-16")
             self.assertEqual((result["status"],result["checks"]),("SOURCE_UNAVAILABLE",[]))
+
+
+    def test_pooled_price_weights_market_observations_by_actual_volume(self):
+        rows=[row("pair",交易金額_元="10",交易量_公斤="1"),
+              row("pair",市場代號="105",交易金額_元="30",交易量_公斤="9"),
+              row("pair",市場代號="106",溯源代號="different",交易金額_元="600",交易量_公斤="2")]
+        raw=json.dumps(rows,ensure_ascii=False).encode()
+        with connect(":memory:") as c:
+            source(c,KEY,URL,KEY);info=index(c,KEY,raw,digest(raw))
+            out=evaluate(c,"pooled",{KEY:info},latest,record,as_of="2026-12-16")
+            [item]=out["market_comparison"]["reports"]
+            self.assertEqual(item["weighted_observed_per_kg"],"4")
+            self.assertEqual(item["total_observed_amount_twd"],"40")
+            self.assertEqual(item["total_observed_weight_kg"],"10")
+            self.assertEqual(reload_solver_models(c,"pooled")["reloaded"],4)

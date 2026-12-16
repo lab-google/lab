@@ -101,32 +101,36 @@ def compare_markets(c,run,ready,record):
     """Compare only historical reports with the exact same day, crop and trace code."""
     groups=defaultdict(list)
     for (day,crop,market,trace),gross,weight,ref in ready:
-        groups[(day,crop,trace)].append((gross/weight,market,ref))
+        groups[(day,crop,trace)].append((gross/weight,market,ref,gross,weight))
     pairs=[];facts=[]
     for (day,crop,trace),items in sorted(groups.items()):
         if len({i[1] for i in items})<2:continue
         minimum,maximum=min(x[0] for x in items),max(x[0] for x in items)
-        pairs.append((minimum,maximum,items))
+        gross=sum(i[3] for i in items);weight=sum(i[4] for i in items)
+        pooled=gross/weight
+        pairs.append((minimum,maximum,pooled,gross,weight,items))
         facts.append({"date":day.isoformat(),"crop":crop,"trace_code":trace,"markets":len(items),
              "min_observed":str(minimum),"max_observed":str(maximum),"difference":str(maximum-minimum),
-             "min_markets":sorted({m for v,m,e in items if v==minimum}),
-             "max_markets":sorted({m for v,m,e in items if v==maximum}),
+             "weighted_observed_per_kg":str(pooled),"total_observed_amount_twd":str(gross),
+             "total_observed_weight_kg":str(weight),
+             "min_markets":sorted({m for v,m,e,_,_ in items if v==minimum}),
+             "max_markets":sorted({m for v,m,e,_,_ in items if v==maximum}),
              "hypothetical_break_even_extra_cost_per_kg":str(maximum-minimum),
-             "min_evidence":[e for v,m,e in items if v==minimum],"max_evidence":[e for v,m,e in items if v==maximum]})
+             "min_evidence":[e for v,m,e,_,_ in items if v==minimum],"max_evidence":[e for v,m,e,_,_ in items if v==maximum]})
     checks=[];scope="Historical cross-market range for the same crop, date and trace code; no live price, grade, transport cost or executable profit"
     for start in range(0,len(pairs),64):
         batch=pairs[start:start+64]
-        group=z3.Int("comparison_group");lo,hi,spread=z3.Reals("observed_min observed_max range_width")
-        terms=[z3.Or(*[z3.And(group==i,lo==q(low),hi==q(high)) for i,(low,high,_) in enumerate(batch)]),spread==hi-lo]
+        group=z3.Int("comparison_group");lo,hi,spread,weighted=z3.Reals("observed_min observed_max range_width weighted_observed_per_kg")
+        terms=[z3.Or(*[z3.And(group==i,lo==q(low),hi==q(high),weighted==q(pooled)) for i,(low,high,pooled,_,_,_) in enumerate(batch)]),spread==hi-lo]
         wrong=[]
-        for i,(low,high,items) in enumerate(batch):
-            values=[q(v) for v,_,_ in items]
-            wrong.append(z3.And(group==i,z3.Or(spread<0,z3.Not(z3.Or(*[lo==v for v in values])),
+        for i,(low,high,_,gross,weight,items) in enumerate(batch):
+            values=[q(v) for v,_,_,_,_ in items]
+            wrong.append(z3.And(group==i,z3.Or(spread<0,weighted<lo,weighted>hi,weighted*q(weight)!=q(gross),z3.Not(z3.Or(*[lo==v for v in values])),
                 z3.Not(z3.Or(*[hi==v for v in values])),*[z3.Or(v<lo,v>hi) for v in values])))
-        for label,query,want in (("same_group_market_range",z3.BoolVal(True),"SAT"),("inconsistent_extreme",z3.Or(*wrong),"UNSAT")):
+        for label,query,want in (("same_group_market_range",z3.BoolVal(True),"SAT"),("inconsistent_extreme_or_weighted_value",z3.Or(*wrong),"UNSAT")):
             s=z3.Solver();s.set(timeout=10000);s.add(*terms,query)
             checks.append(record(c,run,"commodity_trace_market_range",f"{start}:{label}",s,want,
-                                 [e for _,_,items in batch for _,_,e in items],scope))
+                                 [e for *_,items in batch for _,_,e,_,_ in items],scope))
     # Ranking is of the absolute historical spread, not expected net returns.
     # A hypothetical matching buy/sell requires all extra costs per kg to be
     # strictly below this spread. No availability, grade, or quantity inferred.
@@ -135,6 +139,6 @@ def compare_markets(c,run,ready,record):
     verified=bool(checks) and all(x["matched"] for x in checks)
     return {"status":"DIAGNOSTIC_Z3" if verified else ("FAILED" if checks else "NO_MODEL"),
             "market_groups":len(pairs),"single_market_groups":len(groups)-len(pairs),
-            "different_ranges":sum(hi>lo for lo,hi,_ in pairs),"reports":facts,"checks":checks,"scope":scope,
+            "different_ranges":sum(hi>lo for lo,hi,*_ in pairs),"reports":facts,"checks":checks,"scope":scope,
             "top_historical_spreads":ranked[:20],
             "ranking_scope":"Absolute observed TWD/kg spread only; hypothetical positive difference requires all extra cost per kg strictly below spread; no executable opportunity inferred"}
