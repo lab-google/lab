@@ -14,6 +14,7 @@ COPY = "mof_vat_threshold_etax"
 URLS = {LAW: "https://law-out.mof.gov.tw/LawContent.aspx?id=FL006090&media=print",
         COPY: "https://www.etax.nat.gov.tw/etwmain/tax-info/network-transaction-taxtation-area/regulation"}
 ORDER = "台財稅字第11304677940號"
+PARSER_VERSION = 2
 SCOPE = ("Historical MOF order and exact monthly threshold arithmetic for its two specified categories; "
          "not individual tax liability, registration advice, effective amendments, or a profit model")
 
@@ -41,21 +42,29 @@ def parse(raw, key):
     eff = re.search(r"五、本令自中華民國(?:114年1月1日|一百十四年一月一日)生效。",text)
     if not (pair and mix and eff and "第二點所列業別之起徵點" in mix[1] and "前點所列業別之起徵點" in mix[1]):
         raise ValueError("unverified VAT order")
+    def industries(group):
+        if not group.endswith("等業別之"):
+            raise ValueError("unverified VAT order industry list")
+        terms=re.split("[、及]",group.removesuffix("等業別之"))
+        if not all(re.fullmatch(r"[\u3400-\u9fff]+業",term) for term in terms) or len(set(terms))!=len(terms):
+            raise ValueError("unverified VAT order industry list")
+        return terms
     return {"order":ORDER,"order_date":"2024-12-12","effective_from":"2025-01-01",
+            "group_2_industries":industries(pair[1]),"group_3_industries":industries(pair[3]),
             "group_2_ntd":100_000,"group_3_ntd":50_000,"mixed_inclusive":True,
             "evidence_text":[pair[0],mix[0],eff[0]]}
 
 
 def store(c, key, raw, sha):
     data = parse(raw,key)
-    doc,new = document(c,key,ORDER,sha,sha,{"source_url":URLS[key],"order_date":data["order_date"]})
+    doc,new = document(c,key,ORDER,[PARSER_VERSION,sha],sha,{"source_url":URLS[key],"order_date":data["order_date"],"parser_version":PARSER_VERSION})
     if new:
         section(c,doc,"order:"+ORDER+":points-2-5",canonical(data))
     return {"status":"OBSERVED","document_id":doc,"raw_sha256":sha,"rows":1,"semantic_rules":0}
 
 
 def evaluate(c, run, report, record, *, as_of=None):
-    fields = ("order","order_date","effective_from","group_2_ntd","group_3_ntd","mixed_inclusive")
+    fields = ("order","order_date","effective_from","group_2_ntd","group_3_ntd","mixed_inclusive","group_2_industries","group_3_industries")
     rows = []
     for key in URLS:
         item=report.get(key,{})
@@ -69,8 +78,12 @@ def evaluate(c, run, report, record, *, as_of=None):
             return {"status":"SOURCE_UNAVAILABLE","checks":[]}
         rows.append((*row,json.loads(row[-1])))
     one,two=(r[-1] for r in rows)
-    if any(one[k]!=two[k] for k in fields):
-        return {"status":"SOURCE_CONFLICT","checks":[]}
+    if any(k not in one or k not in two for k in fields):
+        return {"status":"SOURCE_UNAVAILABLE","checks":[]}
+    conflicts=[k for k in fields if one[k]!=two[k]]
+    if conflicts:
+        refs=[evidence(c,doc,loc,text,sec) for doc,sec,loc,text,_ in rows]
+        return {"status":"SOURCE_CONFLICT","conflicting_fields":conflicts,"evidence":refs,"checks":[]}
     day=date.fromisoformat(as_of) if as_of else datetime.now(ZoneInfo("Asia/Taipei")).date()
     if day<date.fromisoformat(one["effective_from"]):
         return {"status":"BEFORE_EFFECTIVE_DATE","checks":[]}

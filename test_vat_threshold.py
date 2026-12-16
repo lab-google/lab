@@ -23,3 +23,27 @@ class VatThresholdTest(TestCase):
                 store(c,COPY,stale,digest(stale))
             self.assertEqual(evaluate(c,"test",{COPY:original},record)["status"],"SOURCE_UNAVAILABLE")
             self.assertEqual(evaluate(c,"test",{LAW:original,COPY:original},record)["status"],"SOURCE_UNAVAILABLE")
+
+    def test_distinct_industry_lists_cannot_cross_validate(self):
+        from core.vat_threshold import parse
+        law = ("<table class='tab-edit'>"
+               "<tr><th>法規名稱：</th><td>小規模營業人營業稅起徵點</td></tr>"
+               "<tr><th>修正日期：</th><td>民國113年12月12日</td></tr>"
+               "<tr><th>發文字號：</th><td>"+ORDER+"令</td></tr></table>"
+               "<div class='law-content-render'>"+BODY.replace("裝潢業等","裝潢業及廣告業等")+"</div>").encode()
+        copy = ("<p>中華民國113年12月12日"+ORDER+"令"+BODY.replace("裝潢業等","裝潢業及告業等")+"</p>").encode()
+        with TemporaryDirectory() as tmp, connect(Path(tmp)/"test.sqlite") as c:
+            for key in (LAW,COPY):
+                source(c,key,URLS[key],key)
+            report={LAW:store(c,LAW,law,digest(law)),COPY:store(c,COPY,copy,digest(copy))}
+            result=evaluate(c,"conflict",report,record,as_of="2025-01-01")
+            self.assertEqual(result["status"],"SOURCE_CONFLICT")
+            self.assertEqual(result["conflicting_fields"],["group_3_industries"])
+            self.assertEqual(result["checks"],[])
+            self.assertEqual(len(result["evidence"]),2)
+            self.assertEqual(parse(law,LAW)["group_3_industries"],["裝潢業","廣告業"])
+            aligned=copy.replace("及告業".encode(),"及廣告業".encode())
+            report[COPY]=store(c,COPY,aligned,digest(aligned))
+            result=evaluate(c,"aligned",report,record,as_of="2025-01-01")
+            self.assertEqual(result["status"],"DIAGNOSTIC_Z3")
+            self.assertEqual(len(result["checks"]),5)
