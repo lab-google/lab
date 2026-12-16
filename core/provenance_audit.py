@@ -10,7 +10,11 @@ _SHA256 = re.compile(r"[0-9a-fA-F]{64}\Z")
 _QUERY = """
     WITH located AS (
         SELECT document_id FROM document_sections WHERE trim(locator)<>'' GROUP BY document_id
-        UNION SELECT document_id FROM evidence WHERE trim(locator)<>'' GROUP BY document_id
+        UNION
+        SELECT e.document_id FROM evidence e
+        LEFT JOIN document_sections s ON s.id=e.section_id AND s.document_id=e.document_id
+        WHERE trim(e.locator)<>'' AND (e.section_id IS NULL OR s.id IS NOT NULL)
+        GROUP BY e.document_id
     )
     SELECT d.source_id, s.url, d.sha256, d.raw_sha256, d.fetched_at, d.metadata,
            l.document_id IS NOT NULL, d.system_to IS NULL

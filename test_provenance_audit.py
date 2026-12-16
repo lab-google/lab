@@ -28,6 +28,23 @@ class ProvenanceAudit(unittest.TestCase):
             self.assertNotIn("example", repr(report))
             c.close()
 
+    def test_foreign_section_cannot_make_an_unlocated_document_complete(self):
+        with TemporaryDirectory() as tmp:
+            c = connect(Path(tmp) / "lab.sqlite")
+            self.addCleanup(c.close)
+            source(c, "sample", "https://data.example/catalog", "sample")
+            meta = {"source_url": "https://data.example/a"}
+            doc, _ = document(c, "sample", "A", "one", digest(b"a"), meta)
+            other, _ = document(c, "sample", "B", "two", digest(b"b"), meta)
+            loc = section(c, other, "Article 3", "different document")
+            c.execute("INSERT INTO evidence VALUES(?,?,?,?,?,?)",
+                      ("foreign", doc, loc, "Article 3", "different document", 1))
+            counts = audit(c)["current_versions"]
+            self.assertEqual(counts["missing_locator"], 1)
+            self.assertEqual(counts["complete_metadata"], 1)
+            c.execute("UPDATE evidence SET section_id=NULL,locator='page 3' WHERE id='foreign'")
+            self.assertEqual(audit(c)["current_versions"]["complete_metadata"], 2)
+
     def test_empty_database_is_not_complete(self):
         with TemporaryDirectory() as tmp:
             c = connect(Path(tmp) / "lab.sqlite")
