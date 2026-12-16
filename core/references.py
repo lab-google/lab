@@ -82,13 +82,18 @@ def references(text,name,trie):
 
 def scan(c):
     rows=c.execute("""SELECT l.name,l.id,a.section_id,a.article_no,s.text FROM laws l
-    JOIN law_articles a ON a.document_id=l.latest_document_id JOIN document_sections s ON s.id=a.section_id
+    JOIN documents d ON d.id=l.latest_document_id AND d.source_id=l.kind AND d.system_to IS NULL
+    JOIN sources x ON x.id=d.source_id AND x.status='FETCHED'
+    JOIN law_articles a ON a.document_id=d.id AND a.law_id=l.id
+    JOIN document_sections s ON s.id=a.section_id AND s.document_id=d.id
     WHERE l.status='LISTED'""").fetchall()
     index=defaultdict(set);names=defaultdict(set)
+    # Keep explicit names recognizable even when their bodies cannot be trusted.
+    for name,lid in c.execute("SELECT name,id FROM laws WHERE status='LISTED'"):
+        names[name].add(lid)
     for name,lid,sec,no,text in rows:
         k=article_key(no)
         if k:index[(lid,k)].add(sec)
-        names[name].add(lid)
     trie=name_index(names)
     # Rebuild the derived reference graph from current listed versions only.
     # Historical original articles and rules are preserved independently.

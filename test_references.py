@@ -83,3 +83,25 @@ class References(unittest.TestCase):
         self.law("c","乙法",[("第二條","其他版本")])
         self.assertEqual(scan(self.c)["unknown"],1)
         self.assertFalse(dependency_context(self.c,a)["edges"])
+
+    def test_inactive_source_cannot_resolve_a_cross_statute_citation(self):
+        a,=self.law("a","甲法",[("第一條","依乙法第一條辦理。")])
+        b,=self.law("b","乙法",[("第一條","文字")])
+        source(self.c,"order","https://example.org/orders","order")
+        self.c.execute("UPDATE laws SET kind='order' WHERE id='b'")
+        self.c.execute("UPDATE documents SET source_id='order' WHERE id=(SELECT latest_document_id FROM laws WHERE id='b')")
+        self.assertEqual(scan(self.c)["resolved"],1)
+        self.c.execute("UPDATE sources SET status='FAILED' WHERE id='order'")
+        self.assertEqual(scan(self.c)["resolved"],0)
+        self.assertEqual(dependency_context(self.c,a)["unresolved"][0]["name"],"乙法")
+        self.assertEqual(link_rules(self.c,"r")["rule_edges"],0)
+
+    def test_latest_pointer_cannot_reuse_closed_or_foreign_article(self):
+        a,=self.law("a","甲法",[("第一條","依乙法第一條辦理。")])
+        b,=self.law("b","乙法",[("第一條","文字")])
+        self.assertEqual(scan(self.c)["resolved"],1)
+        self.c.execute("UPDATE law_articles SET section_id=? WHERE law_id='b'",(a,))
+        self.assertEqual(scan(self.c)["resolved"],0)
+        self.c.execute("UPDATE law_articles SET section_id=? WHERE law_id='b'",(b,))
+        self.c.execute("UPDATE documents SET system_to=? WHERE id=(SELECT latest_document_id FROM laws WHERE id='b')",(now(),))
+        self.assertEqual(scan(self.c)["resolved"],0)
