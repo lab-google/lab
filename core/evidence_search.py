@@ -4,6 +4,7 @@ Search hits are candidates, never legal applicability, permission or price evide
 import json,re
 from collections import Counter
 from core.db import canonical,digest,now,task
+from core.provenance_audit import is_http_url
 
 DDL="""
 CREATE VIRTUAL TABLE IF NOT EXISTS evidence_fts USING fts5(section_id UNINDEXED,body,tokenize='trigram');
@@ -59,12 +60,30 @@ def update_index(c,limit=250000):
 def search(c,query,limit=10):
     if not isinstance(query,str) or not 3<=len(query.strip())<=100 or not 1<=limit<=100:raise ValueError("search bounds")
     phrase='"'+query.strip().replace('"','""')+'"'
-    sql="""SELECT f.section_id,d.id,x.id,x.url,s.locator,
+    sql="""SELECT f.section_id,d.id,x.id,x.url,s.locator,d.metadata,
+       d.sha256,d.raw_sha256,d.fetched_at,
        snippet(evidence_fts,1,'[',']','…',24),bm25(evidence_fts)
        FROM evidence_fts f JOIN document_sections s ON s.id=f.section_id
        JOIN documents d ON d.id=s.document_id JOIN sources x ON x.id=d.source_id
        WHERE evidence_fts MATCH ? AND """+ACTIVE+""" ORDER BY bm25(evidence_fts),f.section_id LIMIT ?"""
-    return [{"section_id":i,"document_id":d,"source_id":s,"url":u,"locator":l,"excerpt":t} for i,d,s,u,l,t,_ in c.execute(sql,(phrase,limit))]
+    hits=[]
+    for sid,doc,source,catalogue,locator,metadata,doc_hash,raw_hash,fetched,text,_ in c.execute(sql,(phrase,limit)):
+        try:
+            meta=json.loads(metadata)
+        except (TypeError,ValueError):
+            meta={}
+        url=meta.get("source_url") if isinstance(meta,dict) else None
+        if is_http_url(url) and url != catalogue:
+            url_scope="document"
+        elif is_http_url(catalogue):
+            url,url_scope=catalogue,"catalogue"
+        else:
+            url,url_scope=None,"unavailable"
+        hits.append({"section_id":sid,"document_id":doc,"source_id":source,"url":url,
+                     "url_scope":url_scope,"locator":locator,"excerpt":text,
+                     "document_sha256":doc_hash,"raw_sha256":raw_hash,"fetched_at":fetched,
+                     "scope":"retrieval_candidate"})
+    return hits
 
 def run(c,run_id,audit):
     coverage=update_index(c)
