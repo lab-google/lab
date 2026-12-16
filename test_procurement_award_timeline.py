@@ -99,3 +99,14 @@ class ProcurementAwardTimelineTests(unittest.TestCase):
             result=full_history(c,"after",report,latest,record,as_of="2025-01-09")
             self.assertEqual(result["historical_awards_modeled"],1)
             self.assertTrue(all(len(r["evidence"])==2 and not r["executable_profit"] for r in result["checks"]))
+
+    def test_future_revision_does_not_change_the_earlier_snapshot(self):
+        r={**parse(RAW,KEY)[0],"evidence_id":"earlier"}
+        later={**r,"publication_date":"2025-01-10","award_twd":1150,
+               "evidence_id":"later","related_evidence":["later-tender"]}
+        [original],excluded=eligible_award_observations([r,later],"2025-01-09")
+        self.assertEqual((original["award"],original["refs"],excluded),
+                         (1200,["earlier"],{"published_after_cutoff":1}))
+        self.assertEqual(eligible_award_observations([r,later],"2025-01-10"),([],{"ambiguous":2}))
+        self.assertEqual(eligible_award_observations([r,{**later,"publication_date":None}],"2025-01-09"),
+                         ([],{"ambiguous":2}))

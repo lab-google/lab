@@ -11,6 +11,15 @@ def eligible_award_observations(rows,as_of,*,require_budget=True):
         if not row.get("award_sequence") or not row.get("evidence_id"):
             withheld["unknown_identity_or_evidence"]+=1
             continue
+        # A known future notice cannot create a conflict in an earlier view.
+        # Unknown publication dates still participate in ambiguity checks.
+        try:
+            published=date.fromisoformat(row.get("publication_date") or "")
+        except (ValueError,TypeError):
+            published=None
+        if published and published>cut:
+            withheld["published_after_cutoff"]+=1
+            continue
         identity=(row["agency"],row["case"],row["title"],row["award_date"],row["award_sequence"])
         grouped[identity].append(row)
     valid=[]
@@ -28,8 +37,6 @@ def eligible_award_observations(rows,as_of,*,require_budget=True):
             withheld["missing_award_date"]+=len(observations);continue
         if notice_date<awarded:
             withheld["publication_before_award"]+=len(observations);continue
-        if notice_date>cut:
-            withheld["published_after_cutoff"]+=len(observations);continue
         if type(award) is not int or award<=0 or (require_budget and (type(budget) is not int or budget<=0)):
             withheld["missing_amounts"]+=len(observations);continue
         valid.append({"notice":notice_date.toordinal(),"award_date":awarded.toordinal(),
