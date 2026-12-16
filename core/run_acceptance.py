@@ -1,5 +1,6 @@
 """Separate completed snapshot persistence from strict real-data acceptance."""
 import json
+import os
 import sys
 
 REQUIRED_SOURCES = {"law": "IMPORTED", "order": "IMPORTED", "government": "INDEXED"}
@@ -12,9 +13,18 @@ REQUIRED_DOMAINS = frozenset({
     "stock","stock_tax_join","vat_threshold",
 })
 
-def failures(report):
+def _count(value, minimum=0):
+    # bool is a subclass of int; a proof counter must be a JSON integer.
+    return type(value) is int and value >= minimum
+
+
+def failures(report, *, expected_run=None, expected_commit=None):
     sources = report.get("sources", {})
     errors = []
+    if expected_run is not None and report.get("run") != expected_run:
+        errors.append("report_run_mismatch")
+    if expected_commit is not None and report.get("commit") != expected_commit:
+        errors.append("report_commit_mismatch")
     if report.get("integrity") != "ok":
         errors.append("database_integrity")
     for name, expected in REQUIRED_SOURCES.items():
@@ -23,10 +33,10 @@ def failures(report):
     if sources.get("corpus_reconciliation", {}).get("status") != "MATCH":
         errors.append("corpus_reconciliation")
     reload = sources.get("stored_models_reload", {})
-    if reload.get("status") != "PASS" or not reload.get("reloaded") or reload.get("failed") != 0 or reload.get("unknown") != 0:
+    if reload.get("status") != "PASS" or not _count(reload.get("reloaded"), 1) or any(not _count(reload.get(k)) or reload[k] != 0 for k in ("failed", "unknown")):
         errors.append("stored_models_reload")
     replay=sources.get("decision_replay", {})
-    if replay.get("status")!="PASS" or not replay.get("checked") or replay.get("passed")!=replay.get("checked") or replay.get("failed")!=0:
+    if replay.get("status")!="PASS" or not _count(replay.get("checked"), 1) or not _count(replay.get("passed"), 1) or replay["passed"]!=replay["checked"] or not _count(replay.get("failed")) or replay["failed"]!=0:
         errors.append("decision_replay")
     if sources.get("temporal_planner", {}).get("status") != "FULL_Z3":
         errors.append("temporal_planner")
@@ -62,8 +72,12 @@ def summarize(report):
 def main():
     with open(sys.argv[1], encoding="utf-8") as f:
         report = json.load(f)
-    errors = failures(report)
-    print("Z3_INPUT_GATE " + json.dumps({"status": "FAIL" if errors else "PASS", "failures": errors, "summary": summarize(report)}, ensure_ascii=False))
+    github_run = os.environ.get("GITHUB_RUN_ID")
+    expected_run = f'{github_run}-{os.environ.get("GITHUB_RUN_ATTEMPT", "1")}' if github_run else None
+    errors = failures(report, expected_run=expected_run, expected_commit=os.environ.get("GITHUB_SHA"))
+    summary = summarize(report)
+    summary["acceptance_failures"] = errors
+    print("Z3_INPUT_GATE " + json.dumps({"status": "FAIL" if errors else "PASS", "failures": errors, "summary": summary}, ensure_ascii=False))
     return 1 if errors else 0
 
 if __name__ == "__main__":

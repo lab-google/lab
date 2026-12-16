@@ -55,3 +55,23 @@ class RunAcceptance(unittest.TestCase):
         self.assertIn("decision_replay",failures(report))
         report["sources"]["decision_replay"]={"status":"PASS","checked":2,"passed":1,"failed":0}
         self.assertIn("decision_replay",failures(report))
+
+    def test_gate_binds_report_to_current_workflow_attempt_and_commit(self):
+        report = good()
+        report.update(run="823-1", commit="old")
+        self.assertEqual(failures(report, expected_run="823-2", expected_commit="new"),
+                         ["report_run_mismatch", "report_commit_mismatch"])
+        report.update(run="823-2", commit="new")
+        self.assertEqual(failures(report, expected_run="823-2", expected_commit="new"), [])
+
+    def test_invalid_counter_types_and_negative_counts_fail(self):
+        for invalid in (-1, True, "1", 1.5):
+            with self.subTest(invalid=invalid):
+                report = good()
+                report["sources"]["stored_models_reload"]["reloaded"] = invalid
+                report["sources"]["decision_replay"].update(checked=invalid, passed=invalid)
+                self.assertEqual(failures(report), ["stored_models_reload", "decision_replay"])
+        report = good()
+        report["sources"]["stored_models_reload"].update(failed=False)
+        report["sources"]["decision_replay"].update(passed=True)
+        self.assertEqual(failures(report), ["stored_models_reload", "decision_replay"])
