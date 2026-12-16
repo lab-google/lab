@@ -49,6 +49,13 @@ class CBCTermDepositsTests(unittest.TestCase):
         run=lambda name:evaluate(c,name,{"bank_deposit_cbc":receipt},record,
           lambda *_: (_ for _ in ()).throw(AssertionError("unbound latest snapshot")),as_of=date(2026,12,15))
         self.assertEqual(run("historical")["status"],"DIAGNOSTIC_Z3")
+        locator,text=c.execute("SELECT locator,text FROM document_sections WHERE document_id=?",(doc,)).fetchone()
+        import json
+        changed=json.loads(text)
+        changed["annual_rate"]="1/10"
+        c.execute("UPDATE document_sections SET text=? WHERE document_id=? AND locator=?",(canonical(changed),doc,locator))
+        self.assertEqual(run("altered")["status"],"FAILED")
+        c.execute("UPDATE document_sections SET text=? WHERE document_id=? AND locator=?",(text,doc,locator))
         c.execute("UPDATE document_sections SET locator='bad' WHERE document_id=?",(doc,))
         self.assertEqual(run("missing")["status"],"FAILED")
     def test_same_source_bytes_reindex_then_solve_and_reload(self):

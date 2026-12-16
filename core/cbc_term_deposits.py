@@ -6,7 +6,7 @@ import json
 from zoneinfo import ZoneInfo
 import z3
 from core.db import canonical,digest,evidence
-from core.official_finance import locator
+from core.official_finance import locator,snapshot_version
 from core.ir import q
 
 KINDS=("term","term_savings")
@@ -144,18 +144,20 @@ def evaluate(c,run,report,record,latest,*,as_of=None):
     missing={"status":"FAILED","missing":"complete official CBC snapshot matching the source receipt"}
     if receipt.get("status")!="OBSERVED" or not isinstance(sha,str) or type(count) is not int or count<1:
         return missing
-    version=digest({"raw_sha256":sha,"parser":"cbc-term-snapshot-v2"})
-    entry=c.execute("""SELECT id,metadata FROM documents WHERE source_id='bank_deposit_cbc'
-      AND external_id='snapshot' AND raw_sha256=? AND sha256=? ORDER BY fetched_at DESC,id LIMIT 1""",
-      (sha,version)).fetchone()
+    wanted_doc=receipt.get("document_id")
+    if not isinstance(wanted_doc,str) or not wanted_doc:return missing
+    entry=c.execute("""SELECT id,metadata,sha256 FROM documents WHERE source_id='bank_deposit_cbc'
+      AND external_id='snapshot' AND raw_sha256=? AND id=?""",
+      (sha,wanted_doc)).fetchone()
     if not entry:return missing
-    doc,metadata=entry
+    doc,metadata,version=entry
     archived=c.execute("SELECT id,locator,text FROM document_sections WHERE document_id=? ORDER BY locator",(doc,)).fetchall()
     try:
         meta=json.loads(metadata)
         if meta.get("rows")!=count or len(archived)!=count:return missing
         indexed=[(sec,loc,raw,json.loads(raw)) for sec,loc,raw in archived]
         if any(loc!=locator(item) for _,loc,_,item in indexed):return missing
+        if digest(snapshot_version(sha,[item for _,_,_,item in indexed]))!=version:return missing
     except (AttributeError,KeyError,TypeError,ValueError):
         return missing
     rows=[]

@@ -260,16 +260,18 @@ def index(c,key,raw,h):
             metadata["source_url"]=URLS[key]
         # Preserve older raw observations; re-index the same bytes once for the new schema.
         if key=="bank_deposit_cbc":
-            from core.official_finance import locator
+            from core.official_finance import locator,snapshot_version
             metadata["locator_scheme"]="csv-physical-lines-and-rate-mode-v1"
-        version={"raw_sha256":h,"parser":"cbc-term-snapshot-v2"} if key=="bank_deposit_cbc" else h
+        version=snapshot_version(h,rows) if key=="bank_deposit_cbc" else h
         if key=="procurement_sme":version=[2,h,rows]
         doc,new=document(c,key,"snapshot",version,h,metadata)
         if new:
             for i,row in enumerate(rows):
                 label=locator(row) if key=="bank_deposit_cbc" else str(i)
                 section(c,doc,label,canonical(row))
-        return {"status":"OBSERVED","rows":len(rows),"raw_sha256":h,"semantic_rules":0}
+        result={"status":"OBSERVED","rows":len(rows),"raw_sha256":h,"semantic_rules":0}
+        if key=="bank_deposit_cbc":result["document_id"]=doc
+        return result
     from bs4 import BeautifulSoup
     soup=BeautifulSoup(raw,"html.parser");t=" ".join(soup.stripped_strings)
     if len(t)<50:raise ValueError("insufficient text")

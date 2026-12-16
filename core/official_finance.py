@@ -105,3 +105,10 @@ def resolve_row(raw,expected_sha256,section_locator):
         if row["source_lines"]==[lo,hi] and row["rate_mode"]==m[3]:
             return row
     raise ValueError("CBC locator not present")
+
+
+def snapshot_version(raw_sha, rows):
+    """Bind the exact parsed CSV rows, not only the source file identifier."""
+    from core.db import canonical
+    return {"raw_sha256":raw_sha,"parser":"cbc-term-snapshot-v3",
+            "rows":sorted(canonical(row) for row in rows)}
