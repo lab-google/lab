@@ -8,10 +8,24 @@ def trace(c,run,report):
     # Fingerprint the ordered active source documents, not a path, a timestamp,
     # or the mutable SQLite file. Include raw evidence identity for rechecks.
     fingerprint=hashlib.sha256()
-    document_count=0
-    for row in c.execute("SELECT source_id,external_id,sha256,raw_sha256 FROM documents WHERE system_to IS NULL ORDER BY source_id,external_id,sha256,raw_sha256"):
-        fingerprint.update(canonical(tuple(row)).encode("utf-8")+b"\n")
+    evidence_basis=hashlib.sha256()
+    document_count=eligible_count=0
+    rows=c.execute("""WITH listed AS (
+            SELECT DISTINCT latest_document_id FROM laws WHERE status='LISTED'
+        )
+        SELECT d.source_id,d.external_id,d.sha256,d.raw_sha256,
+            s.status='FETCHED' AND (d.source_id NOT IN ('law','order') OR l.latest_document_id IS NOT NULL)
+        FROM documents d JOIN sources s ON s.id=d.source_id
+        LEFT JOIN listed l ON l.latest_document_id=d.id
+        WHERE d.system_to IS NULL
+        ORDER BY d.source_id,d.external_id,d.sha256,d.raw_sha256""")
+    for row in rows:
+        identity=canonical(tuple(row[:4])).encode("utf-8")+b"\n"
+        fingerprint.update(identity)
         document_count+=1
+        if row[4]:
+            evidence_basis.update(identity)
+            eligible_count+=1
     statuses=dict(c.execute("SELECT status,count(*) FROM solver_results WHERE run_id=? GROUP BY status ORDER BY status",(run,)))
     failures={}
     for name,info in sorted(report.items()):
@@ -21,7 +35,10 @@ def trace(c,run,report):
     planner=report.get("temporal_planner",{})
     scope={name:planner[name] for name in ("action_count","cash_assets_searched","horizon") if type(planner.get(name)) is int}
     return {"data_version":"sha256:"+fingerprint.hexdigest(),"data_version_scope":"active_source_documents_v1",
-            "active_source_documents":document_count,"current_run_solver_outcomes":statuses,
+            "active_source_documents":document_count,
+            "evidence_basis_version":"sha256:"+evidence_basis.hexdigest(),
+            "evidence_basis_scope":"available_source_records_and_listed_statutes_v1",
+            "eligible_source_documents":eligible_count,"current_run_solver_outcomes":statuses,
             "planner_scope":scope,"failed_sources":failures}
 
 def write(c,run,report,out):
@@ -46,6 +63,8 @@ def write(c,run,report,out):
     lines=["# LAB Daily research", "", "Run: "+run,"Commit: "+result["commit"],
            "Data version (active source documents): "+provenance["data_version"],
            "Active source documents: "+str(provenance["active_source_documents"]),
+           "Available evidence basis: "+provenance["evidence_basis_version"]+
+           " ("+str(provenance["eligible_source_documents"])+" documents; eligibility is not legal or price verification)",
            "Document provenance coverage: "+canonical(result["document_provenance"].get("current_versions",{})),
            "Planner scope: "+canonical(provenance["planner_scope"]),
            "Current-run solver outcomes: "+canonical(provenance["current_run_solver_outcomes"]),
