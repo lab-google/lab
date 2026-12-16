@@ -3,6 +3,7 @@ from collections import Counter,defaultdict
 import json,re
 import z3
 from core.db import canonical,document,evidence,section
+from core.official_procurement import verified_snapshot
 
 KEY="procurement_sme_award"
 URL="https://pms.sme.gov.tw/PMSApi/v2/ODT/ATM"
@@ -27,16 +28,15 @@ def award_value(row):
 def store(c,rows,h):
     if not isinstance(rows,list) or not rows or not any(isinstance(r,dict) and "決標金額" in r for r in rows):
         raise ValueError("unknown SME award schema")
-    doc,new=document(c,KEY,"snapshot",h,h,{"rows":len(rows),"catalog":CATALOG,"source_url":URL})
+    projected=[{k:r.get(k) for k in ("計畫年度","案號","計畫名稱","決標金額")} if isinstance(r,dict) else {} for r in rows]
+    doc,new=document(c,KEY,"snapshot",[2,h,projected],h,{"rows":len(rows),"catalog":CATALOG,"source_url":URL})
     if new:
-        for i,r in enumerate(rows):
-            projected={k:r.get(k) for k in ("計畫年度","案號","計畫名稱","決標金額")} if isinstance(r,dict) else {}
-            section(c,doc,str(i),canonical(projected))
+        for i,row in enumerate(projected):section(c,doc,str(i),canonical(row))
     return {"status":"OBSERVED","rows":len(rows),"raw_sha256":h,"semantic_rules":0}
 
-def groups(c,doc,*,tender):
+def groups(sections,*,tender):
     found=defaultdict(list);rejected=0
-    for sec,loc,raw in c.execute("SELECT id,locator,text FROM document_sections WHERE document_id=?",(doc,)):
+    for sec,loc,raw in sections:
         row=json.loads(raw)
         try:key=identity(row["original"] if tender else row)
         except (AttributeError,ValueError,KeyError,TypeError):
@@ -50,7 +50,10 @@ def evaluate(c,run,report,latest,record):
         return {"status":"SOURCE_UNAVAILABLE","checks":[]}
     td,ad=(latest(c,k) for k in (tender_key,KEY))
     if not td or not ad:return {"status":"SOURCE_UNAVAILABLE","checks":[]}
-    tender,tr=groups(c,td,tender=True);award,ar=groups(c,ad,tender=False)
+    ts=verified_snapshot(c,tender_key,report[tender_key],td)
+    ars=verified_snapshot(c,KEY,report[KEY],ad)
+    if ts is None or ars is None:return {"status":"SOURCE_INCOMPLETE","checks":[]}
+    tender,tr=groups(ts,tender=True);award,ar=groups(ars,tender=False)
     counts=Counter();pairs=[];details=[]
     for key,ts in sorted(tender.items()):
         ws=award.get(key,())

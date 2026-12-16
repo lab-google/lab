@@ -263,6 +263,7 @@ def index(c,key,raw,h):
             from core.official_finance import locator
             metadata["locator_scheme"]="csv-physical-lines-and-rate-mode-v1"
         version={"raw_sha256":h,"parser":"cbc-term-snapshot-v2"} if key=="bank_deposit_cbc" else h
+        if key=="procurement_sme":version=[2,h,rows]
         doc,new=document(c,key,"snapshot",version,h,metadata)
         if new:
             for i,row in enumerate(rows):

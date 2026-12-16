@@ -44,3 +44,23 @@ class SMEPairTest(unittest.TestCase):
                 self.assertEqual(evaluate(c,"missing",{KEY:{"status":"FAILED"}},latest,record)["status"],"SOURCE_UNAVAILABLE")
             with connect(path) as c:
                 self.assertEqual(reload_solver_models(c,"test")["reloaded"],2)
+
+    def test_reject_altered_calendar_or_award_in_both_model_paths(self):
+        from core.official_procurement import evaluate as evaluate_notices
+        with tempfile.TemporaryDirectory() as d:
+            c=connect(Path(d)/"db")
+            report={}
+            for key,rows in [("procurement_sme",[t("one")]),(KEY,[a("one")])]:
+                source(c,key,URLS[key],key)
+                raw=json.dumps(rows,ensure_ascii=False).encode()
+                report[key]=index(c,key,raw,digest(raw))
+            self.assertEqual(evaluate(c,"intact",report,latest,record)["paired"],1)
+            for key,col,new in [(KEY,"決標金額","9000"),("procurement_sme","end","2026-12-16")]:
+                doc=latest(c,key)
+                old=c.execute("SELECT text FROM document_sections WHERE document_id=?",(doc,)).fetchone()[0]
+                c.execute("UPDATE document_sections SET text=? WHERE document_id=?",
+                          (json.dumps({**json.loads(old),col:new}),doc))
+                self.assertEqual(evaluate(c,"changed",report,latest,record)["status"],"SOURCE_INCOMPLETE")
+                if key=="procurement_sme":
+                    self.assertEqual(evaluate_notices(c,"changed-notices",report,latest)["status"],"FAILED")
+                c.execute("UPDATE document_sections SET text=? WHERE document_id=?",(old,doc))

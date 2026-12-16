@@ -3,7 +3,7 @@ from datetime import date,datetime
 from zoneinfo import ZoneInfo
 from core.official_finance import date_value
 from research.mvp import amount
-from core.db import evidence
+from core.db import digest,evidence
 from core.decision import V,N,O,C,analyze,profit_ir
 import json,re
 from collections import Counter
@@ -31,6 +31,23 @@ def rows_from(obj):
         rows.append({"case":str(r["案號"]),"title":str(r["計畫名稱"]),"start":str(start),"end":str(end),"planned_amount_twd":budget,"original":r})
     if not rows:raise ValueError("unknown SME notice schema or no usable budgets")
     return rows
+
+def verified_snapshot(c,key,receipt,doc):
+    """Return sections only if the current receipt matches all indexed rows."""
+    try:
+        meta=c.execute("SELECT sha256,metadata FROM documents WHERE id=? AND source_id=? AND raw_sha256=? AND system_to IS NULL",
+                       (doc,key,receipt["raw_sha256"])).fetchone()
+        count=receipt["rows"]
+        sections=list(c.execute("SELECT id,locator,text FROM document_sections WHERE document_id=?",(doc,)))
+        if not meta or type(count) is not int or count<=0 or len(sections)!=count or json.loads(meta[1])["rows"]!=count:
+            return None
+        indexed={loc:(sec,raw) for sec,loc,raw in sections}
+        ordered=[(indexed[str(i)][0],str(i),indexed[str(i)][1]) for i in range(count)]
+        if digest([2,receipt["raw_sha256"],[json.loads(raw) for _,_,raw in ordered]])!=meta[0]:
+            return None
+        return ordered
+    except (KeyError,TypeError,ValueError):
+        return None
 
 def publication_calendar(c,run,snapshot,as_of,record):
     """Separate the official ROC plan year from the announcement calendar."""
@@ -78,7 +95,10 @@ def evaluate(c,run,report,latest,*,as_of=None):
     if not doc:
         return {"status":"FAILED","missing":"current official source snapshot"}
     rows=[];historical=[];snapshot=[];active=0;stored=0;checks=[];historical_checks=[]
-    for sec,loc,raw in c.execute("SELECT id,locator,text FROM document_sections WHERE document_id=?",(doc,)):
+    verified=verified_snapshot(c,"procurement_sme",report["procurement_sme"],doc)
+    if verified is None:
+        return {"status":"FAILED","missing":"verified complete SME notice snapshot"}
+    for sec,loc,raw in verified:
         r=json.loads(raw);stored+=1
         ev=evidence(c,doc,loc,raw,sec)
         snapshot.append((r,ev))
