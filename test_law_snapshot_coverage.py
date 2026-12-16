@@ -40,3 +40,19 @@ class LawSnapshotCoverage(unittest.TestCase):
         self.assertEqual(self.load("law",base[:27]+[row(99)])["laws"],28)
         self.assertEqual(self.c.execute("SELECT count(*) FROM laws WHERE status='NOT_SEEN'").fetchone(),(3,))
         self.assertEqual(self.load("order",[row(1,"order")])["laws"],1)
+
+
+    def test_same_date_truncated_articles_and_missing_body_rejected_before_writes(self):
+        original=row(1)
+        original["LawModifiedDate"]="20261201"
+        original["LawArticles"]=[{"ArticleNo":str(i),"ArticleContent":"測試"+str(i)} for i in range(12)]
+        other=row(2)
+        self.load("law",[original,other])
+        before=self.c.execute("SELECT * FROM documents ORDER BY id").fetchall()
+        for arr in ([],original["LawArticles"][:8],None,"invalid"):
+            altered={**original,"LawArticles":arr}
+            with self.assertRaises(ValueError):
+                self.load("law",[{**other,"LawName":"新名稱"},altered])
+            self.assertEqual(self.c.execute("SELECT * FROM documents ORDER BY id").fetchall(),before)
+        revised={**original,"LawModifiedDate":"20261215","LawArticles":original["LawArticles"][:8]}
+        self.assertEqual(self.load("law",[revised,other])["articles"],9)

@@ -93,7 +93,7 @@ def failure_info(exc):
     if response is not None:out["http_status"]=response.status_code
     if isinstance(exc,ValueError):
         # Only parser errors with an explicitly known public-facing message.
-        if str(exc) in {"no quote date","no deposit rows","conflicting rates","invalid rate","unknown observation schema","insufficient text","unknown law schema","official law snapshot coverage dropped sharply","unexpected archive","invalid gazette XML","unknown gazette schema","unknown local ordinance inventory","unknown Taoyuan gazette PDF","historical gazette checksum mismatch","unverified VAT order"}:
+        if str(exc) in {"no quote date","no deposit rows","conflicting rates","invalid rate","unknown observation schema","insufficient text","unknown law schema","official law snapshot coverage dropped sharply","official law article coverage dropped sharply","invalid article list","unexpected archive","invalid gazette XML","unknown gazette schema","unknown local ordinance inventory","unknown Taoyuan gazette PDF","historical gazette checksum mismatch","unverified VAT order"}:
             out["parser_reason"]=str(exc)
     return out
 
@@ -122,6 +122,29 @@ def laws(c,kind,raw,h):
         "SELECT id FROM laws WHERE kind=? AND status='LISTED'",(kind,))}
     if len(previous)>=20 and 10*len(previous.intersection(identities))<9*len(previous):
         raise ValueError("official law snapshot coverage dropped sharply")
+    # A full identity catalogue can still contain truncated article bodies.
+    # Check before writing any new version. A changed official modification date
+    # may legitimately reduce articles; absent bodies are never assumed repeal.
+    previous_articles={lid:(json.loads(meta).get("source_modified"),n)
+        for lid,meta,n in c.execute("""
+        SELECT l.id,d.metadata,count(a.id) FROM laws l
+        JOIN documents d ON d.id=l.latest_document_id
+        LEFT JOIN law_articles a ON a.document_id=d.id
+        WHERE l.kind=? AND l.status='LISTED' GROUP BY l.id,d.id
+        """,(kind,))}
+    for lid,law in identities.items():
+        arr=law.get("LawArticles")
+        if arr is None:arr=[]
+        if not isinstance(arr,list) or any(not isinstance(item,dict) or
+                (item.get("ArticleContent") is not None and not isinstance(item.get("ArticleContent"),str))
+                for item in arr):
+            raise ValueError("invalid article list")
+        n=sum(bool((item.get("ArticleContent") or "").strip()) for item in arr)
+        old_date,old_n=previous_articles.get(lid,(None,0))
+        new_date=law.get("LawModifiedDate")
+        if not law.get("LawAbandonNote") and old_n and (
+            n==0 or (old_date and old_date==new_date and old_n>=10 and 10*n<9*old_n)):
+            raise ValueError("official law article coverage dropped sharply")
     articles=changed=empty=0
     for id,law in identities.items():
         name=law.get("LawName");url=law.get("LawURL")

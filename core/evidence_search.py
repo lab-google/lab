@@ -85,6 +85,39 @@ def search(c,query,limit=10):
                      "scope":"retrieval_candidate"})
     return hits
 
+def gap_evidence(c,gap_id,limit=20,include_historical=False):
+    """Read exact stored candidate sections, not a newly inferred rule."""
+    if not isinstance(gap_id,str) or not re.fullmatch(r"[0-9a-f]{64}",gap_id) or not 1<=limit<=100:
+        raise ValueError("gap evidence bounds")
+    gap=c.execute("SELECT domain,description,status,first_seen,last_seen FROM research_gaps WHERE id=?",(gap_id,)).fetchone()
+    if gap is None:return {"status":"NOT_FOUND","gap_id":gap_id,"candidates":[]}
+    # One row per section even when several search phrases matched it.
+    sql="""SELECT s.id,d.id,x.id,x.url,s.locator,d.metadata,d.sha256,
+        d.raw_sha256,d.fetched_at,s.text,
+        CASE WHEN """+ACTIVE+""" THEN 1 ELSE 0 END
+        FROM (SELECT DISTINCT section_id FROM gap_candidates WHERE gap_id=?) g
+        JOIN document_sections s ON s.id=g.section_id
+        JOIN documents d ON d.id=s.document_id JOIN sources x ON x.id=d.source_id
+        """+("" if include_historical else "WHERE "+ACTIVE)+"""
+        ORDER BY d.fetched_at DESC,s.id LIMIT ?"""
+    hits=[]
+    for sid,doc,source,catalogue,locator,metadata,dh,rh,fetched,body,current in c.execute(sql,(gap_id,limit)):
+        try:meta=json.loads(metadata)
+        except (TypeError,ValueError):meta={}
+        url=meta.get("source_url") if isinstance(meta,dict) else None
+        if is_http_url(url) and url!=catalogue:scope="document"
+        elif is_http_url(catalogue):url,scope=catalogue,"catalogue"
+        else:url,scope=None,"unavailable"
+        phrases=[r[0] for r in c.execute("SELECT query FROM gap_candidates WHERE gap_id=? AND section_id=? ORDER BY query",(gap_id,sid))]
+        hits.append({"section_id":sid,"document_id":doc,"source_id":source,"url":url,
+            "url_scope":scope,"locator":locator,"document_sha256":dh,"raw_sha256":rh,
+            "fetched_at":fetched,"current_source_observation":bool(current),
+            "matched_phrases":phrases,"section_text":body,"scope":"retrieval_candidate"})
+    return {"status":"FOUND","gap_id":gap_id,"domain":gap[0],"description":gap[1],
+        "gap_status":gap[2],"first_seen":gap[3],"last_seen":gap[4],
+        "include_historical":include_historical,"candidates":hits,
+        "scope":"stored source text only; not independently reviewed or a legal applicability decision"}
+
 def run(c,run_id,audit):
     coverage=update_index(c)
     counts=Counter()

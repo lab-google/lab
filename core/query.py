@@ -31,6 +31,7 @@ def main():
     a=sub.add_parser("status");a.add_argument("--run")
     s=sub.add_parser("evidence");s.add_argument("phrase");s.add_argument("--limit",type=int,default=10)
     g=sub.add_parser("gaps");g.add_argument("--limit",type=int,default=30)
+    ge=sub.add_parser("gap-evidence");ge.add_argument("gap_id");ge.add_argument("--limit",type=int,default=20);ge.add_argument("--include-historical",action="store_true")
     lh=sub.add_parser("law-history");lh.add_argument("law_id")
     q=sub.add_parser("query");q.add_argument("--run");q.add_argument("--cash",required=True);q.add_argument("--capital",required=True)
     q.add_argument("--steps",type=int,default=4);q.add_argument("--horizon",type=int,default=0)
@@ -41,6 +42,9 @@ def main():
         if args.cmd=="evidence":
             from core.evidence_search import search
             print(json.dumps(search(c,args.phrase,args.limit),ensure_ascii=False,indent=2));return
+        if args.cmd=="gap-evidence":
+            from core.evidence_search import gap_evidence
+            print(json.dumps(gap_evidence(c,args.gap_id,args.limit,args.include_historical),ensure_ascii=False,indent=2));return
         if args.cmd=="law-history":
             from core.corpus_reconciliation import history
             print(json.dumps(history(c,args.law_id),ensure_ascii=False,indent=2));return
