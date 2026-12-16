@@ -56,7 +56,9 @@ def extract_bounds(text):
 def listed_articles(c,law=None):
     sql="""SELECT l.name,l.url,l.kind,l.latest_document_id,a.section_id,a.article_no,s.text
     FROM laws l JOIN law_articles a ON a.document_id=l.latest_document_id
-    JOIN document_sections s ON s.id=a.section_id WHERE l.status='LISTED'"""
+    JOIN documents d ON d.id=a.document_id AND d.source_id=l.kind AND d.external_id=l.id
+    JOIN document_sections s ON s.id=a.section_id AND s.document_id=d.id
+    WHERE l.status='LISTED' AND a.law_id=l.id AND d.system_to IS NULL"""
     return c.execute(sql+(" AND l.name=?" if law else ""), (law,) if law else ())
 
 def store_caps(c,run):
@@ -107,22 +109,26 @@ def invoice_schedule(c):
 def evaluate_caps(c,run,record):
     # Load the saved structured facts, independently verify raw spans, and encode
     # all guards into one batch model rather than creating one canned query per law.
-    rows=c.execute("""SELECT r.id,r.ir,e.id,s.text FROM rules r JOIN evidence e ON e.id=r.evidence_id
-    JOIN document_sections s ON s.id=e.section_id JOIN documents d ON d.id=e.document_id
-    JOIN laws l ON l.latest_document_id=d.id WHERE r.kind='quantitative_cap_candidate'
+    rows=c.execute("""SELECT r.id,r.ir,e.id,s.text,d.id,s.id,a.article_no,e.locator,e.excerpt,e.verified,d.source_id,r.source_id
+    FROM rules r JOIN evidence e ON e.id=r.evidence_id JOIN documents d ON d.id=e.document_id
+    JOIN laws l ON l.latest_document_id=d.id AND l.kind=d.source_id AND l.id=d.external_id
+    LEFT JOIN law_articles a ON a.document_id=d.id AND a.law_id=l.id AND a.section_id=e.section_id
+    LEFT JOIN document_sections s ON s.id=a.section_id AND s.document_id=d.id WHERE r.kind='quantitative_cap_candidate'
     AND r.system_to IS NULL AND d.system_to IS NULL AND l.status='LISTED' ORDER BY r.id""").fetchall()
     rejected=[];models=[];total=0
     for i in range(0,len(rows),256):
         batch=rows[i:i+256];guards=[];violations=[];constraints=[];evs=[]
-        for rid,raw,ev,text in batch:
+        for rid,raw,ev,text,doc,sec,article,locator,excerpt,verified,source_id,rule_source in batch:
             # Re-derive the numeric amount and its guard from the archived
             # source. A matching quotation cannot authenticate edited IR.
             try:
                 obj=json.loads(raw)
-                matches=isinstance(obj,dict) and any(
+                matches=bool(text and verified==1 and source_id==rule_source and isinstance(obj,dict) and any(
                     type(obj.get("limit")) is int and
                     all(obj.get(key)==value for key,value in fact.items())
-                    for fact in extract_bounds(text))
+                    and rid==digest([doc,sec,fact["start"],"quantitative_cap_v2"])
+                    and locator==article+":"+str(fact["start"]) and excerpt==fact["quote"]
+                    for fact in extract_bounds(text)))
             except (ValueError,TypeError):
                 matches=False
             if not matches:

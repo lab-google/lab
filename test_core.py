@@ -146,7 +146,7 @@ class LegalNumericTests(unittest.TestCase):
         from core.rehydrate import reload_solver_models
         with tempfile.TemporaryDirectory() as d:
             c=connect(Path(d)/"x.sqlite");source(c,"law","https://example.org","law")
-            doc,_=document(c,"law","sample",{"x":1},"raw")
+            doc,_=document(c,"law","l",{"x":1},"raw")
             sec=section(c,doc,"1","每年以新臺幣五萬元為限。")
             c.execute("INSERT INTO laws VALUES(?,?,?,?,?,?,?)",("l","law","sample","https://example.org",doc,"2026","LISTED"))
             c.execute("INSERT INTO law_articles VALUES(?,?,?,?,?)",("a","l",doc,"第 1 條",sec))
@@ -156,11 +156,23 @@ class LegalNumericTests(unittest.TestCase):
             self.assertEqual(x["guarded_facts_loaded"],1)
             self.assertEqual(x["checks"][0]["status"],"UNSAT")
             self.assertEqual(reload_solver_models(c,"x")["reloaded"],1)
+            # Identical legal text from another document must not authenticate this rule.
+            foreign,_=document(c,"law","foreign",{"x":2},"raw")
+            foreign_sec=section(c,foreign,"1","每年以新臺幣五萬元為限。")
+            c.execute("UPDATE evidence SET section_id=?", (foreign_sec,))
+            denied=evaluate_caps(c,"foreign",record)
+            self.assertEqual((denied["status"],denied["rejected"],denied["checks"]),("FAILED",1,[]))
+            c.execute("UPDATE evidence SET section_id=?,locator='第 99 條:0'", (sec,))
+            denied=evaluate_caps(c,"wrong-locator",record)
+            self.assertEqual((denied["status"],denied["rejected"]),("FAILED",1))
+
             # A preserved quote is not proof that the stored number is correct.
             ident,raw=c.execute("SELECT id,ir FROM rules WHERE kind='quantitative_cap_candidate'").fetchone()
             altered=json.loads(raw)
             altered["limit"]*=10
             c.execute("UPDATE rules SET ir=? WHERE id=?",(json.dumps(altered),ident))
+            original_locator="第 1 條:"+str(altered["start"])
+            c.execute("UPDATE evidence SET locator=?", (original_locator,))
             blocked=evaluate_caps(c,"altered",record)
             self.assertEqual((blocked["status"],blocked["rejected"],blocked["checks"]),("FAILED",1,[]))
             check(c);c.close()
@@ -168,7 +180,7 @@ class LegalNumericTests(unittest.TestCase):
         from core.legal_numeric import tax_rule
         with tempfile.TemporaryDirectory() as d:
             c=connect(Path(d)/"x.sqlite");source(c,"law","https://example.org","law")
-            doc,_=document(c,"law","sample",{"x":1},"raw")
+            doc,_=document(c,"law","l",{"x":1},"raw")
             sec=section(c,doc,"2","公司發行之股票及表明股票權利之證書或憑證徵千分之三。")
             c.execute("INSERT INTO laws VALUES(?,?,?,?,?,?,?)",("l","law","證券交易稅條例","https://example.org",doc,"2026","LISTED"))
             c.execute("INSERT INTO law_articles VALUES(?,?,?,?,?)",("a","l",doc,"第 2 條",sec))
