@@ -65,7 +65,7 @@ def search(c,query,limit=10):
        snippet(evidence_fts,1,'[',']','…',24),bm25(evidence_fts)
        FROM evidence_fts f JOIN document_sections s ON s.id=f.section_id
        JOIN documents d ON d.id=s.document_id JOIN sources x ON x.id=d.source_id
-       WHERE evidence_fts MATCH ? AND """+ACTIVE+""" ORDER BY bm25(evidence_fts),f.section_id LIMIT ?"""
+       WHERE evidence_fts MATCH ? AND f.body=s.text AND """+ACTIVE+""" ORDER BY bm25(evidence_fts),f.section_id LIMIT ?"""
     hits=[]
     for sid,doc,source,catalogue,locator,metadata,doc_hash,raw_hash,fetched,text,_ in c.execute(sql,(phrase,limit)):
         try:
@@ -91,11 +91,17 @@ def gap_evidence(c,gap_id,limit=20,include_historical=False):
         raise ValueError("gap evidence bounds")
     gap=c.execute("SELECT domain,description,status,first_seen,last_seen FROM research_gaps WHERE id=?",(gap_id,)).fetchone()
     if gap is None:return {"status":"NOT_FOUND","gap_id":gap_id,"candidates":[]}
+    # Bind saved candidate links to the immutable text previously indexed.
+    c.create_function("lab_section_hash",1,digest,deterministic=True)
     # One row per section even when several search phrases matched it.
     sql="""SELECT s.id,d.id,x.id,x.url,s.locator,d.metadata,d.sha256,
         d.raw_sha256,d.fetched_at,s.text,
         CASE WHEN """+ACTIVE+""" THEN 1 ELSE 0 END
-        FROM (SELECT DISTINCT section_id FROM gap_candidates WHERE gap_id=?) g
+        FROM (SELECT DISTINCT g.section_id FROM gap_candidates g
+              JOIN document_sections body ON body.id=g.section_id
+              JOIN evidence_fts_state idx ON idx.section_id=body.id
+              WHERE g.gap_id=? AND idx.content_hash=lab_section_hash(body.text)
+                AND instr(lower(body.text),lower(g.query))>0) g
         JOIN document_sections s ON s.id=g.section_id
         JOIN documents d ON d.id=s.document_id JOIN sources x ON x.id=d.source_id
         """+("" if include_historical else "WHERE "+ACTIVE)+"""
@@ -108,7 +114,8 @@ def gap_evidence(c,gap_id,limit=20,include_historical=False):
         if is_http_url(url) and url!=catalogue:scope="document"
         elif is_http_url(catalogue):url,scope=catalogue,"catalogue"
         else:url,scope=None,"unavailable"
-        phrases=[r[0] for r in c.execute("SELECT query FROM gap_candidates WHERE gap_id=? AND section_id=? ORDER BY query",(gap_id,sid))]
+        phrases=[r[0] for r in c.execute("""SELECT query FROM gap_candidates WHERE gap_id=? AND section_id=?
+            AND instr(lower(?),lower(query))>0 ORDER BY query""",(gap_id,sid,body))]
         hits.append({"section_id":sid,"document_id":doc,"source_id":source,"url":url,
             "url_scope":scope,"locator":locator,"document_sha256":dh,"raw_sha256":rh,
             "fetched_at":fetched,"current_source_observation":bool(current),

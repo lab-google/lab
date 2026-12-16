@@ -2,7 +2,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from core.db import connect,source,document,section,digest,now
-from core.evidence_search import init,gap_evidence
+from core.evidence_search import init,gap_evidence,update_index
 
 class GapEvidenceTests(unittest.TestCase):
     def test_current_exact_text_and_historical_opt_in(self):
@@ -19,6 +19,7 @@ class GapEvidenceTests(unittest.TestCase):
             c.execute("INSERT INTO research_gaps VALUES(?,?,?,'OPEN',?,?)",(gid,"bank","missing terms",stamp,stamp))
             for phrase in ("回饋上限","五百元"):
                 c.execute("INSERT INTO gap_candidates VALUES(?,?,?,?)",(gid,sid,phrase,stamp))
+            update_index(c)
             hits=gap_evidence(c,gid)["candidates"]
             self.assertEqual(len(hits),1)
             self.assertEqual(hits[0]["section_text"],"回饋上限五百元。")

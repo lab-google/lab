@@ -61,3 +61,20 @@ class EvidenceSearchReceiptTests(unittest.TestCase):
         local, = search(self.c, "判例測試")
         self.assertIsNone(local["url"])
         self.assertEqual(local["url_scope"], "unavailable")
+
+    def test_changed_section_never_reuses_old_search_or_gap_phrase(self):
+        from core.evidence_search import gap_evidence, run
+        self.import_law("https://law.moj.gov.tw/LawClass/LawAll.aspx?pcode=G0340078")
+        run(self.c,"first",{"stock":{"status":"PARTIAL_Z3","missing":["proof"]}})
+        gap,=self.c.execute("SELECT id FROM research_gaps").fetchone()
+        before,=gap_evidence(self.c,gap)["candidates"]
+        self.assertEqual(before["matched_phrases"],["證券交易稅"])
+        self.c.execute("UPDATE document_sections SET text=? WHERE id=?",
+                       ("另一筆不含搜尋詞的文字",before["section_id"]))
+        self.assertEqual(search(self.c,"證券交易稅"),[])
+        self.assertEqual(gap_evidence(self.c,gap)["candidates"],[])
+        self.assertEqual(gap_evidence(self.c,gap,include_historical=True)["candidates"],[])
+        self.c.execute("UPDATE document_sections SET text=? WHERE id=?",
+                       ("證券交易稅還在，但版本內容不是原文",before["section_id"]))
+        self.assertEqual(search(self.c,"證券交易稅"),[])
+        self.assertEqual(gap_evidence(self.c,gap)["candidates"],[])
