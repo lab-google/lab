@@ -1,6 +1,8 @@
 """Point-in-time historical award references from the MOF published registers."""
 from collections import Counter,defaultdict
 from datetime import date
+from fractions import Fraction
+from statistics import median
 import z3
 
 def eligible_award_observations(rows,as_of,*,require_budget=True):
@@ -53,24 +55,30 @@ def evaluate(c,run,rows,as_of,record):
         batch=eligible[start:start+128]
         selected,known_day,award_day,budget,award,gap,publication_day,lag=z3.Ints(
             "award_row known_day award_day published_budget published_award budget_minus_award publication_day publication_lag_days")
+        ratio=z3.Real("published_award_divided_by_budget")
         choices=[];ev=[]
         for i,observed in enumerate(batch):
             ev.extend(observed["refs"])
             choices.append(z3.And(selected==i,
                 publication_day==observed["notice"],award_day==observed["award_date"],
-                budget==observed["budget"],award==observed["award"]))
+                budget==observed["budget"],award==observed["award"],
+                ratio==z3.RealVal(Fraction(observed["award"],observed["budget"]))))
         terms=[z3.Or(*choices),known_day>=publication_day,known_day<=date.fromisoformat(as_of).toordinal(),
                gap==budget-award,lag==publication_day-award_day]
         scope="historical published amounts and notice dates only; not cash received, savings, live bidding or profit"
         for k,query,want in (
           ("published_to_cutoff",z3.BoolVal(True),"SAT"),
           ("before_publication",known_day<publication_day,"UNSAT"),
-          ("mixed_budget_and_award",z3.Or(*[z3.And(selected==i,gap!=r["budget"]-r["award"])
+          ("mixed_budget_and_award",z3.Or(*[z3.And(selected==i,z3.Or(gap!=r["budget"]-r["award"],
+                ratio*r["budget"]!=r["award"]))
                 for i,r in enumerate(batch)]),"UNSAT")):
             s=z3.Solver();s.set(timeout=10000);s.add(*terms,query)
             checks.append(record(c,run,"procurement_mof_publication",f"{as_of}:{start}:{k}",s,want,ev,scope))
     lags=[r["notice"]-r["award_date"] for r in eligible]
-    return {"status":"DIAGNOSTIC_Z3" if all(k["matched"] for k in checks) else "FAILED","as_of":as_of,
+    matched=all(k["matched"] for k in checks)
+    ratios=[Fraction(r["award"],r["budget"]) for r in eligible]
+    return {"status":"DIAGNOSTIC_Z3" if matched else "FAILED","as_of":as_of,
+        "award_to_budget_ratio":{"min":str(min(ratios)),"median":str(median(ratios)),"max":str(max(ratios))} if matched else None,
         "records":len(eligible),"excluded":excluded,"publication_lag_days":{"min":min(lags),"max":max(lags)},
         "award_vs_budget":{"below":sum(r["award"]<r["budget"] for r in eligible),
                            "equal":sum(r["award"]==r["budget"] for r in eligible),

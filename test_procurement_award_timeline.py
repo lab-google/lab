@@ -44,6 +44,7 @@ class ProcurementAwardTimelineTests(unittest.TestCase):
             out=evaluate(c,"tests",[r],"2025-01-09",record)
             self.assertEqual(out["award_vs_budget"],{"below":0,"equal":0,"above":1})
             self.assertEqual(out["publication_lag_days"],{"min":2,"max":2})
+            self.assertEqual(out["award_to_budget_ratio"],{"min":"6/5","median":"6/5","max":"6/5"})
             self.assertEqual(out["unknown_reserve_price"],1)
             self.assertEqual([k["status"] for k in out["checks"]],["SAT","UNSAT","UNSAT"])
             self.assertEqual(reload_solver_models(c,"tests")["reloaded"],3)
