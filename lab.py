@@ -104,8 +104,13 @@ def quotes(meta, soup):
             candidate = dict(source=meta["id"], currency=ccy, kind=kind,
                              bid=str(bid), ask=str(ask), source_time=meta["source_time"],
                              evidence=" | ".join(cells[:6]))
-            if key in records and (records[key]["bid"], records[key]["ask"]) != (candidate["bid"], candidate["ask"]):
-                raise ValueError("conflicting duplicate quote")
+            previous = records.get(key)
+            if previous:
+                # Compare the exact rates, not trailing zeros in the display.
+                # Retain the first source row as evidence for equivalent values.
+                if (Decimal(previous["bid"]), Decimal(previous["ask"])) != (bid, ask):
+                    raise ValueError("conflicting duplicate quote")
+                continue
             records[key] = candidate
     return list(records.values())
 

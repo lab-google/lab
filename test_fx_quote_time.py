@@ -42,3 +42,15 @@ class FXQuoteTimeTests(unittest.TestCase):
             inv=quote_inventory(c,"fx",[r],record)
             self.assertEqual(inv["status"],"DIAGNOSTIC_Z3")
             self.assertEqual(reload_solver_models(c,"fx")["reloaded"],2)
+
+    def test_duplicate_numeric_format_does_not_discard_quote(self):
+        from bs4 import BeautifulSoup
+        from lab import quotes
+        meta={"id":"s04","source_time":"2026/12/16 00:43","layout":"separate"}
+        raw="<table><tr><td>美元(USD)</td><td>即期</td><td>31.00</td><td>32.0</td></tr><tr><td>美元(USD)</td><td>即期</td><td>31</td><td>32.000</td></tr></table>"
+        rows=quotes(meta,BeautifulSoup(raw,"html.parser"))
+        self.assertEqual(len(rows),1)
+        self.assertIn("31.00",rows[0]["evidence"])
+        raw=raw.replace("32.000","32.001")
+        with self.assertRaisesRegex(ValueError,"conflicting duplicate quote"):
+            quotes(meta,BeautifulSoup(raw,"html.parser"))
