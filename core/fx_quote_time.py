@@ -44,16 +44,29 @@ def quote_inventory(c,run,rows,record):
     for row in rows:
         if quote_instant(row.get("source_time")) is None or not row.get("evidence_id"):continue
         by_source.setdefault(row["source"],[]).append(row)
-    results=[]
+    results=[];diagnostics=[]
     for source,observations in sorted(by_source.items()):
         chosen=z3.Int("selected_quote")
-        bid,ask=z3.Reals("published_bid published_ask")
-        cases=[z3.And(chosen==i,bid==q(Fraction(r["bid"])),ask==q(Fraction(r["ask"])))
-               for i,r in enumerate(observations)]
+        bid,ask,gap,loss=z3.Reals("published_bid published_ask quoted_gap quoted_roundtrip_loss_fraction")
+        cases=[]
+        mismatches=[]
+        for i,r in enumerate(observations):
+            b,a=Fraction(r["bid"]),Fraction(r["ask"])
+            gap_value=a-b
+            loss_value=gap_value/a if a>0 else Fraction(0)
+            cases.append(z3.And(chosen==i,bid==q(b),ask==q(a),gap==q(gap_value),loss==q(loss_value)))
+            mismatches.append(z3.And(chosen==i,loss*q(a)!=q(gap_value)))
+            if 0<b<=a:
+                diagnostics.append({"bank":source,"currency":r["currency"],"quote_kind":r["kind"],
+                    "published_at_taipei":quote_instant(r["source_time"]).isoformat(),
+                    "quoted_gap_twd_per_unit":str(gap_value),
+                    "quoted_roundtrip_loss_fraction":str(loss_value),"evidence_id":r["evidence_id"]})
+        invalid=z3.Or(bid<=0,ask<bid,gap!=ask-bid,loss<0,loss>=1,*mismatches)
         for label,query,expected in (("observed",z3.BoolVal(True),"SAT"),
-             ("nonpositive_or_inverted",z3.Or(bid<=0,ask<bid),"UNSAT")):
+             ("nonpositive_inverted_or_inconsistent_gap",invalid,"UNSAT")):
             sol=z3.Solver();sol.add(z3.Or(*cases),query)
             results.append(record(c,run,"fx_quote_inventory",source+":"+label,sol,expected,
-                [r["evidence_id"] for r in observations],"bank-published quote scope only, no spread or executable price"))
-    return {"status":"DIAGNOSTIC_Z3" if results and all(r["matched"] for r in results) else "NO_MODEL" if not results else "FAILED",
-            "banks":len(by_source),"checks":results}
+                [r["evidence_id"] for r in observations],"same bank, currency, quote kind and publication instant; indicative bid–ask gap before fees, not an executable price"))
+    verified=bool(results) and all(r["matched"] for r in results)
+    return {"status":"DIAGNOSTIC_Z3" if verified else "NO_MODEL" if not results else "FAILED",
+            "banks":len(by_source),"checks":results,"quoted_gap_observations":diagnostics if verified else []}

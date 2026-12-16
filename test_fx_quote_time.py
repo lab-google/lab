@@ -41,6 +41,11 @@ class FXQuoteTimeTests(unittest.TestCase):
             self.assertEqual(current_actions(c,ids,at),[])
             inv=quote_inventory(c,"fx",[r],record)
             self.assertEqual(inv["status"],"DIAGNOSTIC_Z3")
+            diag,=inv["quoted_gap_observations"]
+            self.assertEqual((diag["currency"],diag["quote_kind"],diag["quoted_gap_twd_per_unit"],diag["quoted_roundtrip_loss_fraction"]),("USD","cash","1","1/32"))
+            inverted=quote_inventory(c,"inverted",[{**r,"ask":"30"}],record)
+            self.assertEqual((inverted["status"],inverted["quoted_gap_observations"]),("FAILED",[]))
+
             self.assertEqual(reload_solver_models(c,"fx")["reloaded"],2)
 
     def test_duplicate_numeric_format_does_not_discard_quote(self):
