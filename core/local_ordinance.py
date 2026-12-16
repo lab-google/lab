@@ -76,11 +76,17 @@ def verified_sections(c, key, doc, sha):
                         (doc,key,sha)).fetchone()
     if not receipt:
         return []
-    metadata = json.loads(receipt[0])
-    sections = list(c.execute("SELECT id,locator,text FROM document_sections WHERE document_id=? ORDER BY locator", (doc,)))
-    if len(sections) != metadata.get("rows") or digest([(loc,text) for _,loc,text in sections]) != metadata.get("section_digest"):
+    try:
+        metadata = json.loads(receipt[0])
+        if not isinstance(metadata, dict) or type(metadata.get("rows")) is not int:
+            return []
+        sections = list(c.execute("SELECT id,locator,text FROM document_sections WHERE document_id=? ORDER BY locator", (doc,)))
+        if len(sections) != metadata["rows"] or digest([(loc,text) for _,loc,text in sections]) != metadata.get("section_digest"):
+            return []
+        decoded = [(doc,sec,loc,text,json.loads(text)) for sec,loc,text in sections]
+        return decoded if all(isinstance(row[-1],dict) for row in decoded) else []
+    except (ValueError, TypeError):
         return []
-    return [(doc,sec,loc,text,json.loads(text)) for sec,loc,text in sections]
 
 
 def cached_issue(c):
@@ -93,6 +99,8 @@ def cached_issue(c):
 
 
 def store(c, key, raw, sha):
+    if digest(raw) != sha:
+        raise ValueError("local ordinance raw checksum mismatch")
     if key == GAZ and sha != ISSUE_SHA:
         raise ValueError("historical gazette checksum mismatch")
     rows = pdf_articles(raw) if key == GAZ else inventory(raw, key)
@@ -128,7 +136,8 @@ def evaluate(c, run, report, record):
         if s.get("status") != "OBSERVED":
             return []
         doc = s.get("document_id")
-        return verified_sections(c, key, doc, s.get("raw_sha256"))
+        rows = verified_sections(c, key, doc, s.get("raw_sha256"))
+        return rows if type(s.get("rows")) is int and s["rows"]==len(rows) else []
     ords, rules, articles = (load(k) for k in (ORD,RULE,GAZ))
     matches = []
     for article in articles:

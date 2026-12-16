@@ -38,3 +38,17 @@ class LocalOrdinanceTest(unittest.TestCase):
         self.assertEqual(printed_article47_lists(text),[["甲","乙","丙"],["丁","戊","己"]])
         for damaged in [text.replace("協助",""),text.replace("三、己。",""),text.replace("一、丁","一、甲")]:
             self.assertIsNone(printed_article47_lists(damaged))
+
+    def test_archive_and_run_receipt_must_describe_same_original(self):
+        from core.db import connect, digest, source
+        from core.local_ordinance import URLS, store, evaluate
+        raw = "序,日期,標題,法規類別\r\n1,113.04.18,桃園市建築管理自治條例,自治條例\r\n".encode()
+        with connect(":memory:") as db:
+            source(db, ORD, URLS[ORD], "local")
+            with self.assertRaisesRegex(ValueError, "raw checksum mismatch"):
+                store(db, ORD, raw, "0"*64)
+            receipt = store(db, ORD, raw, digest(raw))
+            for mismatched in ({"rows": True}, {"rows": 2}, {"raw_sha256": "0"*64}):
+                self.assertEqual(evaluate(db, "r", {ORD:{**receipt, **mismatched}}, None)["ordinance_inventory"], 0)
+            db.execute("UPDATE documents SET metadata='[]'")
+            self.assertEqual(evaluate(db, "r", {ORD:receipt}, None)["ordinance_inventory"], 0)
