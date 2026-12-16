@@ -27,3 +27,14 @@ class LocalOrdinanceTest(unittest.TestCase):
         self.assertEqual(evaluate(db, "r", {ORD:receipt}, None)["ordinance_inventory"], 1)
         db.execute("UPDATE document_sections SET locator='csv-row:3'")
         self.assertEqual(evaluate(db, "r", {ORD:receipt}, None)["ordinance_inventory"], 0)
+
+    def test_article47_requires_two_separately_numbered_lists(self):
+        from core.local_ordinance import printed_article47_lists
+        text=("下列事項本府得委任、委託行政機關、建築師公會或專業技術團體辦理："
+              "一、甲。二、乙。三、丙。"
+              "本府並得就下列事項委託建築師公會或專業技術團體協助辦理："
+              "一、丁。二、戊。三、己。"
+              "第一項委任或委託審查、查驗、核發、移交見證及收費標準之規定，由本府定之。")
+        self.assertEqual(printed_article47_lists(text),[["甲","乙","丙"],["丁","戊","己"]])
+        for damaged in [text.replace("協助",""),text.replace("三、己。",""),text.replace("一、丁","一、甲")]:
+            self.assertIsNone(printed_article47_lists(damaged))

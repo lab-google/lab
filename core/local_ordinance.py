@@ -106,6 +106,22 @@ def store(c, key, raw, sha):
     return {"status":"OBSERVED","rows":len(rows),"document_id":doc,"raw_sha256":sha,"semantic_rules":0}
 
 
+def printed_article47_lists(text):
+    """Recognize the two separately numbered lists in the archived issue only."""
+    normalized = re.sub(r"\s+", "", text)
+    head = "下列事項本府得委任、委託行政機關、建築師公會或專業技術團體辦理："
+    second = "本府並得就下列事項委託建築師公會或專業技術團體協助辦理："
+    tail = "第一項委任或委託審查、查驗、核發、移交見證及收費標準之規定，由本府定之。"
+    if not normalized.startswith(head) or not normalized.endswith(tail) or normalized.count(second)!=1:
+        return None
+    groups = normalized[len(head):-len(tail)].split(second)
+    lists = [re.fullmatch(r"一、([^。]+)。二、([^。]+)。三、([^。]+)。", group) for group in groups]
+    if any(not group for group in lists):
+        return None
+    categories = [list(group.groups()) for group in lists]
+    return categories if len(set(sum(categories, [])))==6 else None
+
+
 def evaluate(c, run, report, record):
     def load(key):
         s = report.get(key,{})
@@ -120,10 +136,26 @@ def evaluate(c, run, report, record):
         same = [r for r in ords if (r[-1]["標題"],r[-1]["listed_date"]) == (a["title"],a["order_date"])]
         if len(same)==1:
             matches.append((same[0],article))
-    checks = []
+    checks = []; printed_lists = None
     for listing, article in matches:
         a = article[-1]
         wording = re.sub(r"\s+","",a["printed_body"])
+        if a["article"] == 47:
+            groups = printed_article47_lists(a["printed_body"])
+            if groups:
+                ids = [evidence(c,doc,loc,text,sec) for doc,sec,loc,text,_ in (listing,article)]
+                item, paragraph = z3.Ints("printed_item printed_paragraph")
+                terms = z3.Or(*(z3.And(item==j,paragraph==j//3+1) for j in range(6)))
+                wrong = z3.Or(*(z3.And(item==j,paragraph!=j//3+1) for j in range(6)))
+                extra = []
+                for label, clause, expected in (("printed_lists",z3.BoolVal(True),"SAT"),("wrong_paragraph",wrong,"UNSAT")):
+                    solver = z3.Solver()
+                    solver.add(terms,clause)
+                    extra.append(record(c,run,"taoyuan_urban_ordinance_article47",label,solver,expected,ids,SCOPE))
+                checks.extend(extra)
+                if all(x["matched"] for x in extra):
+                    printed_lists = {"first_paragraph":groups[0],"assistance_paragraph":groups[1]}
+            continue
         if a["article"] != 15 or wording.count("公開展覽三十日") != 1:
             continue
         ids = [evidence(c,doc,loc,text,sec) for doc,sec,loc,text,_ in (listing,article)]
@@ -135,4 +167,4 @@ def evaluate(c, run, report, record):
     return {"status":"DIAGNOSTIC_Z3" if checks and all(x["matched"] for x in checks) else
             ("FAILED" if checks else ("INVENTORY_ONLY" if ords or rules else "SOURCE_UNAVAILABLE")),
             "ordinance_inventory":len(ords),"rule_inventory":len(rules),"gazette_articles":len(articles),
-            "independently_matched_articles":len(matches),"checks":checks,"scope":SCOPE}
+            "independently_matched_articles":len(matches),"article47_printed_lists":printed_lists,"checks":checks,"scope":SCOPE}
