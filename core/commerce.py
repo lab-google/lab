@@ -29,7 +29,7 @@ def product_rows(obj,uid,today):
     title=obj.get("title")
     if not isinstance(title,str) or not title or not isinstance(obj.get("stores"),list):raise ValueError("product title/stores")
     rows={}
-    for item in obj["stores"]:
+    for raw_index,item in enumerate(obj["stores"]):
         if not isinstance(item,dict) or item.get("inStock") is not True:continue
         try:
             dt=date.fromisoformat(item["dataDate"]);p=item["price"];store=item["store"];url=item["storeUrl"];host=urlsplit(url).hostname
@@ -38,20 +38,22 @@ def product_rows(obj,uid,today):
         except (KeyError,ValueError,TypeError):continue
         key=(store,host,dt.isoformat())
         r={"product_id":uid,"title":title,"product_url":obj["productUrl"],"store":store,"store_url":url,
-           "store_host":host,"price_twd":p,"date":dt.isoformat(),"in_stock_observed":True,"source":"bijia.tw"}
-        if key in rows and rows[key]["price_twd"]!=p:raise ValueError("conflicting store price")
+           "store_host":host,"price_twd":p,"date":dt.isoformat(),"in_stock_observed":True,"source":"bijia.tw","raw_store_index":raw_index}
+        if key in rows:
+            if rows[key]["price_twd"]!=p or rows[key]["store_url"]!=url:raise ValueError("conflicting store price or listing")
+            continue
         rows[key]=r
     return list(rows.values())
 
 def collect(c,run,fetch,today=None,limit=12):
     today=today or datetime.now(ZoneInfo("Asia/Taipei")).date()
     if not 1<=limit<=20:raise ValueError("commerce collection bound")
-    errors=[];products=0;observations=0;checks=[];groups=0
+    errors=[];products=0;observations=0;checks=[];groups=0;comparisons=[];empty_products=0
     try:
         raw,h=fetch(TRENDING);obj=json.loads(raw)
         ids=ids_from_list(obj,limit)
         source(c,"commerce:trending",TRENDING,"commerce")
-        doc,new=document(c,"commerce:trending","listing",h,h,{"attribution":DOCS})
+        doc,new=document(c,"commerce:trending","listing",h,h,{"attribution":DOCS,"source_url":TRENDING})
         if new:
             for i,item in enumerate(obj["items"]):section(c,doc,str(i),canonical(item))
     except Exception as e:
@@ -63,12 +65,18 @@ def collect(c,run,fetch,today=None,limit=12):
             time.sleep(1)
             raw,h=fetch(url);obj=json.loads(raw)
             rows=product_rows(obj,uid,today)
-            if not rows:continue
             source(c,sid,url,"commerce")
-            doc,new=document(c,sid,"prices",h,h,{"attribution":DOCS,"product_url":obj["productUrl"]})
+            # Raw bytes may be unchanged while the 7-day eligibility window
+            # changes. Version the selected source rows as well as the raw hash.
+            doc,new=document(c,sid,"prices",{"raw_sha256":h,"parser":"retail-raw-index-v2","rows":rows},h,
+                             {"attribution":DOCS,"product_url":obj["productUrl"],"source_url":url,"locator_scheme":"json-stores-index-v1"})
+            if not rows:
+                empty_products+=1
+                source(c,sid,url,"commerce","NO_ELIGIBLE_OBSERVATIONS")
+                continue
             products+=1;observations+=len(rows);bydate={}
-            for i,row in enumerate(rows):
-                loc=str(i);text=canonical(row)
+            for row in rows:
+                loc="stores:"+str(row["raw_store_index"]);text=canonical(row)
                 sec=section(c,doc,loc,text) if new else c.execute("SELECT id FROM document_sections WHERE document_id=? AND locator=?",(doc,loc)).fetchone()[0]
                 ev=evidence(c,doc,loc,text,sec)
                 bydate.setdefault(row["date"],[]).append((row,ev))
@@ -82,6 +90,18 @@ def collect(c,run,fetch,today=None,limit=12):
                             O("eq",V("spread"),N(s["price_twd"]-r["price_twd"]))))
                 # Cap at 512 options (decision IR arity), explicitly report truncation.
                 if not options:continue
+                # Select the largest observed difference between DISTINCT hosts.
+                # Store exact witnesses, including ties, without inferring resale.
+                best=max(s["price_twd"]-r["price_twd"] for r,_ in entries for s,_ in entries if r["store_host"]!=s["store_host"])
+                witnesses=[{"lower_store":r["store"],"higher_store":s["store"],
+                    "lower_price_twd":r["price_twd"],"higher_price_twd":s["price_twd"],
+                    "lower_url":r["store_url"],"higher_url":s["store_url"],
+                    "lower_evidence":e1,"higher_evidence":e2}
+                    for r,e1 in entries for s,e2 in entries
+                    if r["store_host"]!=s["store_host"] and s["price_twd"]-r["price_twd"]==best]
+                comparisons.append({"product_id":uid,"title":entries[0][0]["title"],"date":dt,
+                    "gross_observed_savings_twd":best,"break_even_additional_cost_twd":best,
+                    "witnesses":witnesses,"scope":"historical retail benchmark, not resale revenue"})
                 groups+=1
                 for offset in range(0,len(options),512):
                     ir=profit_ir(variables={"purchase_quote":"int","benchmark_quote":"int","spread":"real","additional_cost":"real"},
@@ -97,7 +117,10 @@ def collect(c,run,fetch,today=None,limit=12):
             if status in (403,429):break
     result={"status":"DIAGNOSTIC_Z3" if checks and all(x["matched"] for x in checks) else "FAILED",
        "products_discovered":len(ids),"products_observed":products,"merchant_observations":observations,"same_date_groups":groups,
-       "checks":checks,"errors":errors,"attribution":DOCS,"scope":"quoted retail comparison, cost reduction only; retail ask is never executable resale price",
+       "checks":checks,"errors":errors,"empty_products":empty_products,"attribution":DOCS,
+       "top_observed_savings":sorted((x for x in comparisons if x["gross_observed_savings_twd"]>0),
+            key=lambda x:(-x["gross_observed_savings_twd"],x["product_id"],x["date"]))[:20],
+       "scope":"quoted retail comparison, cost reduction only; retail ask is never executable resale price",
        "missing":"verified SKU, current checkout/stock, all costs, actual buyer or executable resale bid"}
     task(c,run,"commerce_research",result["status"],result)
     return result
