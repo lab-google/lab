@@ -28,16 +28,26 @@ def inventory(raw, key):
         text = raw.decode("utf-8-sig")
     except UnicodeDecodeError:
         text = raw.decode("cp950")
-    rows = csv.DictReader(StringIO(text))
-    if rows.fieldnames != ["序", "日期", "標題", "法規類別"]:
-        raise ValueError("unknown local ordinance inventory")
-    out = []
-    for i, row in enumerate(rows, 2):
+    rows = csv.DictReader(StringIO(text), strict=True)
+    try:
+        if rows.fieldnames != ["序", "日期", "標題", "法規類別"]:
+            raise ValueError("unknown local ordinance inventory")
+        parsed = list(rows)
+    except csv.Error as exc:
+        raise ValueError("unknown local ordinance inventory") from exc
+    out, serials = [], set()
+    for i, row in enumerate(parsed, 2):
         if None in row or any(v is None for v in row.values()):
             raise ValueError("unknown local ordinance inventory")
+        serial = row["序"].strip()
+        if not re.fullmatch(r"[1-9][0-9]{0,8}", serial) or serial in serials or not row["標題"].strip():
+            raise ValueError("unknown local ordinance inventory")
+        serials.add(serial)
         if row["法規類別"] != {ORD:"自治條例", RULE:"自治規則"}[key]:
             raise ValueError("unknown local ordinance inventory")
         if not (m := re.fullmatch(r"([0-9]{2,3})\.([0-9]{2})\.([0-9]{2})", row["日期"])):
+            raise ValueError("unknown local ordinance inventory")
+        if int(m[1]) == 0:
             raise ValueError("unknown local ordinance inventory")
         day = date(int(m[1])+1911, int(m[2]), int(m[3]))
         out.append((f"csv-row:{i}", {**row, "listed_date": str(day)}))

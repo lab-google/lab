@@ -52,3 +52,17 @@ class LocalOrdinanceTest(unittest.TestCase):
                 self.assertEqual(evaluate(db, "r", {ORD:{**receipt, **mismatched}}, None)["ordinance_inventory"], 0)
             db.execute("UPDATE documents SET metadata='[]'")
             self.assertEqual(evaluate(db, "r", {ORD:receipt}, None)["ordinance_inventory"], 0)
+
+    def test_official_catalog_rows_require_unique_source_ordinals_and_titles(self):
+        header = "序,日期,標題,法規類別\n"
+        row = "1,113.04.18,條文甲,自治條例\n"
+        for tail in ("1,113.04.19,條文乙,自治條例\n",
+                     "2,113.04.19,　,自治條例\n",
+                     "0,113.04.19,條文乙,自治條例\n",
+                     "2,00.04.19,條文乙,自治條例\n",
+                     '2,113.04.19,"未封閉,自治條例\n'):
+            with self.subTest(tail=tail):
+                with self.assertRaisesRegex(ValueError, "unknown local ordinance inventory"):
+                    inventory((header + row + tail).encode(), ORD)
+        good = inventory((header + row + "5,113.04.19,條文乙,自治條例\n").encode(), ORD)
+        self.assertEqual([loc for loc, _ in good], ["csv-row:2", "csv-row:3"])
