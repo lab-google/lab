@@ -66,5 +66,14 @@ class CorpusEvidenceScope(unittest.TestCase):
             self.assertEqual([r["run"] for r in transition],["1"])
             self.assertEqual(transition[0]["system_to"],"2026-12-02T00:00:00+00:00")
             self.assertEqual([r["run"] for r in history(c,key,known_at="2026-12-02T08:00:01+08:00")],["1","2"])
+            at="2026-12-01T08:00:01+08:00"
+            earlier=history(c,key,known_at=at,article="第 1 條")
+            self.assertEqual([a["text"] for a in earlier[0]["article"]["sections"]],["版本1"])
+            now=history(c,key,article="第 1 條")
+            self.assertEqual([a["text"] for a in now[1]["article"]["sections"]],["版本2"])
+            self.assertEqual(history(c,key,known_at=at,article="第 2 條")[0]["article"]["sections"],[])
+            c.execute("UPDATE law_articles SET section_id=? WHERE document_id=?",
+                      (now[1]["article"]["sections"][0]["section_id"],earlier[0]["document_id"]))
+            self.assertEqual(history(c,key,known_at=at,article="第 1 條")[0]["article"]["sections"],[])
             with self.assertRaisesRegex(ValueError,"explicit UTC offset"):
                 history(c,key,known_at="2026-12-02")

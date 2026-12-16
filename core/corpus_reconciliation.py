@@ -126,13 +126,18 @@ def _instant(value):
         raise ValueError("known-at and observation timestamps require an explicit UTC offset") from exc
 
 
-def history(c, law_id, *, known_at=None):
+def history(c, law_id, *, known_at=None, article=None):
     """Return verified observations known by the chosen system instant.
 
     Legal effective dates are separate. Later ingestion, verification and
     supersession must not leak into a historical reconstruction.
     """
     cutoff = _instant(known_at) if known_at is not None else None
+    if article is not None:
+        if not isinstance(article, str) or not article.strip() or len(article) > 100:
+            raise ValueError("article requires an exact nonempty source label of at most 100 characters")
+        article = article.strip()
+    by_document = {}
     result = []
     for run, doc, h, stamp, status, dh, start, end, meta in c.execute("""
         SELECT o.run_id,o.document_id,o.raw_sha256,o.observed_at,o.listed_status,
@@ -145,9 +150,25 @@ def history(c, law_id, *, known_at=None):
                 continue
             if end is not None and _instant(end) > cutoff:
                 end = None
-        result.append({"run":run,"document_id":doc,"archive_sha256":h,"observed_at":stamp,
+        row={"run":run,"document_id":doc,"archive_sha256":h,"observed_at":stamp,
                        "listed_status":status,"document_sha256":dh,"system_from":start,
-                       "system_to":end,"metadata":json.loads(meta)})
+                       "system_to":end,"metadata":json.loads(meta)}
+        if article is not None:
+            if doc not in by_document:
+                # Never substitute text from the current edition or a different law.
+                by_document[doc] = [
+                    {"section_id": sid, "locator": locator, "text": text}
+                    for sid, locator, text in c.execute("""
+                        SELECT s.id,s.locator,s.text
+                        FROM law_articles a
+                        JOIN document_sections s ON s.id=a.section_id
+                                                AND s.document_id=a.document_id
+                        WHERE a.law_id=? AND a.document_id=? AND a.article_no=?
+                        ORDER BY s.locator,s.id
+                        """, (law_id, doc, article))
+                ]
+            row["article"] = {"label": article, "sections": by_document[doc]}
+        result.append(row)
     if cutoff is not None:
         result.sort(key=lambda r: (_instant(r["observed_at"]), r["run"]))
     return result

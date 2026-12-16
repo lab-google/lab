@@ -32,7 +32,7 @@ def main():
     s=sub.add_parser("evidence");s.add_argument("phrase");s.add_argument("--limit",type=int,default=10)
     g=sub.add_parser("gaps");g.add_argument("--limit",type=int,default=30)
     ge=sub.add_parser("gap-evidence");ge.add_argument("gap_id");ge.add_argument("--limit",type=int,default=20);ge.add_argument("--include-historical",action="store_true")
-    lh=sub.add_parser("law-history");lh.add_argument("law_id");lh.add_argument("--known-at",help="ISO 8601 system cutoff with UTC offset, not legal effective date")
+    lh=sub.add_parser("law-history");lh.add_argument("law_id");lh.add_argument("--known-at",help="ISO 8601 system cutoff with UTC offset, not legal effective date");lh.add_argument("--article",help="exact article label as it appears in the archived source")
     dl=sub.add_parser("decisions");dl.add_argument("--run");dl.add_argument("--domain");dl.add_argument("--limit",type=int,default=50);dl.add_argument("--offset",type=int,default=0)
     dd=sub.add_parser("decision");dd.add_argument("decision_id");dd.add_argument("--evidence-limit",type=int,default=20);dd.add_argument("--evidence-offset",type=int,default=0)
     inv=sub.add_parser("invoice-check");inv.add_argument("--period",required=True)
@@ -69,7 +69,7 @@ def main():
             print(json.dumps(result,ensure_ascii=False,indent=2));return
         if args.cmd=="law-history":
             from core.corpus_reconciliation import history
-            try: result=history(c,args.law_id,known_at=args.known_at)
+            try: result=history(c,args.law_id,known_at=args.known_at,article=args.article)
             except ValueError as exc: p.error(str(exc))
             print(json.dumps(result,ensure_ascii=False,indent=2));return
         if args.cmd=="gaps":
