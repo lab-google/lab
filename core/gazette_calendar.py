@@ -17,7 +17,7 @@ FIELDS = ("MetaId", "Doc_Style_LName", "Doc_Style_SName", "GazetteId", "Title",
           "PubGovName", "Date_Created", "Date_Published", "Comment_Deadline",
           "Comment_Days", "GazetteHTML")
 SCOPE = ("Taipei calendar-date evidence from a daily gazette snapshot; the listed "
-         "deadline day does not imply a time, an effective law, or complete public coverage")
+         "deadline day and signed calendar distance do not imply a cutoff time, business days, an effective law, or complete public coverage")
 
 
 def store(c, raw, sha):
@@ -111,19 +111,21 @@ def evaluate(c, run, report, record, *, as_of=None):
         except ValueError:
             excluded["invalid_or_inconsistent_deadline"] += 1
             continue
-        p, d, query = z3.Ints("official_publication_day listed_deadline_day query_calendar_day")
+        p, d, query, remaining = z3.Ints("official_publication_day listed_deadline_day query_calendar_day signed_days_until_deadline")
+        days_until = (end - cutoff).days
         label = "before_deadline_day" if cutoff < end else ("deadline_day" if cutoff == end else "after_deadline_day")
-        categories = {"before_deadline_day": query < d, "deadline_day": query == d, "after_deadline_day": query > d}
+        categories = {"before_deadline_day": remaining > 0, "deadline_day": remaining == 0, "after_deadline_day": remaining < 0}
+        matches_calendar = z3.And(categories[label], remaining == days_until)
         ev = evidence(c, doc, loc, text, sec)
-        for name, condition, expected in (("stated", categories[label], "SAT"),
-                                          ("opposite", z3.Not(categories[label]), "UNSAT")):
+        for name, condition, expected in (("stated", matches_calendar, "SAT"),
+                                          ("opposite", z3.Not(matches_calendar), "UNSAT")):
             solver = z3.Solver()
             solver.add(p == published.toordinal(), d == end.toordinal(), query == cutoff.toordinal(),
-                       p <= query, d > p, condition)
+                       p <= query, d > p, remaining == d - query, condition)
             checks.append(record(c, run, KEY, f"{id}:{cutoff}:{name}", solver, expected, [ev], SCOPE))
         counts[label] += 1
         notices.append({"meta_id": id, "published": str(published), "listed_deadline": str(end),
-                        "as_of_relation": label, "evidence": ev})
+                        "as_of_relation": label, "signed_calendar_days_until_deadline": days_until, "evidence": ev})
     status = "DIAGNOSTIC_Z3" if checks and all(x["matched"] for x in checks) else (
         "FAILED" if checks else ("INVENTORY_ONLY" if by_day else "NO_MODEL"))
     return {"status": status, "scope": SCOPE, "as_of_date": str(cutoff),
