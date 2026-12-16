@@ -106,3 +106,18 @@ class TWSERunReceiptTest(unittest.TestCase):
         c.execute("DELETE FROM document_sections WHERE document_id=? AND locator='0'",(first,))
         self.assertIsNone(source_document(c,receipts[0]))
         self.assertEqual(source_document(c,receipts[1]),second)
+
+    def test_intraday_movement_is_signed_and_gated_by_proof(self):
+        with tempfile.TemporaryDirectory() as d, connect(Path(d)/"stock.sqlite") as c:
+            observed=TWSEObservationTests().put(c,"stock",[ROW,dict(ROW,Code="1102",ClosingPrice="9.25"),
+                                       dict(ROW,Code="1103",ClosingPrice="10")])
+            options=dict(as_of=date(2026,12,15))
+            result=evaluate(c,"movement",observed,record,latest,**options)
+            rows=result["price_movement"]
+            self.assertEqual([(r["code"],r["close_minus_open"],r["high_minus_low"]) for r in rows],
+                             [("1101","1/2","2"),("1102","-3/4","2"),("1103","0","2")])
+            self.assertTrue(all(r["evidence"] for r in rows))
+            def failed_record(*args):
+                return {**record(*args),"matched":False}
+            failed=evaluate(c,"movement-failed",observed,failed_record,latest,**options)
+            self.assertEqual((failed["status"],failed["price_movement"]),("FAILED",[]))

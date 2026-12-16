@@ -101,23 +101,28 @@ def evaluate(c,run,source_report,record,latest,*,as_of=None):
     if not batch_rows:return {"status":"FAILED","rejections":rejections,
        "latest_observed_trade_date":day.isoformat() if day else None,"checks":[],
        "missing":"complete OHLC with reported trades on the latest observed trade day"}
-    checks=[]
+    checks=[];movement=[]
     for start in range(0,len(batch_rows),100):
         batch=batch_rows[start:start+100]
         selected,volume,trades=z3.Ints("selected_quote published_volume published_trade_count")
-        opened,high,low,closed=z3.Reals("published_open published_high published_low published_close")
+        opened,high,low,closed,body,span=z3.Reals("published_open published_high published_low published_close close_minus_open observed_high_low_span")
         alternatives=[];ev=[]
         for i,(r,sec,loc,raw) in enumerate(batch):
-            alternatives.append(z3.And(selected==i,opened==q(r["open"]),high==q(r["high"]),
+            change=r["close"]-r["open"];width=r["high"]-r["low"]
+            alternatives.append(z3.And(selected==i,body==q(change),span==q(width),opened==q(r["open"]),high==q(r["high"]),
                 low==q(r["low"]),closed==q(r["close"]),volume==r["volume"],trades==r["transactions"]))
-            ev.append(evidence(c,doc,loc,raw,sec))
+            ref=evidence(c,doc,loc,raw,sec)
+            ev.append(ref)
+            movement.append({"code":r["code"],"close_minus_open":str(change),"high_minus_low":str(width),"evidence":ref})
         for name,condition,expected in (
           ("observed_quote",z3.BoolVal(True),"SAT"),
-          ("invalid_ohlc_or_volume",z3.Or(low<=0,opened<low,opened>high,closed<low,closed>high,trades<1,trades>volume),"UNSAT")):
+          ("invalid_ohlc_or_volume",z3.Or(low<=0,opened<low,opened>high,closed<low,closed>high,trades<1,trades>volume,body!=closed-opened,span!=high-low),"UNSAT")):
             s=z3.Solver();s.set(timeout=10000);s.add(z3.Or(*alternatives),condition)
             checks.append(record(c,run,"stock",f"{day}:{start}:{name}",s,expected,ev,
-               "same-day reported trades and OHLC, not current order book or realized returns"))
-    return {"status":"DIAGNOSTIC_Z3" if all(x["matched"] for x in checks) else "FAILED",
+               "same-day reported trades, OHLC, close-minus-open and high-minus-low, not current order book or realized returns"))
+    verified=all(x["matched"] for x in checks)
+    return {"status":"DIAGNOSTIC_Z3" if verified else "FAILED",
+       "price_movement":movement if verified else [],
        "trading_date":day.isoformat(),"freshness":"TODAY" if day==as_of else "HISTORICAL",
        "valid_rows":len(batch_rows),"other_date_rows_excluded":len(rows)-len(batch_rows),
        "rejected_rows":sum(rejections.values()),"rejections":rejections,"checks":checks,
