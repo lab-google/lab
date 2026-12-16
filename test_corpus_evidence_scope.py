@@ -41,3 +41,30 @@ class CorpusEvidenceScope(unittest.TestCase):
             self.assertEqual(out["status"],"MISMATCH")
             self.assertEqual(out["issues"]["document_source_identity_mismatch"],1)
             self.assertEqual(history(c,digest(["law","DEMO1"])),[])
+
+    def test_history_can_reconstruct_knowledge_before_a_later_observation(self):
+        data={"LawName":"測試條文","LawPCode":"A","LawURL":"https://example.org/law",
+              "LawArticles":[{"ArticleNo":"第 1 條","ArticleContent":"版本一"}]}
+        with TemporaryDirectory() as tmp, connect(Path(tmp)/"law.sqlite") as c:
+            source(c,"law","https://example.org","law")
+            key=digest(["law","A"])
+            for i in (1,2):
+                data["LawArticles"][0]["ArticleContent"]=f"版本{i}"
+                raw=json.dumps([data],ensure_ascii=False).encode()
+                laws(c,"law",raw,digest(raw))
+                self.assertEqual(reconcile(c,str(i),"law",raw,digest(raw))["status"],"MATCH")
+                docid=c.execute("SELECT latest_document_id FROM laws WHERE id=?",(key,)).fetchone()[0]
+                c.execute("UPDATE documents SET fetched_at=? WHERE id=?",(f"2026-12-0{i}T00:00:00+00:00",docid))
+                c.execute("UPDATE corpus_observations SET observed_at=? WHERE run_id=?",
+                          (f"2026-12-0{i}T00:00:01+00:00",str(i)))
+            c.execute("UPDATE documents SET system_to='2026-12-02T00:00:00+00:00' WHERE system_to IS NOT NULL")
+            self.assertEqual(history(c,key,known_at="2026-12-01T08:00:00+08:00"),[])
+            old=history(c,key,known_at="2026-12-01T08:00:01+08:00")
+            self.assertEqual([r["run"] for r in old],["1"])
+            self.assertIsNone(old[0]["system_to"])
+            transition=history(c,key,known_at="2026-12-02T08:00:00+08:00")
+            self.assertEqual([r["run"] for r in transition],["1"])
+            self.assertEqual(transition[0]["system_to"],"2026-12-02T00:00:00+00:00")
+            self.assertEqual([r["run"] for r in history(c,key,known_at="2026-12-02T08:00:01+08:00")],["1","2"])
+            with self.assertRaisesRegex(ValueError,"explicit UTC offset"):
+                history(c,key,known_at="2026-12-02")

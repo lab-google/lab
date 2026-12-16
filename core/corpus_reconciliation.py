@@ -5,6 +5,7 @@ is not a legal opinion about effective dates. Missing data is not repeal.
 """
 import gzip,io,json,zipfile,re,hashlib
 from collections import Counter
+from datetime import datetime, timezone
 from core.db import canonical,digest,now,task
 
 DDL="""
@@ -115,9 +116,38 @@ def from_archive(c,run,report,raw_directory):
     task(c,run,"corpus_reconciliation",result["status"],result)
     return result
 
-def history(c,law_id):
-    # Return only observed versions, not fabricated legal effective intervals.
-    return [{"run":run,"document_id":doc,"archive_sha256":h,"observed_at":stamp,"listed_status":status,"document_sha256":dh,"system_from":start,"system_to":end,"metadata":json.loads(meta)}
-            for run,doc,h,stamp,status,dh,start,end,meta in c.execute("""SELECT o.run_id,o.document_id,o.raw_sha256,o.observed_at,o.listed_status,
-            d.sha256,d.fetched_at,d.system_to,d.metadata FROM corpus_observations o JOIN documents d ON d.id=o.document_id
-            WHERE o.law_id=? ORDER BY o.observed_at,o.run_id""",(law_id,))]
+def _instant(value):
+    try:
+        stamp = datetime.fromisoformat(value)
+        if stamp.utcoffset() is None:
+            raise ValueError
+        return stamp.astimezone(timezone.utc)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError("known-at and observation timestamps require an explicit UTC offset") from exc
+
+
+def history(c, law_id, *, known_at=None):
+    """Return verified observations known by the chosen system instant.
+
+    Legal effective dates are separate. Later ingestion, verification and
+    supersession must not leak into a historical reconstruction.
+    """
+    cutoff = _instant(known_at) if known_at is not None else None
+    result = []
+    for run, doc, h, stamp, status, dh, start, end, meta in c.execute("""
+        SELECT o.run_id,o.document_id,o.raw_sha256,o.observed_at,o.listed_status,
+               d.sha256,d.fetched_at,d.system_to,d.metadata
+        FROM corpus_observations o JOIN documents d ON d.id=o.document_id
+        WHERE o.law_id=? ORDER BY o.observed_at,o.run_id
+        """, (law_id,)):
+        if cutoff is not None:
+            if max(_instant(stamp), _instant(start)) > cutoff:
+                continue
+            if end is not None and _instant(end) > cutoff:
+                end = None
+        result.append({"run":run,"document_id":doc,"archive_sha256":h,"observed_at":stamp,
+                       "listed_status":status,"document_sha256":dh,"system_from":start,
+                       "system_to":end,"metadata":json.loads(meta)})
+    if cutoff is not None:
+        result.sort(key=lambda r: (_instant(r["observed_at"]), r["run"]))
+    return result
