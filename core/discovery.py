@@ -5,6 +5,9 @@ from bs4 import BeautifulSoup
 from core.db import canonical,digest,now,source,document,section,task
 from collections import Counter
 
+DISCOVERY_PARSE_FAILURES = {"HTTP_NOT_200", "SIZE_LIMIT", "NOT_STRUCTURED_DATA",
+                            "UNKNOWN_CSV_SCHEMA", "RAGGED_CSV_ROW", "UNKNOWN_SCHEMA"}
+
 TOPICS={"law":r"法規|法律|自治條例|函釋","market":r"成交|行情|報價|交易量","benefit":r"補助|津貼|給付","finance":r"利率|費率|金融|銀行","procurement":r"標案|招標|決標"}
 def official(url):
     try:
@@ -63,24 +66,32 @@ def fetch_discovered(c,run,out,limit=6):
         if len(candidates)>=limit:break
     results=[]
     for sid,url in candidates:
+        http_status, raw_sha256 = None, None
         try:
             with requests.get(url,stream=True,timeout=(5,12),allow_redirects=False,headers={"User-Agent":"LAB public data research/1.0"}) as response:
-                if response.status_code!=200:raise ValueError("HTTP_NOT_200")
+                http_status=response.status_code
+                if http_status!=200:raise ValueError("HTTP_NOT_200")
                 mime=response.headers.get("Content-Type","").lower()
                 raw=bytearray()
                 for part in response.iter_content(65536):
                     raw.extend(part)
                     if len(raw)>5_000_000:raise ValueError("SIZE_LIMIT")
             raw=bytes(raw);h=digest(raw);(out/(h+".gz")).write_bytes(gzip.compress(raw,mtime=0))
+            raw_sha256=h
             text=raw.decode("utf-8-sig")
             if text.lstrip().startswith(("[","{")):
                 obj=json.loads(text)
                 rows=obj if isinstance(obj,list) else next((obj[k] for k in ("data","Data","records","results") if isinstance(obj.get(k),list)),[])
             else:
                 if "html" in mime or text.lstrip().startswith("<"):raise ValueError("NOT_STRUCTURED_DATA")
-                reader=csv.DictReader(io.StringIO(text))
-                if not reader.fieldnames or len(reader.fieldnames)<2:raise ValueError("UNKNOWN_CSV_SCHEMA")
+                reader=csv.DictReader(io.StringIO(text),strict=True)
+                columns=[h.strip() for h in reader.fieldnames or []]
+                if len(columns)<2 or not all(columns) or len(set(columns))!=len(columns):
+                    raise ValueError("UNKNOWN_CSV_SCHEMA")
+                reader.fieldnames=columns
                 rows=list(reader)
+                if any(None in row or any(value is None for value in row.values()) for row in rows):
+                    raise ValueError("RAGGED_CSV_ROW")
             if not rows or not all(isinstance(x,dict) and x for x in rows):raise ValueError("UNKNOWN_SCHEMA")
             # Complete raw snapshot retained. Index at most 1,000 rows per new schema;
             # coverage is explicitly bounded and not a semantic conversion.
@@ -88,10 +99,17 @@ def fetch_discovered(c,run,out,limit=6):
             if new:
                 for i,row in enumerate(rows[:1000]):section(c,doc,str(i),canonical(row))
             c.execute("UPDATE sources SET status='DISCOVERY_PARSED',updated_at=? WHERE id=?",(now(),sid))
-            results.append({"source":sid,"status":"INVENTORY_ONLY","rows":len(rows),"indexed_rows":min(len(rows),1000),"raw_sha256":h})
+            results.append({"source":sid,"status":"INVENTORY_ONLY","http_status":http_status,
+                            "rows":len(rows),"indexed_rows":min(len(rows),1000),
+                            "not_indexed_rows":max(0,len(rows)-1000),"raw_sha256":h})
         except Exception as e:
             c.execute("UPDATE sources SET status='DISCOVERY_FAILED',updated_at=? WHERE id=?",(now(),sid))
-            results.append({"source":sid,"status":"FAILED","error":type(e).__name__})
+            reason = (str(e) if type(e) is ValueError and str(e) in DISCOVERY_PARSE_FAILURES else
+                      "INVALID_ENCODING" if isinstance(e, UnicodeError) else
+                      "INVALID_JSON" if isinstance(e, json.JSONDecodeError) else
+                      "INVALID_CSV" if isinstance(e, csv.Error) else type(e).__name__)
+            results.append({"source":sid,"status":"FAILED","http_status":http_status,
+                            "error":reason,"raw_sha256":raw_sha256})
     summary={"attempted":len(results),"parsed":sum(x["status"]=="INVENTORY_ONLY" for x in results),"results":results,"scope":"structured public data ingestion; unknown schemas require semantic adapter before Z3"}
     task(c,run,"discovered_fetch","INCOMPLETE",summary)
     return summary
