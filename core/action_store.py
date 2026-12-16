@@ -230,11 +230,13 @@ def plan_action_ids(c,run,ids,import_review=True,*,_as_of=None):
         key=row["query_type"]+("_STRICT" if row["strict"] else "_CONDITIONAL")
         counts=outcomes.setdefault(key,{})
         counts[row["status"]]=counts.get(row["status"],0)+1
+    from core.reachability_audit import diagnose
+    reachability_diagnostics=[diagnose(actions,cash,groups,policies) for cash in cash_assets]
     search_scope={"as_of_utc":at.astimezone(timezone.utc).isoformat(),
                   "cash_asset_cap":cash_limit,"cash_assets_omitted":len(all_cash_assets)-len(cash_assets),
                   "requested_horizon":requested_horizon,"horizon":horizon,
                   "max_cash_steps":6,"noncash_steps":2,"solver_timeout_ms":8000,"outcomes":outcomes}
-    result={"search_scope":search_scope,"opportunity_summary":opportunity_summary(c,run),"status":"PARTIAL_Z3" if any(x["status"] in ("SAT","UNSAT") for x in results) else "FAILED",
+    result={"search_scope":search_scope,"reachability_diagnostics":reachability_diagnostics,"opportunity_summary":opportunity_summary(c,run),"status":"PARTIAL_Z3" if any(x["status"] in ("SAT","UNSAT") for x in results) else "FAILED",
             "action_count":len(actions),"input_action_count":len(set(ids)),"expired_or_inactive_actions":len(set(ids))-len(actions),"cash_assets_total":len(all_cash_assets),"cash_assets_searched":len(cash_assets),"horizon":horizon,"invalidated_previous_queries":invalidated,"queries":results,
             "domains":sorted({a.domain for a in actions}),"reviewed_actions":len(proofs),"policy_bindings":len(policies),"missing":"conditional market, physical FX and consumption mappings; verified transfers, legal permissions, settlement terms and other domains remain incomplete"}
     task(c,run,"temporal_planner",result["status"],result)

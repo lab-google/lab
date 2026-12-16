@@ -90,6 +90,49 @@ def inspect_published_pairs(c,run,day,groups,record):
             "paired_rows":len(pairs),"unpaired_rows":single,"direction_counts":counts,"checks":checks}
 
 
+def compare_institutions(c,run,day,groups,record):
+    """Exact published term-band comparisons, not estimated interest payments."""
+    buckets=defaultdict(list)
+    for (kind,mode),rows in groups.items():
+        for row,ref in rows:
+            key=(kind,mode,row["term_start_field"],row["term_end_field"],row["term_label"])
+            buckets[key].append((row,ref))
+    facts=[];models=[]
+    for (kind,mode,lo,hi,label),items in sorted(buckets.items()):
+        if len({r["bank_code"] for r,_ in items})<2:continue
+        low=min(Fraction(r["annual_rate"]) for r,_ in items)
+        high=max(Fraction(r["annual_rate"]) for r,_ in items)
+        def witnesses(value):
+            return [{"bank_code":r["bank_code"],"bank_name":r["bank_name"],"evidence":e}
+                for r,e in sorted(items,key=lambda p:(p[0]["bank_code"],p[1])) if Fraction(r["annual_rate"])==value]
+        facts.append({"observation_date":day,"kind":kind,"rate_mode":mode,"term_label":label,
+            "term_start_field":lo,"term_end_field":hi,"institutions":len({r["bank_code"] for r,_ in items}),
+            "lowest_annual_rate":str(low),"highest_annual_rate":str(high),
+            "annual_rate_gap_percentage_points":str(100*(high-low)),
+            "lowest":witnesses(low),"highest":witnesses(high)})
+        models.append((low,high,items))
+    checks=[]
+    scope="Same dated CBC product, rate mode and exact published term band; not net interest, contract comparability or guaranteed return"
+    for start in range(0,len(models),64):
+        batch=models[start:start+64]
+        selected=z3.Int("term_band")
+        low,high=z3.Reals("lowest_rate highest_rate")
+        terms=z3.Or(*[z3.And(selected==i,low==q(a),high==q(b)) for i,(a,b,_) in enumerate(batch)])
+        wrong=[]
+        for i,(_,_,items) in enumerate(batch):
+            rates=[q(Fraction(r["annual_rate"])) for r,_ in items]
+            wrong.append(z3.And(selected==i,z3.Or(high<low,
+                z3.Not(z3.Or(*[low==r for r in rates])),z3.Not(z3.Or(*[high==r for r in rates])),
+                *[z3.Or(r<low,r>high) for r in rates])))
+        for tag,condition,want in (("observed_range",z3.BoolVal(True),"SAT"),("incorrect_range",z3.Or(*wrong),"UNSAT")):
+            solver=z3.Solver();solver.set(timeout=10000);solver.add(terms,condition)
+            checks.append(record(c,run,"cbc_institution_comparison",f"{day}:{start}:{tag}",solver,want,
+                [ref for _,_,items in batch for _,ref in items],scope))
+    return {"status":("DIAGNOSTIC_Z3" if all(x["matched"] for x in checks) else "FAILED") if checks else "NO_MODEL",
+        "comparable_bands":len(facts),"single_institution_bands":len(buckets)-len(facts),
+        "top_rate_gaps":sorted(facts,key=lambda x:(-Fraction(x["annual_rate_gap_percentage_points"]),x["kind"],x["rate_mode"],x["term_start_field"],x["term_end_field"],x["term_label"]))[:20],
+        "checks":checks,"scope":scope}
+
 def evaluate(c,run,report,record,latest,*,as_of=None):
     if as_of is None:as_of=datetime.now(ZoneInfo("Asia/Taipei")).date()
     if report.get("bank_deposit_cbc",{}).get("status")!="OBSERVED":
@@ -134,8 +177,9 @@ def evaluate(c,run,report,record,latest,*,as_of=None):
                 checked.append(record(c,run,"cbc_term_reference",f"{day}:{kind}:{mode}:{start}:{op}",solver,want,ev,scope))
     overlaps=inspect_overlaps(c,run,day,groups,record)
     pairs=inspect_published_pairs(c,run,day,groups,record)
-    return {"status":"DIAGNOSTIC_Z3" if checked and all(x["matched"] for x in checked+overlaps["checks"]+pairs["checks"]) else "FAILED",
+    institutions=compare_institutions(c,run,day,groups,record)
+    return {"status":"DIAGNOSTIC_Z3" if checked and all(x["matched"] for x in checked+overlaps["checks"]+pairs["checks"]+institutions["checks"]) else "FAILED",
       "observation_date":day,"freshness":"TODAY" if day==as_of.isoformat() else "HISTORICAL",
       "rows_by_kind_and_mode":{":".join(k):len(v) for k,v in sorted(groups.items())},
       "institutions":len({row["bank_code"] for group in groups.values() for row,_ in group}),
-      "checks":checked,"term_overlap":overlaps,"published_mode_comparison":pairs,"missing":"actual account eligibility, exact interest accrual, payout schedule, early withdrawal penalties, fees and tax"}
+      "checks":checked,"term_overlap":overlaps,"published_mode_comparison":pairs,"institution_comparison":institutions,"missing":"actual account eligibility, exact interest accrual, payout schedule, early withdrawal penalties, fees and tax"}
