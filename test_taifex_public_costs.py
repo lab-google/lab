@@ -74,3 +74,23 @@ class TaifexCosts(unittest.TestCase):
             incomplete=evaluate(c,"incomplete",good_receipt,record,latest)
             self.assertEqual(incomplete["sources"][FEES]["status"],"SOURCE_UNAVAILABLE")
             self.assertEqual(incomplete["checks"],[])
+
+    def test_option_triplets_are_exact_same_product_and_date_only(self):
+        from core.taifex_public_costs import FIELDS
+        def row(phase,day,values):
+            return {**MARGINS,"Contract":f"臺指選擇權風險保證金({phase})值","Date":day,
+                    **dict(zip(FIELDS[MARGIN],values))}
+        a=row("A","20261214",("11","13","17"))
+        b=row("B","20261214",("5","6","8"))
+        c=row("C","20261214",("0","0","0"))
+        stale={**c,"Date":"20261213"}
+        out,_,reload=self.run_with_rows([FEE],[a,b,c,stale])
+        margin=out["sources"][MARGIN]
+        self.assertEqual(margin["option_risk_incomplete_triplets"],1)
+        groups=margin["option_risk_comparisons"]
+        self.assertEqual(len(groups),1)
+        self.assertEqual(groups[0]["parameter_differences"]["MaintenanceMargin"],{"a_minus_b":"7","b_minus_c":"6"})
+        self.assertEqual(len(set(groups[0]["evidence_ids"])),3)
+        self.assertEqual(reload["reloaded"],6)
+        out,_,_=self.run_with_rows([FEE],[a,b,stale])
+        self.assertFalse(out["sources"][MARGIN]["option_risk_comparisons"])

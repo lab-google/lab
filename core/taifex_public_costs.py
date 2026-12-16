@@ -45,6 +45,39 @@ def parse(row,key):
     return label,day.isoformat(),category,vals
 
 
+def option_risk_comparisons(c, run, rows, record):
+    """Group complete official parameter triplets; do not infer a customer's margin."""
+    key="taifex_index_margin"
+    groups={}
+    for row in rows:
+        if row["kind"]!="option_risk_parameter":continue
+        match=re.fullmatch(r"(.+?)風險保證金\(([ABC])\)值",row["contract"])
+        if not match:continue
+        groups.setdefault((match[1],row["report_date"]),{})[match[2]]=row
+    results=[];checks=[]
+    incomplete=0
+    for (product,day),members in sorted(groups.items()):
+        if set(members)!={"A","B","C"}:
+            incomplete+=1;continue
+        deps=[members[phase] for phase in "ABC"]
+        references=[row["evidence_id"] for row in deps]
+        solver=z3.Solver();contrasts={};mismatched=[]
+        for field in FIELDS[key]:
+            a,b,c_value=[Fraction(row["published"][field]) for row in deps]
+            va,vb,vc=z3.Reals(" ".join(f"{field}_{phase}" for phase in "ABC"))
+            solver.add(*(var==z3.RealVal(str(value)) for var,value in zip((va,vb,vc),(a,b,c_value))))
+            differences=(a-b,b-c_value)
+            contrasts[field]={"a_minus_b":str(differences[0]),"b_minus_c":str(differences[1])}
+            mismatched.extend((va-vb!=z3.RealVal(str(differences[0])),vb-vc!=z3.RealVal(str(differences[1]))))
+        solver.add(z3.Or(*mismatched))
+        check=record(c,run,"futures",f"{key}:option_triplet:{product}:{day}",solver,"UNSAT",references,
+                     "same-product same-date official A/B/C parameter differences only; not customer margin")
+        checks.append(check)
+        if check["matched"]:
+            results.append({"product":product,"report_date":day,"parameter_differences":contrasts,
+                            "evidence_ids":references})
+    return results,incomplete,checks
+
 def evaluate(c,run,report,record,latest):
     by_source={};all_checks=[]
     for key,fields in FIELDS.items():
@@ -96,6 +129,11 @@ def evaluate(c,run,report,record,latest):
                 solver.add(z3.Or(q[0]<0,q[1]<0,q[2]<0,q[3]<0,q[3]>1))
                 description="separate exchange components and published tax fraction; no customer fee or tax base"
             checks.append(record(c,run,"futures",key+":"+loc,solver,"UNSAT",[ev],description))
+        if key=="taifex_index_margin":
+            groups,incomplete,group_checks=option_risk_comparisons(c,run,output["normalized_rows"],record)
+            output["option_risk_comparisons"]=groups
+            output["option_risk_incomplete_triplets"]=incomplete
+            checks+=group_checks
         output["ambiguous_identities"]=len(ambiguous)
         output["checks"]=len(checks)
         output["status"]="DIAGNOSTIC_Z3" if checks and all(x["matched"] for x in checks) and not ambiguous and not output["malformed_rows"] else "FAILED"
