@@ -74,3 +74,32 @@ class VatThresholdTest(TestCase):
             source(c,LAW,URLS[LAW],LAW)
             report[LAW]=store(c,LAW,law,digest(law))
             self.assertEqual(evaluate(c,"modified",report,record),{"status":"SOURCE_INCOMPLETE","checks":[]})
+
+    def test_promulgated_gazette_must_match_primary_and_copy_disagreement_is_retained(self):
+        from unittest.mock import patch
+        from core.vat_threshold import GAZETTE
+        body=BODY.replace("裝潢業等","裝潢業及廣告業等")
+        law=("<table class='tab-edit'><tr><th>法規名稱：</th><td>小規模營業人營業稅起徵點</td></tr>"
+             "<tr><th>修正日期：</th><td>民國113年12月12日</td></tr>"
+             "<tr><th>發文字號：</th><td>"+ORDER+"令</td></tr></table>"
+             "<div class='law-content-render'>"+body+"</div>").encode()
+        copy=("<p>中華民國113年12月12日"+ORDER+"令"+body.replace("廣告業","告業")+"</p>").encode()
+        gaz="行政院公報第030卷第233期20241212財政經濟篇財政部令中華民國113年12月12日"+ORDER+"小規模營業人營業稅起徵點修正規定"+body+"≧"
+        with TemporaryDirectory() as tmp, connect(Path(tmp)/"test.sqlite") as c:
+            for key in (LAW,COPY,GAZETTE):
+                source(c,key,URLS[key],key)
+            report={LAW:store(c,LAW,law,digest(law)),COPY:store(c,COPY,copy,digest(copy))}
+            raw=b"%PDF-placeholder"
+            with patch("core.vat_threshold._gazette_text",return_value=gaz):
+                report[GAZETTE]=store(c,GAZETTE,raw,digest(raw))
+            answer=evaluate(c,"gaz-valid",report,record,as_of="2025-01-01")
+            self.assertEqual(answer["status"],"DIAGNOSTIC_Z3")
+            self.assertEqual(answer["secondary_copy_conflicting_fields"],["group_3_industries"])
+            self.assertEqual(len(answer["comparison_evidence"]),3)
+            self.assertEqual(len(answer["checks"]),5)
+            wrong=b"%PDF-distinct"
+            with patch("core.vat_threshold._gazette_text",return_value=gaz.replace("廣告業","告業")):
+                report[GAZETTE]=store(c,GAZETTE,wrong,digest(wrong))
+            answer=evaluate(c,"gaz-wrong",report,record,as_of="2025-01-01")
+            self.assertEqual(answer["status"],"SOURCE_CONFLICT")
+            self.assertEqual(answer["checks"],[])

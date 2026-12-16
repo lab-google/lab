@@ -1,6 +1,7 @@
 """Cross-check the published small-business VAT threshold arithmetic only."""
 from datetime import date, datetime
 import json
+from io import BytesIO
 import re
 from zoneinfo import ZoneInfo
 
@@ -11,32 +12,54 @@ from core.db import canonical, digest, document, evidence, section
 
 LAW = "mof_vat_threshold_order"
 COPY = "mof_vat_threshold_etax"
+GAZETTE = "mof_vat_threshold_gazette"
 URLS = {LAW: "https://law-out.mof.gov.tw/LawContent.aspx?id=FL006090&media=print",
-        COPY: "https://www.etax.nat.gov.tw/etwmain/tax-info/network-transaction-taxtation-area/regulation"}
+        COPY: "https://www.etax.nat.gov.tw/etwmain/tax-info/network-transaction-taxtation-area/regulation",
+        GAZETTE: "https://gazette.nat.gov.tw/EG_FileManager/eguploadpub/eg030233/ch04/type1/gov30/num8/Eg.pdf"}
 ORDER = "台財稅字第11304677940號"
 PARSER_VERSION = 3
 SCOPE = ("Historical MOF order and exact monthly threshold arithmetic for its two specified categories; "
          "not individual tax liability, registration advice, effective amendments, or a profit model")
 
 
+def _gazette_text(raw):
+    from pypdf import PdfReader
+    if not raw.startswith(b"%PDF-") or len(raw) > 2_000_000:
+        raise ValueError("unverified VAT gazette PDF")
+    try:
+        reader = PdfReader(BytesIO(raw), strict=True)
+        if reader.is_encrypted or len(reader.pages) != 1:
+            raise ValueError("unverified VAT gazette PDF")
+        return reader.pages[0].extract_text()
+    except Exception as exc:
+        raise ValueError("unverified VAT gazette PDF") from exc
+
+
 def parse(raw, key):
-    page = BeautifulSoup(raw, "html.parser")
     compact = lambda text: re.sub(r"\s+","",text)
-    if key == LAW:
-        headers = {compact(r.th.get_text()): compact(r.td.get_text()) for r in page.select("table.tab-edit tr") if r.th and r.td}
-        issued = headers.get("修正日期：")
-        if (headers.get("發文字號：") != ORDER+"令" or issued != "民國113年12月12日"
-                or not headers.get("法規名稱：","").startswith("小規模營業人營業稅起徵點")):
-            raise ValueError("unverified VAT order")
-        blocks = page.select(".law-content-render")
-    elif key == COPY:
-        blocks = [p for p in page.find_all("p") if ORDER in compact(p.get_text())
-                  and "中華民國113年12月12日"+ORDER+"令" in compact(p.get_text())]
+    if key == GAZETTE:
+        text = compact(_gazette_text(raw))
+        if ("行政院公報第030卷第233期20241212財政經濟篇" not in text or
+                "財政部令中華民國113年12月12日"+ORDER not in text or
+                "小規模營業人營業稅起徵點修正規定" not in text or "≧" not in text):
+            raise ValueError("unverified VAT gazette edition")
     else:
-        raise ValueError("unverified VAT order")
-    if len(blocks) != 1:
-        raise ValueError("unverified VAT order")
-    text = compact(blocks[0].get_text())
+        page = BeautifulSoup(raw, "html.parser")
+        if key == LAW:
+            headers = {compact(r.th.get_text()): compact(r.td.get_text()) for r in page.select("table.tab-edit tr") if r.th and r.td}
+            issued = headers.get("修正日期：")
+            if (headers.get("發文字號：") != ORDER+"令" or issued != "民國113年12月12日"
+                    or not headers.get("法規名稱：","").startswith("小規模營業人營業稅起徵點")):
+                raise ValueError("unverified VAT order")
+            blocks = page.select(".law-content-render")
+        elif key == COPY:
+            blocks = [p for p in page.find_all("p") if ORDER in compact(p.get_text())
+                      and "中華民國113年12月12日"+ORDER+"令" in compact(p.get_text())]
+        else:
+            raise ValueError("unverified VAT order")
+        if len(blocks) != 1:
+            raise ValueError("unverified VAT order")
+        text = compact(blocks[0].get_text())
     pair = re.search(r"二、(買賣業.*?)起徵點為每月銷售額新[臺台]幣(10|十)萬元。三、(裝潢業.*?)起徵點為每月銷售額新[臺台]幣(5|五)萬元。四、",text)
     mix = re.search(r"四、(營業人如兼營前二點所列業別.*?百分比合計數達百分之一百者，應予課徵.*?)五、",text)
     eff = re.search(r"五、本令自中華民國(?:114年1月1日|一百十四年一月一日)生效。",text)
@@ -71,7 +94,8 @@ def store(c, key, raw, sha):
 def evaluate(c, run, report, record, *, as_of=None):
     fields = ("order","order_date","effective_from","group_2_ntd","group_3_ntd","mixed_inclusive","group_2_industries","group_3_industries")
     rows = []
-    for key in URLS:
+    gazette_available=report.get(GAZETTE,{}).get("status")=="OBSERVED"
+    for key in (LAW,COPY,GAZETTE) if gazette_available else (LAW,COPY):
         item=report.get(key,{})
         if item.get("status") != "OBSERVED":
             return {"status":"SOURCE_UNAVAILABLE","checks":[]}
@@ -91,17 +115,28 @@ def evaluate(c, run, report, record, *, as_of=None):
         except (TypeError,ValueError):
             return {"status":"SOURCE_INCOMPLETE","checks":[]}
         rows.append((doc,sec,loc,text,parsed))
-    one,two=(r[-1] for r in rows)
+    one,two=(r[-1] for r in rows[:2])
     if any(k not in one or k not in two for k in fields):
         return {"status":"SOURCE_UNAVAILABLE","checks":[]}
     conflicts=[k for k in fields if one[k]!=two[k]]
-    if conflicts:
+    comparisons={}
+    if gazette_available:
+        original=rows[2][-1]
+        original_conflicts=[k for k in fields if k not in original or one[k]!=original[k]]
+        if original_conflicts:
+            refs=[evidence(c,doc,loc,text,sec) for doc,sec,loc,text,_ in rows]
+            return {"status":"SOURCE_CONFLICT","conflicting_fields":original_conflicts,
+                    "comparison":"ministry_order_vs_promulgated_gazette","evidence":refs,"checks":[]}
+        comparisons={"authority_pair":"ministry_order_and_promulgated_gazette",
+                     "secondary_copy_conflicting_fields":conflicts}
+    elif conflicts:
         refs=[evidence(c,doc,loc,text,sec) for doc,sec,loc,text,_ in rows]
         return {"status":"SOURCE_CONFLICT","conflicting_fields":conflicts,"evidence":refs,"checks":[]}
     day=date.fromisoformat(as_of) if as_of else datetime.now(ZoneInfo("Asia/Taipei")).date()
     if day<date.fromisoformat(one["effective_from"]):
         return {"status":"BEFORE_EFFECTIVE_DATE","checks":[]}
     refs=[evidence(c,doc,loc,text,sec) for doc,sec,loc,text,_ in rows]
+    proof_refs=[refs[0],refs[2]] if gazette_available else refs
     a,b=z3.Reals("monthly_group_two_ntd monthly_group_three_ntd")
     x,y=one["group_2_ntd"],one["group_3_ntd"]
     ratio=a/x+b/y
@@ -116,6 +151,7 @@ def evaluate(c, run, report, record, *, as_of=None):
         ("one_ntd_under_exact_boundary",(a==x//2-1,b==y//2,ratio>=1),"UNSAT")):
         s=z3.Solver()
         s.add(a>=0,b>=0,*conditions)
-        checks.append(record(c,run,LAW,label,s,expected,refs,SCOPE))
+        checks.append(record(c,run,LAW,label,s,expected,proof_refs,SCOPE))
     return {"status":"DIAGNOSTIC_Z3" if all(k["matched"] for k in checks) else "FAILED",
-            **{k:one[k] for k in fields},"as_of":str(day),"checks":checks,"scope":SCOPE}
+            **{k:one[k] for k in fields},**comparisons,"as_of":str(day),"checks":checks,"scope":SCOPE,
+            **({"comparison_evidence":refs} if gazette_available else {})}
