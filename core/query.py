@@ -2,6 +2,7 @@
 No trading, claims, payments or state-changing external operations.
 """
 import argparse,json,sqlite3
+from datetime import datetime,timezone
 from pathlib import Path
 from fractions import Fraction as F
 from core.action_store import load,current_actions,group_context
@@ -13,14 +14,16 @@ def readonly(path):
     p=Path(path).resolve()
     c=sqlite3.connect(p.as_uri()+"?mode=ro",uri=True);return c
 
-def universe(c,run=None):
+def universe(c,run=None,*,at=None):
     if run is None:
-        row=c.execute("""SELECT r.run_id FROM run_action_set r JOIN tasks t ON t.run_id=r.run_id
-           WHERE t.kind='temporal_planner' ORDER BY t.created_at DESC LIMIT 1""").fetchone()
+        # The latest completed planner may have no eligible inputs. Its task,
+        # not a surviving row from a previous run, is the source of truth.
+        row=c.execute("""SELECT run_id FROM tasks WHERE kind='temporal_planner'
+           ORDER BY created_at DESC,id DESC LIMIT 1""").fetchone()
         if not row:return None,[]
         run=row[0]
     ids=[x[0] for x in c.execute("SELECT action_id FROM run_action_set WHERE run_id=? ORDER BY action_id",(run,))]
-    return run,current_actions(c,ids)
+    return run,current_actions(c,ids,at)
 
 def main():
     p=argparse.ArgumentParser();p.add_argument("--db",default="state/lab.sqlite")
@@ -45,8 +48,9 @@ def main():
             if not 1<=args.limit<=100:raise ValueError("gap limit")
             rows=c.execute("SELECT id,domain,description,status,last_seen FROM research_gaps ORDER BY last_seen DESC,id LIMIT ?",(args.limit,)).fetchall()
             print(json.dumps([{"id":r[0],"domain":r[1],"description":r[2],"status":r[3],"last_seen":r[4],"candidate_count":c.execute("SELECT count(*) FROM gap_candidates WHERE gap_id=?",(r[0],)).fetchone()[0]} for r in rows],ensure_ascii=False,indent=2));return
-        run,actions=universe(c,args.run)
-        actions,policies,proofs=resolve(c,actions)
+        at=datetime.now(timezone.utc)
+        run,actions=universe(c,args.run,at=at)
+        actions,policies,proofs=resolve(c,actions,at=at)
         if args.cmd=="status":
             result={"run":run,"actions":len(actions),"reviewed":len(proofs),"domains":sorted({x.domain for x in actions}),"resources":sorted({k for x in actions for d in (x.inputs,x.outputs,x.fixed_inputs,x.fixed_outputs,x.computed_inputs,x.computed_outputs) for k in d})}
         else:
@@ -73,6 +77,7 @@ def main():
                             min_gain=F(args.minimum_gain),policies=policies,policy_facts=typed,target=target,max_spend=F(args.max_spend) if target else None,**groups)
             result.pop("model",None)
             result.update(run=run,reviewed_action_count=len(proofs),scope="conditional or reviewed bounded model, not an executed transaction")
+        result["evidence_as_of_utc"]=at.isoformat()
         print(json.dumps(result,ensure_ascii=False,indent=2,default=str))
     finally:c.close()
 if __name__=="__main__":main()
