@@ -93,7 +93,7 @@ def failure_info(exc):
     if response is not None:out["http_status"]=response.status_code
     if isinstance(exc,ValueError):
         # Only parser errors with an explicitly known public-facing message.
-        if str(exc) in {"no quote date","no deposit rows","conflicting rates","invalid rate","unknown observation schema","insufficient text","unknown law schema","unexpected archive","invalid gazette XML","unknown gazette schema","unknown local ordinance inventory","unknown Taoyuan gazette PDF","historical gazette checksum mismatch","unverified VAT order"}:
+        if str(exc) in {"no quote date","no deposit rows","conflicting rates","invalid rate","unknown observation schema","insufficient text","unknown law schema","official law snapshot coverage dropped sharply","unexpected archive","invalid gazette XML","unknown gazette schema","unknown local ordinance inventory","unknown Taoyuan gazette PDF","historical gazette checksum mismatch","unverified VAT order"}:
             out["parser_reason"]=str(exc)
     return out
 
@@ -108,14 +108,23 @@ def decode_json(raw):
 def laws(c,kind,raw,h):
     obj=decode_json(raw);rows=obj if isinstance(obj,list) else obj.get("Laws",obj.get("laws",[]))
     if not isinstance(rows,list) or not rows:raise ValueError("unknown law schema")
-    articles=changed=empty=0;seen=set()
+    # The API returns a complete catalogue, not a page. A syntactically valid
+    # partial response is not evidence that most previously listed laws vanished.
+    identities={}
     for law in rows:
-        name=law.get("LawName");url=law.get("LawURL")
-        code=law.get("LawPCode") or law.get("PCode") or url
+        name=law.get("LawName")
+        code=law.get("LawPCode") or law.get("PCode") or law.get("LawURL")
         if not name or not code:raise ValueError("law without identifier")
-        id=digest([kind,code])
-        if id in seen:raise ValueError("duplicate law")
-        seen.add(id)
+        key=digest([kind,code])
+        if key in identities:raise ValueError("duplicate law")
+        identities[key]=law
+    previous={r[0] for r in c.execute(
+        "SELECT id FROM laws WHERE kind=? AND status='LISTED'",(kind,))}
+    if len(previous)>=20 and 10*len(previous.intersection(identities))<9*len(previous):
+        raise ValueError("official law snapshot coverage dropped sharply")
+    articles=changed=empty=0
+    for id,law in identities.items():
+        name=law.get("LawName");url=law.get("LawURL")
         doc,new=document(c,kind,id,law,h,{"law_name":name,"source_url":url,"source_modified":law.get("LawModifiedDate")})
         status="REPEALED_OR_UNKNOWN" if law.get("LawAbandonNote") else "LISTED"
         c.execute("INSERT INTO laws VALUES(?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,url=excluded.url,latest_document_id=excluded.latest_document_id,last_seen=excluded.last_seen,status=excluded.status",(id,kind,name,url or URLS[kind],doc,now(),status))
@@ -131,7 +140,7 @@ def laws(c,kind,raw,h):
         changed+=new
     # Missing is not proof of repeal. Preserve the previous version and flag.
     for (id,) in c.execute("SELECT id FROM laws WHERE kind=?",(kind,)).fetchall():
-        if id not in seen:c.execute("UPDATE laws SET status='NOT_SEEN' WHERE id=?",(id,))
+        if id not in identities:c.execute("UPDATE laws SET status='NOT_SEEN' WHERE id=?",(id,))
     return {"status":"IMPORTED","laws":len(rows),"articles":articles,"empty_sections":empty,"new_versions":changed,"raw_sha256":h,"semantic_rules":0}
 
 def index(c,key,raw,h):
