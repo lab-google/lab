@@ -26,7 +26,7 @@ class AgriTraceTest(unittest.TestCase):
                 self.assertEqual(p["status"],"DIAGNOSTIC_Z3")
                 self.assertTrue(all(x["matched"] and not x["executable_profit"] for x in p["checks"]))
             with connect(db) as c:
-                self.assertEqual(reload_solver_models(c,"run")["reloaded"],2)
+                self.assertEqual(reload_solver_models(c,"run")["reloaded"],4)
 
     def test_market_comparison_never_combines_day_or_trace(self):
         rows=[row("pair"),row("pair",市場代號="105",交易金額_元="15"),
@@ -50,7 +50,7 @@ class AgriTraceTest(unittest.TestCase):
     def test_failed_verification_must_fail_domain_and_withhold_ranking(self):
         rows=[row("pair"),row("pair",市場代號="105",交易金額_元="15")]
         raw=json.dumps(rows,ensure_ascii=False).encode()
-        for failed_key in (KEY,"commodity_trace_market_range"):
+        for failed_key in (KEY,"commodity_trace_market_range","commodity_trace_weighted_market"):
             def failed_proof(c,run,key,*args):
                 p=record(c,run,key,*args)
                 if key==failed_key:
@@ -64,6 +64,7 @@ class AgriTraceTest(unittest.TestCase):
                     self.assertEqual(p["market_comparison"]["status"],expected_range)
                     self.assertEqual(p["status"],"FAILED")
                     self.assertEqual(p["market_comparison"]["top_historical_spreads"],[])
+                    self.assertEqual(p["weighted_market_observations"]["reports"],[])
 
     def test_altered_archived_row_cannot_be_used_as_official_evidence(self):
         raw=json.dumps([row("valid"),row("pair",市場代號="105")],ensure_ascii=False).encode()
@@ -90,7 +91,7 @@ class AgriTraceTest(unittest.TestCase):
             self.assertEqual(item["min_reported_weight_share"],"9/10")
             self.assertEqual(item["max_reported_weight_share"],"1/10")
             self.assertFalse(item["extremes_same_observation_level"])
-            self.assertEqual(reload_solver_models(c,"pooled")["reloaded"],4)
+            self.assertEqual(reload_solver_models(c,"pooled")["reloaded"],6)
 
     def test_equal_observed_price_counts_same_weight_at_both_extremes(self):
         rows=[row("pair",交易金額_元="10",交易量_公斤="1"),
@@ -103,3 +104,18 @@ class AgriTraceTest(unittest.TestCase):
             self.assertEqual((item["min_reported_weight_share"], item["max_reported_weight_share"]),("1","1"))
             self.assertTrue(item["extremes_same_observation_level"])
             self.assertTrue(all(x["matched"] for x in result["market_comparison"]["checks"]))
+
+    def test_market_summary_is_mass_weighted_and_never_mixes_crop_date_or_market(self):
+        rows=[row("a",交易金額_元="6",交易量_公斤="1"),
+              row("a",溯源代號="Y",交易金額_元="10",交易量_公斤="4"),
+              row("a",市場代號="106"),row("b"),
+              row("a",交易日期="2026-12-14")]
+        raw=json.dumps(rows,ensure_ascii=False).encode()
+        with tempfile.TemporaryDirectory() as tmp:
+            with connect(Path(tmp)/"test.sqlite") as c:
+                source(c,KEY,URL,KEY);info=index(c,KEY,raw,digest(raw))
+                weighted=evaluate(c,"weighted",{KEY:info},latest,record,as_of="2026-12-16")["weighted_market_observations"]
+                self.assertEqual(weighted["groups"],4)
+                [combined]=[r for r in weighted["reports"] if r["rows"]==2]
+                self.assertEqual((combined["amount"],combined["kilograms"],combined["amount_per_kg"]),("16","5","16/5"))
+                self.assertTrue(all(x["matched"] and not x["executable_profit"] for x in weighted["checks"]))

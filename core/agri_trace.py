@@ -86,16 +86,19 @@ def evaluate(c,run,report,latest,record,*,as_of=None):
             s=z3.Solver();s.set(timeout=10000);s.add(*terms,clause)
             checks.append(record(c,run,KEY,f"{cutoff}:{start}:{tag}",s,want,[x[-1] for x in batch],SCOPE))
     comparison=compare_markets(c,run,ready,record)
+    weighted=weighted_markets(c,run,ready,record)
     ratio_verified=bool(checks) and all(x["matched"] for x in checks)
     # Each report section is supported by a separate proof. The enclosing
     # diagnostic cannot pass when the derived cross-market proof fails.
     status=("NO_MODEL" if not checks else
-            "DIAGNOSTIC_Z3" if ratio_verified and comparison["status"]!="FAILED" else "FAILED")
-    if status=="FAILED":comparison["top_historical_spreads"]=[]
+            "DIAGNOSTIC_Z3" if ratio_verified and comparison["status"]!="FAILED" and weighted["status"]!="FAILED" else "FAILED")
+    if status=="FAILED":
+        comparison["top_historical_spreads"]=[]
+        weighted["reports"]=[]
     return {"status":status,
         "rows_modeled":len(ready),"markets_modeled":len({r[0][2] for r in ready}),"snapshot_rows_by_date":dict(inventory),
         "modeled_by_date":dict(dates),"excluded":dict(excluded),"checks":checks,"scope":SCOPE,
-        "market_comparison":comparison}
+        "market_comparison":comparison,"weighted_market_observations":weighted}
 
 def compare_markets(c,run,ready,record):
     """Compare only historical reports with the exact same day, crop and trace code."""
@@ -157,3 +160,34 @@ def compare_markets(c,run,ready,record):
             "different_ranges":sum(hi>lo for lo,hi,*_ in pairs),"reports":facts,"checks":checks,"scope":scope,
             "top_historical_spreads":ranked[:20],
             "ranking_scope":"Absolute observed TWD/kg spread only; hypothetical positive difference requires all extra cost per kg strictly below spread; no executable opportunity inferred"}
+
+def weighted_markets(c,run,ready,record):
+    """Combine accepted trace sections by exact date, crop and market."""
+    groups=defaultdict(list)
+    for (day,crop,market,_trace),amount,kg,ref in ready:
+        groups[day.isoformat(),crop,market].append((amount,kg,ref))
+    scope="Mass-weighted historical amount over accepted trace rows, not all market volume, an available quote or executable profit"
+    facts=[];batches=[]
+    for (day,crop,market),items in sorted(groups.items()):
+        amount=sum(x[0] for x in items)
+        weight=sum(x[1] for x in items)
+        ratio=amount/weight
+        facts.append({"date":day,"crop":crop,"market":market,"rows":len(items),
+                      "amount":str(amount),"kilograms":str(weight),"amount_per_kg":str(ratio)})
+        batches.append((items,weight,ratio))
+    checks=[]
+    for start in range(0,len(batches),64):
+        batch=batches[start:start+64]
+        group=z3.Int("weighted_market_group")
+        observed=z3.Real("observed_market_amount_per_kg")
+        terms=[z3.Or(*[z3.And(group==i,observed==q(ratio))
+                       for i,(_,_,ratio) in enumerate(batch)])]
+        wrong=z3.Or(*[z3.And(group==i,observed*q(weight)!=z3.Sum(*[q(x[0]) for x in items]))
+                      for i,(items,weight,_) in enumerate(batch)])
+        for tag,clause,want in (("weighted_amount",z3.BoolVal(True),"SAT"),("incorrect_weighted_amount",wrong,"UNSAT")):
+            solver=z3.Solver();solver.set(timeout=10000);solver.add(*terms,clause)
+            checks.append(record(c,run,"commodity_trace_weighted_market",f"{start}:{tag}",solver,want,
+                         [ref for items,_,_ in batch for _,_,ref in items],scope))
+    valid=bool(checks) and all(x["matched"] for x in checks)
+    return {"status":"DIAGNOSTIC_Z3" if valid else ("FAILED" if checks else "NO_MODEL"),
+            "groups":len(facts),"reports":facts if valid else [],"checks":checks,"scope":scope}
