@@ -25,6 +25,25 @@ def replay_witness(ir,query,data):
     if (objective>0)!=(query=="positive"):raise ValueError("objective sign mismatch")
     if data.get("replay")!="MATCH":raise ValueError("missing replay receipt")
 
+def validate_receipt(ir,ids,did,run,domain,query,rid,rr,status,data,*,allow_unknown=False):
+    if (not isinstance(data,dict) or rid!=digest([did,query]) or rr!=run or
+        data.get("decision_id")!=did or data.get("domain")!=domain or
+        data.get("status")!=status or data.get("scope")!=ir["scope"] or
+        data.get("missing")!=ir["missing"] or data.get("evidence")!=ids or
+        data.get("executable_profit") is not False):
+        raise ValueError("result identity/evidence mismatch")
+    if status=="UNKNOWN" and allow_unknown and data.get("matched") is False:
+        pass
+    elif status not in ("SAT","UNSAT") or data.get("matched") is not True:
+        raise ValueError("unresolved query")
+    if status=="SAT":
+        try:
+            replay_witness(ir,query,data)
+        except ZeroDivisionError as exc:
+            raise ValueError("witness numeric") from exc
+    elif any(data.get(k) is not None for k in ("witness","objective","replay")):
+        raise ValueError("unexpected non-SAT witness")
+
 def verify_one(c,did,run,domain,payload,h):
     ir=json.loads(payload)
     if digest(ir)!=h or ir.get("schema") not in (1, 2):raise ValueError("decision hash/schema")
@@ -43,9 +62,7 @@ def verify_one(c,did,run,domain,payload,h):
     outcomes={}
     for query,rid,rr,status,model,raw in rows:
         data=json.loads(raw)
-        if rid!=digest([did,query]) or rr!=run or data.get("decision_id")!=did or data.get("domain")!=domain or data.get("status")!=status or data.get("scope")!=ir["scope"] or data.get("missing")!=ir["missing"] or data.get("evidence")!=ids or data.get("executable_profit") is not False:
-            raise ValueError("result identity/evidence mismatch")
-        if status not in ("SAT","UNSAT") or data.get("matched") is not True:raise ValueError("unresolved query")
+        validate_receipt(ir,ids,did,run,domain,query,rid,rr,status,data)
         # Prove equivalence of the stored SMT and freshly compiled IR. Rechecking
         # SAT alone is insufficient: unrelated constraints can have the same status.
         original=z3.Solver();original.from_string(model)
@@ -59,8 +76,6 @@ def verify_one(c,did,run,domain,payload,h):
         # prove it again from the IR here, without relying on the stored query.
         s=z3.Solver();s.set(timeout=10000);s.add(expected)
         if str(s.check()).upper()!=status:raise ValueError("recompiled status mismatch")
-        if status=="SAT":replay_witness(ir,query,data)
-        elif any(data.get(k) is not None for k in ("witness","objective","replay")):raise ValueError("unexpected UNSAT witness")
         outcomes[query]=status
     return outcomes
 
@@ -81,7 +96,7 @@ def audit(c,run):
                     "result identity/evidence mismatch","unresolved query","empty stored model",
                     "stored SMT equivalence not proved","recompiled status mismatch","witness variables",
                     "witness bool","witness numeric","witness integer","witness violates constraint",
-                    "objective mismatch","objective sign mismatch","missing replay receipt","unexpected UNSAT witness") else "invalid_record"})
+                    "objective mismatch","objective sign mismatch","missing replay receipt","unexpected non-SAT witness") else "invalid_record"})
     return {"status":"PASS" if checked and not failures else ("FAILED" if failures else "NO_MODEL"),
         "checked":checked,"passed":passed,"failed":len(failures),"details":failures,
         "scope":"persisted decision IR and exact witness verification; not complete economic/legal acceptance"}

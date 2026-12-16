@@ -2,6 +2,7 @@
 import json,re
 from core.db import digest
 from core.review import current_evidence
+from core.decision_replay import validate_receipt
 from core.provenance_audit import is_http_url
 
 LABELS={("SAT","SAT"):"INDETERMINATE",("UNSAT","SAT"):"NONPOSITIVE_WITHIN_SCOPE",
@@ -14,16 +15,17 @@ def latest_run(c):
     row=c.execute("SELECT run_id FROM tasks WHERE kind='temporal_planner' ORDER BY created_at DESC,id DESC LIMIT 1").fetchone()
     return row[0] if row else None
 
-def results(c,did,run):
+def results(c,did,run,domain,ir):
     rows=c.execute("""SELECT dr.query,s.id,s.run_id,s.status,s.details
         FROM decision_results dr JOIN solver_results s ON s.id=dr.result_id
         WHERE dr.decision_id=? ORDER BY dr.query""",(did,)).fetchall()
+    if len(rows)!=2 or {row[0] for row in rows}!={"positive","nonpositive"}:
+        raise ValueError("incomplete query pair")
+    ids=sorted({eid for constraint in ir["constraints"] for eid in constraint.get("evidence",[]) }|set(ir.get("objective_evidence",[])))
     out={}
     for query,rid,rr,status,details in rows:
-        if query not in ("positive","nonpositive") or rr!=run:raise ValueError("decision result identity")
         data=json.loads(details)
-        if data.get("decision_id")!=did or data.get("status")!=status or data.get("executable_profit") is not False:
-            raise ValueError("decision result mismatch")
+        validate_receipt(ir,ids,did,run,domain,query,rid,rr,status,data,allow_unknown=True)
         out[query]={"result_id":rid,"status":status,"witness":data.get("witness"),
                     "objective":data.get("objective"),"replay":data.get("replay")}
     return out
@@ -49,7 +51,7 @@ def list_decisions(c,run=None,domain=None,limit=50,offset=0):
     for did,domain,payload,h,stamp in c.execute("SELECT id,domain,payload,sha256,created_at FROM decision_ir WHERE "+where+
             " ORDER BY domain,id LIMIT ? OFFSET ?",(*args,limit,offset)):
         try:
-            ir=decode(payload,h);checks=results(c,did,run)
+            ir=decode(payload,h);checks=results(c,did,run,domain,ir)
             item={"classification":classification(checks),"scope":ir["scope"],"missing":ir["missing"],
                   "results":{k:v["status"] for k,v in checks.items()}}
         except (ValueError,KeyError,TypeError):
@@ -82,7 +84,7 @@ def detail(c,did,evidence_limit=20,evidence_offset=0):
     if row is None:return {"decision_id":did,"status":"NOT_FOUND"}
     run,domain,payload,h,stamp=row
     ir=decode(payload,h)
-    checks=results(c,did,run)
+    checks=results(c,did,run,domain,ir)
     ids=sorted({eid for constraint in ir["constraints"] for eid in constraint.get("evidence",[])}|set(ir.get("objective_evidence",[])))
     states={"current":0,"historical_or_missing":0}
     for eid in ids:

@@ -48,3 +48,25 @@ class DecisionQueryTest(unittest.TestCase):
                 c.execute("INSERT INTO decision_ir VALUES(?,?,?,?,?,?)",(did,"run","test","{}","wrong","now"))
                 self.assertEqual(list_decisions(c,"run")["decisions"][0]["classification"],"INVALID_RECORD")
                 with self.assertRaises(ValueError):detail(c,did)
+
+    def test_corrupt_or_incomplete_saved_solver_receipts_are_not_displayed(self):
+        import json
+        from core.db import canonical
+        with tempfile.TemporaryDirectory() as tmp:
+            with closing(connect(Path(tmp)/"db.sqlite")) as c, c:
+                source(c,"fixture","https://example.org/catalog","test")
+                doc,_=document(c,"fixture","A",{"version":1},digest(b"raw"))
+                ev=evidence(c,doc,"row:1","歷史觀測")
+                ir=profit_ir(variables={"amount":"int"},constraints=[C(O("eq",V("amount"),N(100)),[ev])],
+                    objective=V("amount"),evidence=[ev],scope="HISTORICAL",missing=["actual income"])
+                did=analyze(c,"run","fixture","one",ir)["decision_id"]
+                rid=digest([did,"positive"])
+                raw,=c.execute("SELECT details FROM solver_results WHERE id=?",(rid,)).fetchone()
+                for broken in ({**json.loads(raw),"objective":"900"}, {**json.loads(raw),"evidence":[]},
+                               {**json.loads(raw),"matched":False}):
+                    c.execute("UPDATE solver_results SET details=? WHERE id=?",(canonical(broken),rid))
+                    self.assertEqual(list_decisions(c,"run")["decisions"][0]["classification"],"INVALID_RECORD")
+                    with self.assertRaises(ValueError):detail(c,did)
+                c.execute("UPDATE solver_results SET details=? WHERE id=?",(raw,rid))
+                c.execute("DELETE FROM decision_results WHERE decision_id=? AND query='nonpositive'",(did,))
+                self.assertEqual(list_decisions(c,"run")["decisions"][0]["classification"],"INVALID_RECORD")
