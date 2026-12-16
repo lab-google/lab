@@ -115,8 +115,17 @@ def evaluate_caps(c,run,record):
     for i in range(0,len(rows),256):
         batch=rows[i:i+256];guards=[];violations=[];constraints=[];evs=[]
         for rid,raw,ev,text in batch:
-            obj=json.loads(raw)
-            if text[obj["start"]:obj["end"]]!=obj["quote"] or obj["limit"]<=0:
+            # Re-derive the numeric amount and its guard from the archived
+            # source. A matching quotation cannot authenticate edited IR.
+            try:
+                obj=json.loads(raw)
+                matches=isinstance(obj,dict) and any(
+                    type(obj.get("limit")) is int and
+                    all(obj.get(key)==value for key,value in fact.items())
+                    for fact in extract_bounds(text))
+            except (ValueError,TypeError):
+                matches=False
+            if not matches:
                 rejected.append(rid);continue
             # Distinct subject context per clause; never unify amounts just because both are TWD.
             k=str(len(guards));ap=z3.Bool("applies_"+k);amt=z3.Int("amount_"+k)

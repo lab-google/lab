@@ -139,6 +139,7 @@ class LegalNumericTests(unittest.TestCase):
         self.assertIn("每一代徵人",f["context"])
         self.assertEqual(extract_bounds("以新臺幣一千元購買。"),[])
     def test_guarded_facts_persist_and_reload(self):
+        import json
         import z3
         from core.legal_numeric import store_caps,evaluate_caps
         from core.usability import record
@@ -155,6 +156,13 @@ class LegalNumericTests(unittest.TestCase):
             self.assertEqual(x["guarded_facts_loaded"],1)
             self.assertEqual(x["checks"][0]["status"],"UNSAT")
             self.assertEqual(reload_solver_models(c,"x")["reloaded"],1)
+            # A preserved quote is not proof that the stored number is correct.
+            ident,raw=c.execute("SELECT id,ir FROM rules WHERE kind='quantitative_cap_candidate'").fetchone()
+            altered=json.loads(raw)
+            altered["limit"]*=10
+            c.execute("UPDATE rules SET ir=? WHERE id=?",(json.dumps(altered),ident))
+            blocked=evaluate_caps(c,"altered",record)
+            self.assertEqual((blocked["status"],blocked["rejected"],blocked["checks"]),("FAILED",1,[]))
             check(c);c.close()
     def test_tax_join_source(self):
         from core.legal_numeric import tax_rule
