@@ -26,7 +26,31 @@ PY
 )
     remote copyto "labdrive:database/versions/$version.sqlite.gz" "$tmp/db.gz" || die 'Snapshot restore failed'
     echo "$hash  $tmp/db.gz" | sha256sum -c --status || die 'Snapshot checksum mismatch'
-    gzip -dc "$tmp/db.gz" > state/lab.sqlite
+    # Unpack beside the destination; a matching compressed digest does not
+    # establish that the payload is a complete, valid LAB database.
+    staging="$(mktemp state/.lab-restore.XXXXXX)" || die 'Snapshot staging failed'
+    trap 'rm -f -- "$staging"' EXIT
+    gzip -dc "$tmp/db.gz" > "$staging" 2>/dev/null || die 'Snapshot decompression failed'
+    python - "$staging" <<'PYDB' || die 'Restored snapshot is not a valid LAB database'
+from pathlib import Path
+import sqlite3
+import sys
+try:
+    uri = Path(sys.argv[1]).resolve().as_uri() + "?mode=ro&immutable=1"
+    with sqlite3.connect(uri, uri=True) as c:
+        tables = {r[0] for r in c.execute("SELECT name FROM sqlite_schema WHERE type='table'")}
+        ok = {"sources", "documents", "solver_results"} <= tables
+        ok = ok and c.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
+        ok = ok and c.execute("PRAGMA foreign_key_check").fetchone() is None
+except sqlite3.Error:
+    ok = False
+raise SystemExit(0 if ok else 1)
+PYDB
+    # This script is a single writer; do not replace an existing WAL/journal.
+    if [[ -e state/lab.sqlite-wal || -e state/lab.sqlite-journal || -e state/lab.sqlite-shm ]]; then
+      die 'Existing database has an active journal; prior file retained'
+    fi
+    mv -f -- "$staging" state/lab.sqlite || die 'Snapshot activation failed'
     echo 'Previous database restored and verified'
   else
     echo 'No prior database manifest; initializing'
