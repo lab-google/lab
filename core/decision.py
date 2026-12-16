@@ -20,6 +20,22 @@ def C(expr,evidence=(),assumption=None):return {"expr":expr,"evidence":list(evid
 def parse(node,env,symbolic,depth=0):
     if depth>16 or not isinstance(node,dict):raise ValueError("AST depth/type")
     op=node.get("op")
+    if op == "integer":
+        v = node["value"]
+        if type(v) is not int:
+            raise ValueError("integer literal")
+        return z3.IntVal(v) if symbolic else F(v)
+    if op == "rounded":
+        n, d = node["n"], node["d"]
+        if any(type(k) is not int or k <= 0 for k in (n, d)) or node["mode"] not in ("half_up", "floor"):
+            raise ValueError("rounding")
+        x = parse(node["arg"], env, symbolic, depth + 1)
+        if symbolic:
+            if not z3.is_int(x):
+                raise ValueError("rounding requires integer")
+            return (2 * n * x + (d if node["mode"] == "half_up" else 0)) / (2 * d)
+        v = F(x) * F(n, d)
+        return F((v + (F(1, 2) if node["mode"] == "half_up" else 0)) // 1)
     if op=="var":
         if set(node)!={"op","name"}:raise ValueError("variable schema")
         return env[node["name"]]
@@ -42,6 +58,7 @@ def parse(node,env,symbolic,depth=0):
     if op=="if" and len(xs)==3:return z3.If(*xs) if symbolic else (xs[1] if xs[0] else xs[2])
     if len(xs)!=2:raise ValueError("binary arity")
     a,b=xs
+    if op=="min":return z3.If(a<=b,a,b) if symbolic else min(a,b)
     if op=="sub":return a-b
     if op=="le":return a<=b
     if op=="ge":return a>=b
@@ -53,6 +70,9 @@ def parse(node,env,symbolic,depth=0):
 
 def compile_ir(ir):
     if not isinstance(ir.get("variables"),dict) or len(ir["variables"])>500:raise ValueError("variables")
+    if ir.get("schema") == 2:
+        from core.typed_rules import validate
+        validate(ir)
     env={}
     for name,kind in ir["variables"].items():
         if not re.fullmatch(r"[a-z][a-z0-9_]{0,63}",name) or kind not in ("real","int","bool"):raise ValueError("variable")

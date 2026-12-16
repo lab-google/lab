@@ -19,3 +19,22 @@ theorem delta_bounded (t r c n x : Nat) (b : Bool) : delta t r c n x b ≤ c := 
 
 theorem topup_excluded (t r c n x : Nat) : delta t r c n x true = 0 := by
   rfl
+
+-- Whole TWD, half-up on the aggregate; the prior payment excludes this period.
+def periodAward (num den cap spend : Nat) : Nat :=
+  min cap ((2 * spend * num + den) / (2 * den))
+
+def extra (num den cap total prior spend paid : Nat) (ok : Bool) : Nat :=
+  let old := periodAward num den cap prior
+  if ok then min (periodAward num den cap (prior + spend) - old) (total - paid - old)
+  else 0
+
+theorem extra_within_remaining (num den cap total prior spend paid : Nat) (ok : Bool) :
+    extra num den cap total prior spend paid ok ≤ total - paid - periodAward num den cap prior := by
+  cases ok
+  · exact Nat.zero_le _
+  · exact Nat.min_le_right _ _
+
+theorem extra_excluded (num den cap total prior spend paid : Nat) :
+    extra num den cap total prior spend paid false = 0 := by
+  rfl

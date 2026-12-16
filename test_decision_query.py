@@ -1,5 +1,6 @@
 import tempfile,unittest
 from pathlib import Path
+from contextlib import closing
 from core.db import connect,source,document,section,evidence,digest,task
 from core.decision import V,N,O,C,profit_ir,analyze
 from core.query import readonly
@@ -9,7 +10,7 @@ class DecisionQueryTest(unittest.TestCase):
     def test_readonly_results_evidence_and_empty_latest_run(self):
         with tempfile.TemporaryDirectory() as tmp:
             path=Path(tmp)/"db.sqlite"
-            with connect(path) as c:
+            with closing(connect(path)) as c, c:
                 source(c,"fixture","https://example.org/catalog","test")
                 d,_=document(c,"fixture","A",{"version":1},digest(b"first"),{"source_url":"https://example.org/A"})
                 sec=section(c,d,"row:1","歷史報價：100元")
@@ -28,7 +29,7 @@ class DecisionQueryTest(unittest.TestCase):
                 self.assertEqual(found["evidence_states"]["current"],1)
                 self.assertEqual(found["results"]["positive"]["objective"],"100")
             finally:r.close()
-            with connect(path) as c:
+            with closing(connect(path)) as c, c:
                 document(c,"fixture","A",{"version":2},digest(b"second"))
                 task(c,"next","temporal_planner","FAILED",{})
             r=readonly(path)
@@ -41,7 +42,7 @@ class DecisionQueryTest(unittest.TestCase):
             finally:r.close()
     def test_hash_tamper_never_reported_positive(self):
         with tempfile.TemporaryDirectory() as tmp:
-            with connect(Path(tmp)/"db.sqlite") as c:
+            with closing(connect(Path(tmp)/"db.sqlite")) as c, c:
                 c.execute("CREATE TABLE decision_ir(id TEXT,run_id TEXT,domain TEXT,payload TEXT,sha256 TEXT,created_at TEXT)")
                 did=digest("decision")
                 c.execute("INSERT INTO decision_ir VALUES(?,?,?,?,?,?)",(did,"run","test","{}","wrong","now"))

@@ -1,5 +1,6 @@
 import tempfile,unittest,json
 from pathlib import Path
+from contextlib import closing
 from core.db import connect,source,document,section,evidence,digest,canonical
 from core.decision import V,N,O,C,profit_ir,analyze
 from core.decision_replay import audit
@@ -22,7 +23,7 @@ class DecisionReplayTests(unittest.TestCase):
         self.rid=digest([self.did,"positive"])
     def test_recompile_and_exact_witness(self):
         self.c.commit()
-        with connect(self.path) as c:
+        with closing(connect(self.path)) as c:
             result=audit(c,"run")
             self.assertEqual((result["status"],result["checked"],result["passed"]),("PASS",1,1))
             self.assertEqual(audit(c,"other")["status"],"NO_MODEL")

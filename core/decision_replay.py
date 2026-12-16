@@ -27,10 +27,13 @@ def replay_witness(ir,query,data):
 
 def verify_one(c,did,run,domain,payload,h):
     ir=json.loads(payload)
-    if digest(ir)!=h or ir.get("schema")!=1:raise ValueError("decision hash/schema")
+    if digest(ir)!=h or ir.get("schema") not in (1, 2):raise ValueError("decision hash/schema")
     ids=sorted({x for row in ir["constraints"] for x in row.get("evidence",[])}|set(ir.get("objective_evidence",[])))
     if not ids:raise ValueError("no evidence")
     evidence_set(c,ids)
+    if domain == "bank_richart" and ir["schema"] == 2:
+        from core.campaign_ir import verify_source
+        verify_source(c, ir)
     if ir.get("scope") not in ("HISTORICAL","CONDITIONAL","COST_REDUCTION","RANDOM_OBSERVATION") or not isinstance(ir.get("missing"),list) or not ir["missing"]:raise ValueError("scope/missing")
     rows=c.execute("""SELECT dr.query,s.id,s.run_id,s.status,s.model,s.details
         FROM decision_results dr JOIN solver_results s ON s.id=dr.result_id

@@ -58,13 +58,22 @@ def compile_delta(rule, before, amount, topup):
     if not (z3.is_int(before) and z3.is_int(amount) and z3.is_bool(topup)):
         raise ValueError("expected Int, Int, Bool")
 
-    def accrued(total):
-        rounded = total * rule.percent / 100
-        return z3.If(total >= rule.threshold_cent,
-                     z3.If(rounded <= rule.cap_cent, rounded, rule.cap_cent), 0)
+    from fractions import Fraction
+    from core.decision import O, V, parse
+    from core.typed_rules import infer, literal, marginal, rounded
 
-    after = before + z3.If(topup, 0, amount)
-    return z3.And(before >= 0, amount >= 0), accrued(after) - accrued(before)
+    def cents(n):
+        return literal(n, "TWD_CENT")
+
+    def accrued(total):
+        value = rounded(total, Fraction(rule.percent, 100), "floor")
+        return O("if", O("ge", total, cents(rule.threshold_cent)),
+                 O("min", value, cents(rule.cap_cent)), cents(0))
+
+    expr = marginal(V("prior"), V("amount"), O("not", V("topup")), accrued)
+    infer(expr, {"prior": "TWD_CENT", "amount": "TWD_CENT", "topup": "bool"})
+    env = {"prior": before, "amount": amount, "topup": topup}
+    return z3.And(before >= 0, amount >= 0), parse(expr, env, True)
 
 
 def solve(text, before, amount, topup):

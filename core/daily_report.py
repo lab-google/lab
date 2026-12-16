@@ -58,6 +58,8 @@ def write(c,run,report,out):
             "model_reload":report.get("stored_models_reload",{}),
             "document_provenance":report.get("document_provenance",{}),
             "disclaimer":"Verified bounded models, conditional witnesses and actual transactions are separate. No real transaction is executed."}
+    bonus = audit.get("bank_alternative", {}).get("aggregate_bonus", {})
+    result["aggregate_bonus"] = bonus
     out=Path(out);out.mkdir(exist_ok=True,parents=True)
     (out/"daily_research.json").write_text(json.dumps(result,ensure_ascii=False,indent=2),encoding="utf-8")
     lines=["# LAB Daily research", "", "Run: "+run,"Commit: "+result["commit"],
@@ -74,6 +76,24 @@ def write(c,run,report,out):
         missing=str(result["missing"].get(k,"—")).replace("|","/").replace("\n"," ")
         lines.append("| "+k+" | "+v+" | "+missing+" |")
     lines.extend(["","Observed changes: "+canonical(result["changes"].get("counts",{})),"","Invalidated queries: "+str(invalidated),"","No incomplete model is a confirmed commercial opportunity."])
+    if bonus.get("scope") == "COST_REDUCTION":
+        lines.extend(["", "## Richart 當期加碼試算（只計消費回饋）", "",
+                      f'活動消費日期 {bonus["start"]} 至 {bonus["end"]}。',
+                      f'假設資格、支付、名額和入帳條件均成立，當期從零開始，先前各期未領回饋，'
+                      f'合格消費合計達 {bonus["threshold_twd"]:,} 元時，加碼首次達每期上限 '
+                      f'{bonus["period_cap_twd"]:,} 元。活動總上限 {bonus["total_cap_twd"]:,} 元。',
+                      "未確認個人資格、退款及實際發放，未計基本回饋。不可列為現金淨利。",
+                      f'查核編號 {bonus["decision_id"]}'])
+        research = bonus.get("research", {})
+        if research.get("status") == "SUFFICIENT_IN_MODEL":
+            labels = {"eligible": "個人資格", "genuine_purchase": "真實消費",
+                      "card_active": "卡片有效", "valid_payment": "指定支付方式",
+                      "quota_available": "尚有名額", "posted_on_time": "按時入帳",
+                      "approved": "銀行核准", "same_period": "屬同一期",
+                      "excluded": "排除項目"}
+            pending = [labels.get(k, k) + ("須成立" if v else "須不成立")
+                       for k, v in sorted(research["assumptions"].items())]
+            lines.append("此情境仍待核對的假設包括 " + "、".join(pending) + "。")
     audit = planner.get("qualification_audit")
     if audit:
         lines.extend(["", "## 嚴格模式資格檢查", "",
