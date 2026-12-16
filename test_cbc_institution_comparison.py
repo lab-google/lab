@@ -31,3 +31,24 @@ class CBCInstitutionComparison(unittest.TestCase):
             self.assertEqual(r["highest"][0]["bank_code"],"0050000")
             self.assertEqual(r["lowest"][0]["bank_code"],"0040000")
             self.assertTrue(all(x["matched"] and not x["executable_profit"] for x in result["checks"]))
+
+    def test_mismatched_range_proof_withholds_ranking(self):
+        a=row(rate="01000")
+        b=row(rate="01500")
+        b[1:3]=["0050000","第二銀行"]
+        raw=make([a,b])
+        def fault(c,run,domain,key,solver,want,refs,scope):
+            if domain=="cbc_institution_comparison" and key.endswith(":incorrect_range"):
+                want="SAT"  # Inject mismatched validation after the actual Z3 check.
+            return record(c,run,domain,key,solver,want,refs,scope)
+        with tempfile.TemporaryDirectory() as tmp:
+            with connect(Path(tmp)/"test.sqlite") as db:
+                source(db,"bank_deposit_cbc",URL,"finance")
+                out=evaluate(db,"run",{"bank_deposit_cbc":index(db,"bank_deposit_cbc",raw,digest(raw))},
+                    fault,latest,as_of=date(2026,12,15))
+                result=out["institution_comparison"]
+                self.assertEqual(out["status"],"FAILED")
+                self.assertEqual(result["status"],"FAILED")
+                self.assertEqual(result["comparable_bands"],1)
+                self.assertEqual(result["top_rate_gaps"],[])
+                self.assertTrue(any(not x["matched"] for x in result["checks"]))

@@ -128,10 +128,13 @@ def compare_institutions(c,run,day,groups,record):
             solver=z3.Solver();solver.set(timeout=10000);solver.add(terms,condition)
             checks.append(record(c,run,"cbc_institution_comparison",f"{day}:{start}:{tag}",solver,want,
                 [ref for _,_,items in batch for _,ref in items],scope))
-    return {"status":("DIAGNOSTIC_Z3" if all(x["matched"] for x in checks) else "FAILED") if checks else "NO_MODEL",
-        "comparable_bands":len(facts),"single_institution_bands":len(buckets)-len(facts),
-        "top_rate_gaps":sorted(facts,key=lambda x:(-Fraction(x["annual_rate_gap_percentage_points"]),x["kind"],x["rate_mode"],x["term_start_field"],x["term_end_field"],x["term_label"]))[:20],
-        "checks":checks,"scope":scope}
+    status=("DIAGNOSTIC_Z3" if all(x["matched"] for x in checks) else "FAILED") if checks else "NO_MODEL"
+    # Preserve inventory and failed evidence, but do not publish a ranking
+    # assembled from any batch whose minimum/maximum proof did not match.
+    ranked=sorted(facts,key=lambda x:(-Fraction(x["annual_rate_gap_percentage_points"]),
+        x["kind"],x["rate_mode"],x["term_start_field"],x["term_end_field"],x["term_label"]))[:20] if status=="DIAGNOSTIC_Z3" else []
+    return {"status":status,"comparable_bands":len(facts),"single_institution_bands":len(buckets)-len(facts),
+        "top_rate_gaps":ranked,"checks":checks,"scope":scope}
 
 def evaluate(c,run,report,record,latest,*,as_of=None):
     if as_of is None:as_of=datetime.now(ZoneInfo("Asia/Taipei")).date()
