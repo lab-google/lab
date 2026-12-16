@@ -91,23 +91,23 @@ def gap_evidence(c,gap_id,limit=20,include_historical=False):
         raise ValueError("gap evidence bounds")
     gap=c.execute("SELECT domain,description,status,first_seen,last_seen FROM research_gaps WHERE id=?",(gap_id,)).fetchone()
     if gap is None:return {"status":"NOT_FOUND","gap_id":gap_id,"candidates":[]}
-    # Bind saved candidate links to the immutable text previously indexed.
-    c.create_function("lab_section_hash",1,digest,deterministic=True)
     # One row per section even when several search phrases matched it.
     sql="""SELECT s.id,d.id,x.id,x.url,s.locator,d.metadata,d.sha256,
-        d.raw_sha256,d.fetched_at,s.text,
+        d.raw_sha256,d.fetched_at,s.text,idx.content_hash,
         CASE WHEN """+ACTIVE+""" THEN 1 ELSE 0 END
         FROM (SELECT DISTINCT g.section_id FROM gap_candidates g
               JOIN document_sections body ON body.id=g.section_id
-              JOIN evidence_fts_state idx ON idx.section_id=body.id
-              WHERE g.gap_id=? AND idx.content_hash=lab_section_hash(body.text)
-                AND instr(lower(body.text),lower(g.query))>0) g
+              WHERE g.gap_id=? AND instr(lower(body.text),lower(g.query))>0) g
         JOIN document_sections s ON s.id=g.section_id
+        JOIN evidence_fts_state idx ON idx.section_id=s.id
         JOIN documents d ON d.id=s.document_id JOIN sources x ON x.id=d.source_id
         """+("" if include_historical else "WHERE "+ACTIVE)+"""
-        ORDER BY d.fetched_at DESC,s.id LIMIT ?"""
+        ORDER BY d.fetched_at DESC,s.id"""
     hits=[]
-    for sid,doc,source,catalogue,locator,metadata,dh,rh,fetched,body,current in c.execute(sql,(gap_id,limit)):
+    for sid,doc,source,catalogue,locator,metadata,dh,rh,fetched,body,index_hash,current in c.execute(sql,(gap_id,)):
+        # Verify before counting the limit; stale rows must not hide valid hits.
+        if digest(body)!=index_hash:
+            continue
         try:meta=json.loads(metadata)
         except (TypeError,ValueError):meta={}
         url=meta.get("source_url") if isinstance(meta,dict) else None
@@ -120,6 +120,8 @@ def gap_evidence(c,gap_id,limit=20,include_historical=False):
             "url_scope":scope,"locator":locator,"document_sha256":dh,"raw_sha256":rh,
             "fetched_at":fetched,"current_source_observation":bool(current),
             "matched_phrases":phrases,"section_text":body,"scope":"retrieval_candidate"})
+        if len(hits)>=limit:
+            break
     return {"status":"FOUND","gap_id":gap_id,"domain":gap[0],"description":gap[1],
         "gap_status":gap[2],"first_seen":gap[3],"last_seen":gap[4],
         "include_historical":include_historical,"candidates":hits,
