@@ -38,13 +38,17 @@ def reconcile(c,run,kind,raw,expected_sha):
     if hashlib.sha256(raw).hexdigest()!=expected_sha:raise ValueError("official archive digest mismatch")
     if kind not in ("law","order"):raise ValueError("corpus kind")
     rows=source_rows(raw)
-    db_laws={r[0]:r[1:] for r in c.execute("""SELECT l.id,l.name,l.url,l.latest_document_id,l.status,d.sha256,d.system_to
+    db_laws={r[0]:r[1:] for r in c.execute("""SELECT l.id,l.name,l.url,l.latest_document_id,l.status,d.sha256,d.system_to,d.source_id,d.external_id
        FROM laws l JOIN documents d ON d.id=l.latest_document_id WHERE l.kind=?""",(kind,))}
-    article_map={}
-    for doc,number,locator,txt in c.execute("""SELECT a.document_id,a.article_no,s.locator,s.text
-        FROM law_articles a JOIN laws l ON l.id=a.law_id JOIN document_sections s ON s.id=a.section_id
+    article_map={};detached=set()
+    for lid,doc,section_doc,number,locator,txt in c.execute("""
+        SELECT l.id,a.document_id,s.document_id,a.article_no,s.locator,s.text
+        FROM law_articles a JOIN laws l ON l.id=a.law_id LEFT JOIN document_sections s ON s.id=a.section_id
         WHERE l.kind=? AND a.document_id=l.latest_document_id""",(kind,)):
-        article_map.setdefault(doc,[]).append((number,locator,txt))
+        if section_doc!=doc:
+            detached.add(lid)
+            continue
+        article_map.setdefault(lid,[]).append((number,locator,txt))
     issues=Counter();seen=set();source_articles=0;matched_articles=0;matched_laws=0
     stamp=now()
     def issue(obj,why):
@@ -60,7 +64,7 @@ def reconcile(c,run,kind,raw,expected_sha):
         source_articles+=len(expected)
         entry=db_laws.get(lid)
         if entry is None:issue(lid,"missing_law");continue
-        name,url,doc,status,h,closed=entry
+        name,url,doc,status,h,closed,source,identity=entry
         ok=True
         if name!=r.get("LawName") or (r.get("LawURL") and url!=r["LawURL"]):
             issue(lid,"law_identity_mismatch");ok=False
@@ -69,9 +73,15 @@ def reconcile(c,run,kind,raw,expected_sha):
         expected_status="REPEALED_OR_UNKNOWN" if r.get("LawAbandonNote") else "LISTED"
         if status!=expected_status:
             issue(lid,"listing_status_mismatch");ok=False
-        actual=article_map.get(doc,[])
+        owns_document=source==kind and identity==lid
+        if not owns_document:
+            issue(lid,"document_source_identity_mismatch");ok=False
+        if lid in detached:
+            issue(lid,"article_section_document_mismatch");ok=False
+        actual=article_map.get(lid,[])
         e=Counter(expected);a=Counter(actual)
-        matched_articles+=sum((e&a).values())
+        if owns_document:
+            matched_articles+=sum((e&a).values())
         if e!=a:
             issue(lid,"article_content_or_count_mismatch");ok=False
         if ok:
