@@ -89,12 +89,29 @@ def evaluate(c,run,report,latest,record):
         for tag,q,want in (("evidenced_pair",z3.BoolVal(True),"SAT"),("cross_row_amount",wrong,"UNSAT")):
             solver=z3.Solver();solver.set(timeout=10000);solver.add(*terms,q)
             checks.append(record(c,run,"procurement_sme_award_pair",f"{offset}:{tag}",solver,want,refs,SCOPE))
+    annual=defaultdict(Counter)
+    for d in details:
+        year=d["plan_year_roc"]
+        delta=d["difference_twd"]
+        annual[year]["below" if delta<0 else "above" if delta>0 else "equal"]+=1
+    for year, histogram in sorted(annual.items()):
+        rows=[d for d in details if d["plan_year_roc"]==year]
+        values=[z3.IntVal(d["listed_award_twd"])-z3.IntVal(d["planned_twd"]) for d in rows]
+        total=z3.Ints(f"sme_{year}_below sme_{year}_equal sme_{year}_above")
+        counted=[sum(z3.If(op(v,0),1,0) for v in values)
+                 for op in (lambda a,b:a<b, lambda a,b:a==b, lambda a,b:a>b)]
+        refs=[e for d in rows for e in d["evidence"].values()]
+        solver=z3.Solver()
+        solver.add(*[n==expr for n,expr in zip(total,counted)])
+        solver.add(z3.Or(*[n!=histogram[label] for n,label in zip(total,("below","equal","above"))]))
+        checks.append(record(c,run,"procurement_sme_award_pair",f"plan_year:{year}:wrong_count",solver,"UNSAT",refs,SCOPE))
     status="DIAGNOSTIC_Z3" if checks and all(x["matched"] for x in checks) else ("FAILED" if checks else "NO_MODEL")
     ranked=sorted(details,key=lambda x:(-abs(x["difference_twd"]),x["plan_year_roc"],x["case_number"],x["case_title"]))
     relative=sorted(details,key=lambda x:(-abs(Fraction(x["listed_award_over_planned"])-1),x["plan_year_roc"],x["case_number"],x["case_title"]))
     return {"status":status,
             "largest_amount_differences":ranked[:DETAIL_LIMIT] if status=="DIAGNOSTIC_Z3" else [],
             "largest_relative_amount_differences":relative[:DETAIL_LIMIT] if status=="DIAGNOSTIC_Z3" else [],
+            "amount_comparison_by_plan_year_roc":{str(y):dict(h) for y,h in sorted(annual.items())} if status=="DIAGNOSTIC_Z3" else {},
             "paired":len(pairs),"withheld":dict(counts),"unmatched_award_keys":len(set(award)-set(tender)),
             "identity_rejections":{"tender":tr,"award":ar},
             "amount_comparison":{"below":sum(a<p for p,a,_ in pairs),"equal":sum(a==p for p,a,_ in pairs),"above":sum(a>p for p,a,_ in pairs)},

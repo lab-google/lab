@@ -27,6 +27,7 @@ class SMEPairTest(unittest.TestCase):
                 self.assertEqual(out["paired"],1)
                 self.assertEqual(out["withheld"],{"non_unique_exact_key":1,"tender_without_exact_award_key":2,"missing_amount":1})
                 self.assertEqual(out["amount_comparison"],{"below":1,"equal":0,"above":0})
+                self.assertEqual(out["amount_comparison_by_plan_year_roc"],{"115":{"below":1}})
                 self.assertEqual(out["status"],"DIAGNOSTIC_Z3")
                 self.assertFalse(out["publication_date_verified"])
                 top,=out["largest_amount_differences"]
@@ -46,7 +47,7 @@ class SMEPairTest(unittest.TestCase):
                 self.assertTrue(all(len(row["evidence"])==2 and row["matched"] and not row["executable_profit"] for row in out["checks"]))
                 self.assertEqual(evaluate(c,"missing",{KEY:{"status":"FAILED"}},latest,record)["status"],"SOURCE_UNAVAILABLE")
             with connect(path) as c:
-                self.assertEqual(reload_solver_models(c,"test")["reloaded"],2)
+                self.assertEqual(reload_solver_models(c,"test")["reloaded"],3)
 
     def test_reject_altered_calendar_or_award_in_both_model_paths(self):
         from core.official_procurement import evaluate as evaluate_notices
