@@ -74,5 +74,14 @@ def write(c,run,report,out):
         missing=str(result["missing"].get(k,"—")).replace("|","/").replace("\n"," ")
         lines.append("| "+k+" | "+v+" | "+missing+" |")
     lines.extend(["","Observed changes: "+canonical(result["changes"].get("counts",{})),"","Invalidated queries: "+str(invalidated),"","No incomplete model is a confirmed commercial opportunity."])
+    audit = planner.get("qualification_audit")
+    if audit:
+        lines.extend(["", "## 嚴格模式資格檢查", "",
+                      "依動作計數，原因可重疊。FALSE 代表條件不符，UNKNOWN 代表待查。",
+                      canonical(audit["counts"]), ""])
+        for reason in audit["reasons"][:12]:
+            key = str(reason["key"]).replace("\n", " ").replace("`", "'")
+            lines.append(f'- {reason["actions"]} 個動作 · {reason["status"]} · {reason["kind"]} · `{key}`')
+        lines.append("完整逐筆原因見 daily_research.json 的 planner.qualification_audit.actions。")
     (out/"daily_research.md").write_text("\n".join(lines)+"\n",encoding="utf-8")
     return {"status":"WRITTEN","conditional_candidates":fresh,"invalidated_query_count":invalidated,"provenance":provenance}

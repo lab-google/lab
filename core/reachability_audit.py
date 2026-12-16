@@ -35,3 +35,23 @@ def diagnose(actions,cash,groups,policies=(),facts=None,policy_facts=None):
             "policy_excluded_actions":len(actions)-len(eligible)}
     return {"starting_resource":cash,"qualification_counts":dict(Counter(status.values())),
             **out,"scope":"Optimistic resource reachability ignores quantities, timing and limits. Missing inputs identify research gaps only, never permission or a suggested transfer."}
+
+
+def qualification_audit(actions, policies=(), facts=None, policy_facts=None):
+    """Count affected actions once per reason, independent of starting assets."""
+    from core.planner import qualification_detail
+    counts = Counter()
+    reasons = Counter()
+    rows = []
+    for action in sorted(actions, key=lambda a: a.id):
+        detail = qualification_detail(action, facts or {}, policies, policy_facts)
+        counts[detail["status"]] += 1
+        reasons.update({(b["status"], b["kind"], b["key"]) for b in detail["blockers"]})
+        rows.append({"id": action.id, "domain": action.domain, **detail})
+    return {
+        "counts": dict(counts),
+        "reasons": [{"status": status, "kind": kind, "key": key, "actions": count}
+                    for (status, kind, key), count in sorted(
+                        reasons.items(), key=lambda item: (-item[1], item[0]))],
+        "actions": rows,
+    }

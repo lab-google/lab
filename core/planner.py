@@ -67,15 +67,30 @@ def amount(a,k,x,output=False,symbolic=False):
         return q(linear.get(k,0))*x+q(fixed.get(k,0))+(smt(computed[k],x) if k in computed else q(0))
     return F(linear.get(k,0))*x+F(fixed.get(k,0))+(calc(computed[k],x) if k in computed else F(0))
 
-def qualification(a,facts,policies=(),policy_facts=None):
-    # The user may declare factual context; absent facts stay UNKNOWN.
-    vals=[facts.get(k,"UNKNOWN") for k in a.requires]+[{"TRUE":"FALSE","FALSE":"TRUE","UNKNOWN":"UNKNOWN"}[facts.get(k,"UNKNOWN")] for k in a.prohibits]
-    from core.semantics import assess
-    verdict=assess(policies,a.id,policy_facts or {})
-    vals.append(verdict["status"])
-    if "FALSE" in vals:return "FALSE"
-    if "UNKNOWN" in vals or not all((a.exceptions_resolved,a.costs_known,a.validity_known,a.reviewed)):return "UNKNOWN"
-    return "TRUE"
+def qualification_detail(a, facts, policies=(), policy_facts=None):
+    """One decision path for planning, replay and evidence diagnostics."""
+    from core.semantics import assess, conjunction, negate
+    checks = []
+    for role, names in (("requires", a.requires), ("prohibits", a.prohibits)):
+        for name in names:
+            value = facts.get(name, "UNKNOWN")
+            if value not in ("TRUE", "FALSE", "UNKNOWN"):
+                raise ValueError("invalid qualification fact")
+            checks.append((role, name, negate(value) if role == "prohibits" else value))
+    for trace in assess(policies, a.id, policy_facts or {})["traces"]:
+        checks.append(("policy", trace["id"], trace["status"]))
+    for gate in ("exceptions_resolved", "costs_known", "validity_known", "reviewed"):
+        checks.append(("evidence", gate, "TRUE" if getattr(a, gate) is True else "UNKNOWN"))
+    return {
+        "status": conjunction(status for _, _, status in checks),
+        "blockers": [{"kind": kind, "key": key, "status": status}
+                     for kind, key, status in checks if status != "TRUE"],
+    }
+
+
+def qualification(a, facts, policies=(), policy_facts=None):
+    return qualification_detail(a, facts, policies, policy_facts)["status"]
+
 
 def reachability(actions,initial):
     # Conservative hypergraph closure. Fixed inputs matter; never drops policies

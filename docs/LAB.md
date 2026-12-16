@@ -298,7 +298,7 @@ flowchart LR
 | **語言模型介面** | `Pydantic` + OpenAI-compatible Adapter | 強制 JSON Schema 與 Span 對齊驗證 |
 | **持久化與索引** | `SQLite`（WAL + FTS5 + 壓縮快照）、`rapidfuzz` | `DuckDB` / `Parquet` 僅作唯讀基準分析 |
 | **圖與預篩** | `rustworkx`（或 `NetworkX` 二分圖投影） | 執行 Cone-of-Influence 剪枝 |
-| **求解與驗證** | `OR-Tools CP-SAT`、`z3-solver`、獨立 Python 模擬器 | MILP 與 Lean 4 依 P4+ 實測條件再評估 |
+| **求解與驗證** | `OR-Tools CP-SAT`、`z3-solver`、獨立 Python 模擬器 | Lean 4 依 PRD §11.1 與 IR 同步開發，MILP 另評估 |
 | **任務與測試** | Python CLI + SQLite 租約佇列、`pytest`、`hypothesis` | 以屬性測試驗證編譯器不變量 |
 
 ---
@@ -361,7 +361,7 @@ flowchart LR
 8. **如何評估本機開源模型、免費執行環境與儲存可持續性？**
    - **決策**：明確切割 GitHub Actions（僅跑無 GPU 的 CI 與合成 solver 測試）與本機/自架節點（推論與爬蟲）；並在 P0.5 先行對 20 份樣本執行吞吐量、記憶體與 Span 對齊探針，再決定量化模型規格與批次並行度。
 9. **何時需要引入 Lean 4？**
-   - **決策**：僅當同時滿足「Rule IR 穩定（P4 後）」、「雙求解器差分測試出現難以靠 `hypothesis` 涵蓋的編譯邏輯邊界錯誤」及「需要對編譯/驗證核心輸出外部可核查之形式證明」三條件時，才針對編譯器核心（Kernel）評估導入 Lean 4。
+   - **決策**：依 [PRD §11](PRD.md) 自 Rule IR v2 起同步開發小型 Lean 4 驗證核心，由受限公式、見證重算逐步擴充至狀態轉移與循環不變量。
 
 ---
 
