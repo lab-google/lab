@@ -39,7 +39,18 @@ try:
     uri = Path(sys.argv[1]).resolve().as_uri() + "?mode=ro&immutable=1"
     with sqlite3.connect(uri, uri=True) as c:
         tables = {r[0] for r in c.execute("SELECT name FROM sqlite_schema WHERE type='table'")}
-        ok = {"sources", "documents", "solver_results"} <= tables
+        # Merely having the three tables is not enough: CREATE IF NOT EXISTS
+        # will not repair incomplete columns in an already present core table.
+        required = {
+            "sources": {"id", "url", "domain", "license", "updated_at", "status"},
+            "documents": {"id", "source_id", "external_id", "sha256", "raw_sha256",
+                          "fetched_at", "system_to", "valid_from", "valid_to", "metadata"},
+            "document_sections": {"id", "document_id", "locator", "text"},
+            "solver_results": {"id", "run_id", "status", "model", "details"},
+        }
+        ok = all(table in tables and columns <= {r[1] for r in c.execute(
+            "SELECT * FROM pragma_table_info(?)", (table,))}
+            for table, columns in required.items())
         ok = ok and c.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
         ok = ok and c.execute("PRAGMA foreign_key_check").fetchone() is None
 except sqlite3.Error:

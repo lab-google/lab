@@ -69,6 +69,15 @@ class RestoreStorage(unittest.TestCase):
         c.commit();c.close()
         self.assert_retained(self.restore(gzip.compress(p.read_bytes())),"valid LAB database")
 
+    def test_named_core_tables_without_required_columns_retain_previous(self):
+        p=self.root/"incompatible.sqlite"
+        c=sqlite3.connect(p)
+        c.executescript("CREATE TABLE sources(id); CREATE TABLE documents(id); "
+                        "CREATE TABLE document_sections(id); CREATE TABLE solver_results(id);")
+        self.assertEqual(c.execute("PRAGMA integrity_check").fetchall(),[("ok",)])
+        c.close()
+        self.assert_retained(self.restore(gzip.compress(p.read_bytes())),"valid LAB database")
+
     def test_valid_standalone_snapshot_activates_but_existing_journal_is_retained(self):
         p=self.root/"new.sqlite";self.write_db(p,"recovered")
         payload=gzip.compress(p.read_bytes())
