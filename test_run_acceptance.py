@@ -7,6 +7,7 @@ def good():
         "government":{"status":"INDEXED"},
         "corpus_reconciliation":{"status":"MATCH"},
         "stored_models_reload":{"status":"PASS","reloaded":1,"failed":0,"unknown":0},
+        "decision_replay":{"status":"PASS","checked":1,"passed":1,"failed":0},
         "temporal_planner":{"status":"FULL_Z3"},
         "z3_input_audit":{"acceptance":{"domain_status":{"coverage":"INVENTORY_ONLY",**{k:"FULL_Z3" for k in REQUIRED_DOMAINS}}}},
     }}
@@ -47,3 +48,10 @@ class RunAcceptance(unittest.TestCase):
         report=good()
         report["sources"]["order"]={"status":"FAILED","error":"HTTPError","http_status":503,"body":"private response"}
         self.assertEqual(summarize(report)["failed_source_diagnostics"]["order"],{"error":"HTTPError","http_status":503})
+
+    def test_decision_replay_is_required(self):
+        report=good()
+        del report["sources"]["decision_replay"]
+        self.assertIn("decision_replay",failures(report))
+        report["sources"]["decision_replay"]={"status":"PASS","checked":2,"passed":1,"failed":0}
+        self.assertIn("decision_replay",failures(report))

@@ -421,6 +421,8 @@ def main():
         report["semantic_coverage"]=semantic_coverage(c)
     check(c);c.commit()
     report["stored_models_reload"]=reload_solver_models(c,run)
+    from core.decision_replay import audit as replay_decisions
+    report["decision_replay"]=replay_decisions(c,run)
     from core.provenance_audit import audit as audit_document_provenance
     report["document_provenance"]=audit_document_provenance(c)
     from core.daily_report import write as write_daily

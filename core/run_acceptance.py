@@ -25,6 +25,9 @@ def failures(report):
     reload = sources.get("stored_models_reload", {})
     if reload.get("status") != "PASS" or not reload.get("reloaded") or reload.get("failed") != 0 or reload.get("unknown") != 0:
         errors.append("stored_models_reload")
+    replay=sources.get("decision_replay", {})
+    if replay.get("status")!="PASS" or not replay.get("checked") or replay.get("passed")!=replay.get("checked") or replay.get("failed")!=0:
+        errors.append("decision_replay")
     if sources.get("temporal_planner", {}).get("status") != "FULL_Z3":
         errors.append("temporal_planner")
     domains = sources.get("z3_input_audit", {}).get("acceptance", {}).get("domain_status", {})
@@ -45,6 +48,7 @@ def summarize(report):
         "failed_source_diagnostics": {k:{field:v[field] for field in ("error","http_status","parser_reason","transport_reason") if field in v}
             for k,v in sources.items() if isinstance(v,dict) and v.get("status")=="FAILED"},
         "reload": {k: v for k, v in sources.get("stored_models_reload", {}).items() if k != "details"},
+        "decision_replay": {k:v for k,v in sources.get("decision_replay",{}).items() if k!="details"},
         "temporal_search_scope": sources.get("temporal_planner", {}).get("search_scope", {}),
         "acceptance": sources.get("z3_input_audit", {}).get("acceptance", {}),
         "acceptance_failures": failures(report),
