@@ -1,9 +1,10 @@
 """Typed observations from the official TAIFEX daily reports, not trade quotes."""
 from collections import Counter
-from datetime import date
+from datetime import date,datetime
 from fractions import Fraction
 import json
 import re
+from zoneinfo import ZoneInfo
 
 import z3
 
@@ -39,7 +40,14 @@ def parse(row, key):
     return trading_date,session,qty,prices
 
 
-def evaluate(c, run, report, record, latest):
+def as_of_day(value=None):
+    if value is None:return datetime.now(ZoneInfo("Asia/Taipei")).date()
+    if type(value) is not date:raise ValueError("expected a Taiwan calendar date")
+    return value
+
+
+def evaluate(c, run, report, record, latest, *, as_of=None):
+    cutoff=as_of_day(as_of)
     checks=[];sources={};problems=False;observed=False
     for key in FIELDS:
         counts=Counter();dates=set();samples={}
@@ -53,6 +61,8 @@ def evaluate(c, run, report, record, latest):
                 dt,session,qty,prices=parse(json.loads(raw),key)
             except (ValueError, KeyError, TypeError, ZeroDivisionError):
                 counts["rejected_rows"]+=1;continue
+            if dt>cutoff:
+                counts["future_dated_rows"]+=1;continue
             dates.add(dt.isoformat());counts["parsed_rows"]+=1
             complete=all(p is not None for p in prices)
             counts["complete_price_rows" if complete else "incomplete_price_rows"]+=1
@@ -87,7 +97,7 @@ def evaluate(c, run, report, record, latest):
     return {"status":"DIAGNOSTIC_Z3" if observed and not problems and all(x["matched"] for x in checks) else "FAILED",
             "parsed_rows":sum(x.get("parsed_rows",0) for x in sources.values()),
             "rejected_rows":sum(x.get("rejected_rows",0) for x in sources.values()),
-            "sources":sources,"checks":checks,
+            "sources":sources,"checks":checks,"as_of_taipei_date":cutoff.isoformat(),
             "missing":"contract specs, live executable quotes, margin, fees, expiry and settlement"}
 
 
@@ -108,8 +118,9 @@ def option_identity(row):
     return (dt.isoformat(),session,code,expiry,str(strike)),right,(volume,prices,tradable)
 
 
-def evaluate_option_pairs(c,run,report,record,latest):
+def evaluate_option_pairs(c,run,report,record,latest,*,as_of=None):
     """Pair historical close observations, never a synchronous executable quote."""
+    cutoff=as_of_day(as_of).isoformat()
     if report.get("options_day",{}).get("status")!="OBSERVED":
         return {"status":"SOURCE_UNAVAILABLE","pairs":0,"checks":[]}
     doc=latest(c,"options_day")
@@ -120,6 +131,9 @@ def evaluate_option_pairs(c,run,report,record,latest):
             key,right,observed=option_identity(json.loads(raw))
         except (ValueError,KeyError,TypeError,ZeroDivisionError):
             counts["rejected_identity_rows"]+=1
+            continue
+        if key[0]>cutoff:
+            counts["future_dated_rows"]+=1
             continue
         counts["typed_rows"]+=1
         grouped.setdefault(key,{}).setdefault(right,[]).append((observed,sec,loc,raw))
@@ -155,5 +169,5 @@ def evaluate_option_pairs(c,run,report,record,latest):
                 "Historical same identity and session, two traded closes; no synchronized quote or net return"))
     return {"status":"DIAGNOSTIC_Z3" if checks and all(x["matched"] for x in checks) else
             "FAILED" if checks else "INVENTORY_ONLY",
-            "pairs":len(pairs),"counts":dict(counts),"sessions":dict(Counter(k[1] for k,_,_,_ in pairs)),
+            "pairs":len(pairs),"as_of_taipei_date":cutoff,"counts":dict(counts),"sessions":dict(Counter(k[1] for k,_,_,_ in pairs)),
             "dates":sorted({k[0] for k,_,_,_ in pairs}),"checks":checks}

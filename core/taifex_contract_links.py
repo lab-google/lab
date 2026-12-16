@@ -46,11 +46,13 @@ def store(c,raw,raw_sha):
     return {"status":"OBSERVED","rows":len(rows),"raw_sha256":raw_sha}
 
 
-def evaluate(c,run,report,costs,record,latest):
+def evaluate(c,run,report,costs,record,latest,*,as_of=None):
     """No matching day/name, no numerical combination or guessed alias."""
+    from core.taifex_observations import as_of_day
+    cutoff=as_of_day(as_of)
     result={"status":"NO_MODEL","linked_contract_dates":[],"checks":[],
             "scope":"same report date; posted exchange collateral benchmark only",
-            "unmatched_name":0,"unmatched_quote":0}
+            "unmatched_name":0,"unmatched_quote":0,"future_dated_quotes":0}
     mapsrc=latest(c,KEY) if report.get(KEY,{}).get("status")=="OBSERVED" else None
     quotesrc=latest(c,"futures_day") if report.get("futures_day",{}).get("status")=="OBSERVED" else None
     margins=costs.get("sources",{}).get("taifex_index_margin",{})
@@ -71,6 +73,8 @@ def evaluate(c,run,report,costs,record,latest):
             dt,_,qty,prices=parse_quote(row,"futures_day")
         except (ValueError,KeyError,TypeError,ZeroDivisionError):
             continue
+        if dt>cutoff:
+            result["future_dated_quotes"]+=1;continue
         if not qty or not all(p is not None for p in prices):
             continue
         opening,closing,high,low=prices
@@ -90,6 +94,7 @@ def evaluate(c,run,report,costs,record,latest):
             result["unmatched_name"]+=1;continue
         code,ms,ml,mraw=symbol
         day=row["report_date"]
+        if not day or day>cutoff.isoformat():continue
         best=quotes.get((code,day))
         if not best:
             result["unmatched_quote"]+=1;continue

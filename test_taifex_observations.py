@@ -79,3 +79,28 @@ class TaifexObservations(unittest.TestCase):
                 self.assertTrue(all(x["matched"] and not x["executable_profit"] and len(x["evidence"])==2 for x in actual["checks"]))
             with connect(p) as reopened:
                 self.assertEqual(reload_solver_models(reopened,"options")["reloaded"],2)
+
+    def test_future_dated_rows_are_kept_but_not_eligible_for_models(self):
+        from datetime import date
+        from core.taifex_observations import evaluate,evaluate_option_pairs
+        from core.usability import latest,record
+        with TemporaryDirectory() as tmp,connect(Path(tmp)/"future.sqlite") as c:
+            key="options_day"
+            source(c,key,"https://openapi.taifex.com.tw/",key)
+            rows=[observed_row(key,Date=day,Contract="TXO",StrikePrice="20000",
+                               CallPut=right,TradingHalt="",**{"ContractMonth(Week)":"202612"})
+                  for day in ("20261214","20261215") for right in ("買權","賣權")]
+            doc,_=document(c,key,"snapshot",rows,digest(rows))
+            for i,row in enumerate(rows):section(c,doc,str(i),canonical(row))
+            report={key:{"status":"OBSERVED"}}
+            at=date(2026,12,14)
+            prices=evaluate(c,"prices",report,record,latest,as_of=at)
+            pairs=evaluate_option_pairs(c,"pairs",report,record,latest,as_of=at)
+            self.assertEqual(prices["sources"][key]["future_dated_rows"],2)
+            self.assertEqual(prices["sources"][key]["trading_dates"],["2026-12-14"])
+            self.assertEqual((pairs["pairs"],pairs["counts"]["future_dated_rows"]),(1,2))
+            self.assertEqual(pairs["dates"],["2026-12-14"])
+            self.assertEqual(c.execute("SELECT count(*) FROM document_sections").fetchone()[0],4)
+            earlier=evaluate_option_pairs(c,"early",report,record,latest,as_of=date(2026,12,13))
+            self.assertEqual((earlier["status"],earlier["pairs"],earlier["checks"]),("INVENTORY_ONLY",0,[]))
+            self.assertEqual(reload_solver_models(c,"pairs")["reloaded"],2)
