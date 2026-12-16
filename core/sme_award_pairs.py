@@ -1,5 +1,6 @@
 """Two official SME source snapshots, not a complete award or payment history."""
 from collections import Counter,defaultdict
+from fractions import Fraction
 import json,re
 import z3
 from core.db import canonical,document,evidence,section
@@ -71,6 +72,7 @@ def evaluate(c,run,report,latest,record):
         details.append({"plan_year_roc":key[0],"case_number":key[1],"case_title":key[2],
                         "planned_twd":planned,"listed_award_twd":awarded,
                         "difference_twd":awarded-planned,
+                        "listed_award_over_planned":str(Fraction(awarded,planned)),
                         "proof_batch_offset":len(pairs)//BATCH*BATCH,
                         "evidence":{"planned":refs[0],"listed_award":refs[1]}})
         pairs.append((planned,awarded,refs))
@@ -78,16 +80,21 @@ def evaluate(c,run,report,latest,record):
     for offset in range(0,len(pairs),BATCH):
         batch=pairs[offset:offset+BATCH]
         item,planned,awarded,diff=z3.Ints("sme_pair planned_twd listed_award_twd difference")
-        terms=[z3.Or(*[z3.And(item==i,planned==p,awarded==a) for i,(p,a,_) in enumerate(batch)]),diff==awarded-planned]
-        wrong=z3.Or(*[z3.And(item==i,diff!=a-p) for i,(p,a,_) in enumerate(batch)])
+        ratio=z3.Real("sme_listed_award_over_plan")
+        terms=[z3.Or(*[z3.And(item==i,planned==p,awarded==a,ratio==z3.RealVal(str(Fraction(a,p))))
+                          for i,(p,a,_) in enumerate(batch)]),diff==awarded-planned]
+        wrong=z3.Or(*[z3.And(item==i,z3.Or(diff!=a-p,ratio*p!=a))
+                      for i,(p,a,_) in enumerate(batch)])
         refs=[ref for _,_,evs in batch for ref in evs]
         for tag,q,want in (("evidenced_pair",z3.BoolVal(True),"SAT"),("cross_row_amount",wrong,"UNSAT")):
             solver=z3.Solver();solver.set(timeout=10000);solver.add(*terms,q)
             checks.append(record(c,run,"procurement_sme_award_pair",f"{offset}:{tag}",solver,want,refs,SCOPE))
     status="DIAGNOSTIC_Z3" if checks and all(x["matched"] for x in checks) else ("FAILED" if checks else "NO_MODEL")
     ranked=sorted(details,key=lambda x:(-abs(x["difference_twd"]),x["plan_year_roc"],x["case_number"],x["case_title"]))
+    relative=sorted(details,key=lambda x:(-abs(Fraction(x["listed_award_over_planned"])-1),x["plan_year_roc"],x["case_number"],x["case_title"]))
     return {"status":status,
             "largest_amount_differences":ranked[:DETAIL_LIMIT] if status=="DIAGNOSTIC_Z3" else [],
+            "largest_relative_amount_differences":relative[:DETAIL_LIMIT] if status=="DIAGNOSTIC_Z3" else [],
             "paired":len(pairs),"withheld":dict(counts),"unmatched_award_keys":len(set(award)-set(tender)),
             "identity_rejections":{"tender":tr,"award":ar},
             "amount_comparison":{"below":sum(a<p for p,a,_ in pairs),"equal":sum(a==p for p,a,_ in pairs),"above":sum(a>p for p,a,_ in pairs)},
