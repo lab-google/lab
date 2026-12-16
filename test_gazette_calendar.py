@@ -39,6 +39,10 @@ class GazetteCalendarTest(unittest.TestCase):
                 self.assertEqual(data["excluded"], {"invalid_or_inconsistent_deadline":1,
                     "future_publication":1, "missing_or_nonunique_identity":2})
                 self.assertEqual(data["notices"][0]["meta_id"], "1")
+                self.assertEqual(data["publication_coverage"]["archived_rows"], 3)
+                self.assertEqual(data["publication_coverage"]["status"], "DIAGNOSTIC_Z3")
+                self.assertTrue(all(x["matched"] and not x["executable_profit"] for x in
+                                    data["publication_coverage"]["checks"]))
                 self.assertEqual(data["notices"][0]["signed_calendar_days_until_deadline"], 0)
                 for day, diff in (("2026-12-16", 13), ("2026-12-30", -1)):
                     near = g.evaluate(c, "deadline-distance", {g.KEY:r}, record, as_of=day)
@@ -51,7 +55,8 @@ class GazetteCalendarTest(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "invalid gazette XML"):
                     index(c, g.KEY, b"<!DOCTYPE Gazette><Gazette/>", "irrelevant")
             with connect(db) as c:
-                self.assertEqual(reload_solver_models(c, "fixture")["reloaded"], 2)
+                result = reload_solver_models(c, "fixture")
+                self.assertEqual((result["status"], result["reloaded"]), ("PASS", 4))
 
     def test_missing_snapshot_section_blocks_calendar(self):
         a, d = "中華民國115年12月15日", "中華民國115年12月29日"
@@ -87,3 +92,18 @@ class GazetteCalendarTest(unittest.TestCase):
                 source(c, g.KEY, g.URL, g.KEY)
                 with self.assertRaisesRegex(ValueError, "unknown gazette schema"):
                     index(c, g.KEY, raw, digest(raw))
+
+    def test_publication_proof_does_not_require_deadline_or_include_future_row(self):
+        a, b = "中華民國115年12月15日", "中華民國115年12月16日"
+        raw = xml(("9", a, "", ""), ("10", b, "", ""))
+        with tempfile.TemporaryDirectory() as tmp:
+            with connect(Path(tmp)/"test.sqlite") as c:
+                source(c, g.KEY, g.URL, g.KEY)
+                src = index(c, g.KEY, raw, digest(raw))
+                data = g.evaluate(c, "publication-only", {g.KEY:src}, record, as_of="2026-12-15")
+                self.assertEqual(data["status"], "INVENTORY_ONLY")
+                self.assertEqual(data["publication_coverage"]["status"], "DIAGNOSTIC_Z3")
+                self.assertEqual(data["publication_coverage"]["archived_rows"], 1)
+                self.assertEqual(data["counts"], {"no_deadline_listed": 1})
+                self.assertEqual(data["excluded"], {"future_publication": 1})
+                self.assertEqual(data["notices"], [])

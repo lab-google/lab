@@ -53,6 +53,34 @@ def roc(value):
     return date(year+1911, month, day)
 
 
+def publication_coverage(c, run, rows, cutoff, record):
+    """Prove counts and the date boundary for every accepted archived row."""
+    checks = []
+    for offset in range(0, len(rows), 128):
+        batch = rows[offset:offset+128]
+        ordinal, checked_on = z3.Ints("gazette_publication_day gazette_checked_on")
+        row_index = z3.Int("gazette_archive_row_index")
+        accepted_days = [publication.toordinal() for publication, *_ in batch]
+        archive_dates = [z3.Int(f"gazette_archive_date_{i}") for i in range(len(batch))]
+        known = [d <= cutoff.toordinal() for d in archive_dates]
+        constraints = [checked_on == cutoff.toordinal(),
+                       *[d == value for d, value in zip(archive_dates, accepted_days)],
+                       z3.Or(*[z3.And(row_index == i, ordinal == d) for i, d in enumerate(archive_dates)])]
+        refs = [evidence(c, sec_doc, loc, text, sec) for _, sec_doc, loc, text, sec in batch]
+        date_counts = Counter(accepted_days)
+        wrong = z3.Or(z3.Sum([z3.If(ok, 1, 0) for ok in known]) != len(batch),
+                      *[z3.Sum([z3.If(z3.And(ok, d == day), 1, 0)
+                               for d, ok in zip(archive_dates, known)]) != count for day, count in date_counts.items()])
+        for label, condition, expected in (("witness", ordinal <= checked_on, "SAT"),
+                                          ("miscount", z3.Or(ordinal > checked_on, wrong), "UNSAT")):
+            solver = z3.Solver()
+            solver.set(timeout=10000)
+            solver.add(*constraints, condition)
+            checks.append(record(c, run, KEY, f"publication:{cutoff}:{offset}:{label}", solver, expected, refs,
+                          "Accepted archived publication dates only; no implication about deadlines or completeness"))
+    return checks
+
+
 def evaluate(c, run, report, record, *, as_of=None):
     source = report.get(KEY, {})
     if source.get("status") != "OBSERVED":
@@ -84,7 +112,7 @@ def evaluate(c, run, report, record, *, as_of=None):
         return {"status": "SOURCE_INCOMPLETE", "checks": []}
     ids = Counter(row["MetaId"] for _, _, _, row in snapshots)
     counts, excluded, by_day = Counter(), Counter(), Counter()
-    checks, notices = [], []
+    checks, notices, publications = [], [], []
     for sec, loc, text, row in snapshots:
         id = row["MetaId"]
         if not re.fullmatch(r"[1-9][0-9]{0,12}", id) or ids[id] != 1 or not row["Title"]:
@@ -99,6 +127,7 @@ def evaluate(c, run, report, record, *, as_of=None):
             excluded["future_publication"] += 1
             continue
         by_day[published.isoformat()] += 1
+        publications.append((published, doc, loc, text, sec))
         if not row["Comment_Deadline"]:
             counts["no_deadline_listed"] += 1
             continue
@@ -133,8 +162,13 @@ def evaluate(c, run, report, record, *, as_of=None):
                         "as_of_relation": label, "signed_calendar_days_until_deadline": days_until,
                         "calendar_days_from_publication_to_deadline": window_days,
                         "calendar_days_since_publication": elapsed_days, "evidence": ev})
+    coverage = publication_coverage(c, run, publications, cutoff, record)
+    coverage_status = "DIAGNOSTIC_Z3" if coverage and all(x["matched"] for x in coverage) else (
+        "FAILED" if coverage else "NO_MODEL")
     status = "DIAGNOSTIC_Z3" if checks and all(x["matched"] for x in checks) else (
         "FAILED" if checks else ("INVENTORY_ONLY" if by_day else "NO_MODEL"))
     return {"status": status, "scope": SCOPE, "as_of_date": str(cutoff),
             "raw_sha256": source["raw_sha256"], "publication_dates": dict(by_day),
+            "publication_coverage": {"status": coverage_status, "archived_rows": len(publications),
+                                     "checks": coverage},
             "counts": dict(counts), "excluded": dict(excluded), "notices": notices, "checks": checks}
