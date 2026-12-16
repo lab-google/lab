@@ -446,7 +446,7 @@ def audit(c,run,report):
     for k in ("invoice","sports","lottery_eligibility"):
         if k in result:result[k]["freshness_verified"]=fresh_laws
     from core.invoice_draw import evaluate as invoice_draw
-    result["invoice"]["official_draw_table"]=invoice_draw(c,run,report,latest,record)
+    result["invoice"]["official_draw_table"]=invoice_draw(c,run,report,record)
     from core.invoice_cloud import evaluate as invoice_cloud
     result["invoice"]["cloud_million_prize"]=invoice_cloud(c,run,report,latest,record)
     result["lottery_draws"]=lottery(c,run,report.get("lottery",{}).get("observations",[]))

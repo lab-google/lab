@@ -2,7 +2,7 @@ import tempfile,unittest
 from pathlib import Path
 from core.db import connect,source,digest
 from core.invoice_draw import KEY,URL,parse,store,evaluate
-from core.usability import latest,record
+from core.usability import record
 from core.rehydrate import reload_solver_models
 
 def fixture(conflict=False):
@@ -24,7 +24,7 @@ class InvoiceDrawTests(unittest.TestCase):
             with connect(path) as c:
                 source(c,KEY,URL,KEY)
                 r=store(c,raw,digest(raw))
-                out=evaluate(c,"run",{KEY:r},latest,record,"2026-12-06")
+                out=evaluate(c,"run",{KEY:r},record,"2026-12-06")
                 self.assertEqual(out["status"],"DIAGNOSTIC_Z3")
                 self.assertTrue(out["within_published_dates"])
                 self.assertTrue(all(x["matched"] and not x["executable_profit"] for x in out["checks"]))
@@ -64,3 +64,21 @@ class InvoiceDrawTests(unittest.TestCase):
             with connect(db) as c:source(c,KEY,URL,KEY,status="FAILED")
             with readonly(db) as c:
                 self.assertEqual(check_number(c,"2026-09/10","00000001")["status"],"DRAW_UNAVAILABLE")
+
+    def test_run_binds_original_document_instead_of_latest_and_rejects_false_hash(self):
+        raw=fixture()
+        changed=raw.replace(b"12345678",b"12345679")
+        with tempfile.TemporaryDirectory() as tmp, connect(Path(tmp)/"test.sqlite") as c:
+            source(c,KEY,URL,KEY)
+            with self.assertRaisesRegex(ValueError,"archive digest mismatch"):
+                store(c,changed,digest(raw))
+            original=store(c,raw,digest(raw))
+            newer=store(c,changed,digest(changed))
+            for bad in ({"raw_sha256": newer["raw_sha256"]},{"document_id":newer["document_id"]}):
+                result=evaluate(c,"bad",{KEY:{**original,**bad}},record)
+                self.assertEqual(result["status"],"SOURCE_UNAVAILABLE")
+            ids=c.execute("SELECT id FROM document_sections WHERE document_id=?",(original["document_id"],)).fetchall()
+            assert ids
+            out=evaluate(c,"old",{KEY:original},record,"2026-12-06")
+            self.assertEqual(out["status"],"DIAGNOSTIC_Z3")
+            self.assertTrue(all(x["matched"] for x in out["checks"]))

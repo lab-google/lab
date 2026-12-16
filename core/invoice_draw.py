@@ -4,7 +4,7 @@ from datetime import date,datetime
 from zoneinfo import ZoneInfo
 from bs4 import BeautifulSoup
 import z3
-from core.db import canonical,document,section,evidence
+from core.db import canonical,digest,document,section,evidence
 
 KEY="invoice_draw"
 URL="https://invoice.etax.nat.gov.tw/index.html"
@@ -79,12 +79,13 @@ def parse(raw):
             "calendar_locator":f"table:{ti}:redemption","tiers":rows}
 
 def store(c,raw,h):
+    if digest(raw)!=h:raise ValueError("invoice archive digest mismatch")
     obj=parse(raw)
     doc,new=document(c,KEY,"draw",h,h,{"source_url":URL,"period":obj["period"]})
     if new:
         for row in obj["tiers"]:section(c,doc,row["locator"],canonical(row))
         section(c,doc,obj["calendar_locator"],canonical({k:obj[k] for k in ("period","claim_start","claim_end")}))
-    return {"status":"OBSERVED","period":obj["period"],"rows":len(obj["tiers"]),"raw_sha256":h}
+    return {"status":"OBSERVED","period":obj["period"],"rows":len(obj["tiers"]),"raw_sha256":h,"document_id":doc}
 
 def draw_model(rows):
     n=z3.Int("invoice_number")
@@ -99,17 +100,21 @@ def draw_model(rows):
         expr=z3.If(match,r["amount_twd"],expr)
     return n,conditions,expr
 
-def evaluate(c,run,report,latest,record,as_of=None):
-    if report.get(KEY,{}).get("status")!="OBSERVED":return {"status":"SOURCE_UNAVAILABLE","checks":[]}
-    doc=latest(c,KEY)
-    if not doc:return {"status":"SOURCE_UNAVAILABLE","checks":[]}
+def evaluate(c,run,report,record,as_of=None):
+    receipt=report.get(KEY,{})
+    if receipt.get("status")!="OBSERVED":return {"status":"SOURCE_UNAVAILABLE","checks":[]}
+    row=c.execute("""SELECT id FROM documents WHERE id=? AND source_id=? AND
+        external_id='draw' AND raw_sha256=?""",
+        (receipt.get("document_id"),KEY,receipt.get("raw_sha256"))).fetchone()
+    if not row:return {"status":"SOURCE_UNAVAILABLE","checks":[]}
+    doc=row[0]
     rows=[];calendar=None;refs=[]
     for sec,loc,raw in c.execute("SELECT id,locator,text FROM document_sections WHERE document_id=?",(doc,)):
         obj=json.loads(raw)
         ev=evidence(c,doc,loc,raw,sec);refs.append(ev)
         if loc.endswith(":redemption"):calendar=obj
         else:rows.append(obj)
-    if not calendar or {r["tier"] for r in rows}!=set(TIERS):return {"status":"FAILED","checks":[]}
+    if not calendar or calendar.get("period")!=receipt.get("period") or len(rows)!=len(TIERS) or {r["tier"] for r in rows}!=set(TIERS):return {"status":"FAILED","checks":[]}
     rows.sort(key=lambda r:TIERS.index(r["tier"]))
     start,end=(date.fromisoformat(calendar[k]) for k in ("claim_start","claim_end"))
     cut=date.fromisoformat(as_of) if as_of else datetime.now(ZoneInfo("Asia/Taipei")).date()
