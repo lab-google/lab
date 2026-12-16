@@ -5,7 +5,8 @@ from fractions import Fraction
 import json
 from zoneinfo import ZoneInfo
 import z3
-from core.db import canonical,evidence
+from core.db import canonical,digest,evidence
+from core.official_finance import locator
 from core.ir import q
 
 KINDS=("term","term_savings")
@@ -138,13 +139,27 @@ def compare_institutions(c,run,day,groups,record):
 
 def evaluate(c,run,report,record,latest,*,as_of=None):
     if as_of is None:as_of=datetime.now(ZoneInfo("Asia/Taipei")).date()
-    if report.get("bank_deposit_cbc",{}).get("status")!="OBSERVED":
-        return {"status":"FAILED","missing":"official CBC 9464 observation"}
-    doc=latest(c,"bank_deposit_cbc")
+    receipt=report.get("bank_deposit_cbc",{})
+    sha=receipt.get("raw_sha256"); count=receipt.get("rows")
+    missing={"status":"FAILED","missing":"complete official CBC snapshot matching the source receipt"}
+    if receipt.get("status")!="OBSERVED" or not isinstance(sha,str) or type(count) is not int or count<1:
+        return missing
+    version=digest({"raw_sha256":sha,"parser":"cbc-term-snapshot-v2"})
+    entry=c.execute("""SELECT id,metadata FROM documents WHERE source_id='bank_deposit_cbc'
+      AND external_id='snapshot' AND raw_sha256=? AND sha256=? ORDER BY fetched_at DESC,id LIMIT 1""",
+      (sha,version)).fetchone()
+    if not entry:return missing
+    doc,metadata=entry
+    archived=c.execute("SELECT id,locator,text FROM document_sections WHERE document_id=? ORDER BY locator",(doc,)).fetchall()
+    try:
+        meta=json.loads(metadata)
+        if meta.get("rows")!=count or len(archived)!=count:return missing
+        indexed=[(sec,loc,raw,json.loads(raw)) for sec,loc,raw in archived]
+        if any(loc!=locator(item) for _,loc,_,item in indexed):return missing
+    except (AttributeError,KeyError,TypeError,ValueError):
+        return missing
     rows=[]
-    for sec,loc,raw in c.execute(
-            "SELECT id,locator,text FROM document_sections WHERE document_id=? ORDER BY locator",(doc,)):
-        item=json.loads(raw)
+    for sec,loc,raw,item in indexed:
         if item.get("kind") not in KINDS or item["quoted_date"]>as_of.isoformat():continue
         rows.append((sec,loc,raw,item))
     if not rows:return {"status":"FAILED","missing":"valid dated ordinary term-deposit rows"}

@@ -39,6 +39,18 @@ class CBCTermDepositsTests(unittest.TestCase):
     def test_term_conflicts_fail_closed(self):
         with self.assertRaisesRegex(ValueError,"conflicting CBC rates"):
             parse(make([row(),row(rate="09900")]),include_terms=True)
+    def test_receipt_readback_ignores_newer_snapshot_and_rejects_missing_rows(self):
+        c=connect(":memory:")
+        source(c,"bank_deposit_cbc",URL,"finance")
+        first=make([row()]); second=make([row(rate="05500")])
+        receipt=index(c,"bank_deposit_cbc",first,digest(first))
+        doc=latest(c,"bank_deposit_cbc")
+        index(c,"bank_deposit_cbc",second,digest(second))
+        run=lambda name:evaluate(c,name,{"bank_deposit_cbc":receipt},record,
+          lambda *_: (_ for _ in ()).throw(AssertionError("unbound latest snapshot")),as_of=date(2026,12,15))
+        self.assertEqual(run("historical")["status"],"DIAGNOSTIC_Z3")
+        c.execute("UPDATE document_sections SET locator='bad' WHERE document_id=?",(doc,))
+        self.assertEqual(run("missing")["status"],"FAILED")
     def test_same_source_bytes_reindex_then_solve_and_reload(self):
         data=make([DEMAND,row(),row(quoted="1151216",effective="1151216",rate="09900")])
         h=digest(data)
