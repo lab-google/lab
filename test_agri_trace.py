@@ -46,3 +46,21 @@ class AgriTraceTest(unittest.TestCase):
                 self.assertEqual(r["hypothetical_break_even_extra_cost_per_kg"],"3/10")
                 self.assertEqual(comparison["top_historical_spreads"],[r])
                 self.assertTrue(all(x["matched"] and not x["executable_profit"] for x in comparison["checks"]))
+
+    def test_failed_verification_must_fail_domain_and_withhold_ranking(self):
+        rows=[row("pair"),row("pair",市場代號="105",交易金額_元="15")]
+        raw=json.dumps(rows,ensure_ascii=False).encode()
+        for failed_key in (KEY,"commodity_trace_market_range"):
+            def failed_proof(c,run,key,*args):
+                p=record(c,run,key,*args)
+                if key==failed_key:
+                    p["matched"]=False
+                return p
+            with self.subTest(failed_key=failed_key), tempfile.TemporaryDirectory() as tmp:
+                with connect(Path(tmp)/"test.sqlite") as c:
+                    source(c,KEY,URL,KEY);info=index(c,KEY,raw,digest(raw))
+                    p=evaluate(c,"test",{KEY:info},latest,failed_proof,as_of="2026-12-16")
+                    expected_range="FAILED" if failed_key=="commodity_trace_market_range" else "DIAGNOSTIC_Z3"
+                    self.assertEqual(p["market_comparison"]["status"],expected_range)
+                    self.assertEqual(p["status"],"FAILED")
+                    self.assertEqual(p["market_comparison"]["top_historical_spreads"],[])

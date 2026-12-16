@@ -70,10 +70,17 @@ def evaluate(c,run,report,latest,record,*,as_of=None):
         for tag,clause,want in (("evidenced_ratio",z3.BoolVal(True),"SAT"),("incorrect_ratio",wrong,"UNSAT")):
             s=z3.Solver();s.set(timeout=10000);s.add(*terms,clause)
             checks.append(record(c,run,KEY,f"{cutoff}:{start}:{tag}",s,want,[x[-1] for x in batch],SCOPE))
-    return {"status":"DIAGNOSTIC_Z3" if checks and all(x["matched"] for x in checks) else ("FAILED" if checks else "NO_MODEL"),
+    comparison=compare_markets(c,run,ready,record)
+    ratio_verified=bool(checks) and all(x["matched"] for x in checks)
+    # Each report section is supported by a separate proof. The enclosing
+    # diagnostic cannot pass when the derived cross-market proof fails.
+    status=("NO_MODEL" if not checks else
+            "DIAGNOSTIC_Z3" if ratio_verified and comparison["status"]!="FAILED" else "FAILED")
+    if status=="FAILED":comparison["top_historical_spreads"]=[]
+    return {"status":status,
         "rows_modeled":len(ready),"markets_modeled":len({r[0][2] for r in ready}),"snapshot_rows_by_date":dict(inventory),
         "modeled_by_date":dict(dates),"excluded":dict(excluded),"checks":checks,"scope":SCOPE,
-        "market_comparison":compare_markets(c,run,ready,record)}
+        "market_comparison":comparison}
 
 def compare_markets(c,run,ready,record):
     """Compare only historical reports with the exact same day, crop and trace code."""
@@ -110,7 +117,8 @@ def compare_markets(c,run,ready,record):
     # strictly below this spread. No availability, grade, or quantity inferred.
     ranked=sorted((f for f in facts if Fraction(f["difference"])>0),
                   key=lambda f:(-Fraction(f["difference"]),f["date"],f["crop"],f["trace_code"]))
-    return {"status":"DIAGNOSTIC_Z3" if checks and all(x["matched"] for x in checks) else ("FAILED" if checks else "NO_MODEL"),
+    verified=bool(checks) and all(x["matched"] for x in checks)
+    return {"status":"DIAGNOSTIC_Z3" if verified else ("FAILED" if checks else "NO_MODEL"),
             "market_groups":len(pairs),"single_market_groups":len(groups)-len(pairs),
             "different_ranges":sum(hi>lo for lo,hi,_ in pairs),"reports":facts,"checks":checks,"scope":scope,
             "top_historical_spreads":ranked[:20],
