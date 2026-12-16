@@ -33,6 +33,8 @@ def main():
     g=sub.add_parser("gaps");g.add_argument("--limit",type=int,default=30)
     ge=sub.add_parser("gap-evidence");ge.add_argument("gap_id");ge.add_argument("--limit",type=int,default=20);ge.add_argument("--include-historical",action="store_true")
     lh=sub.add_parser("law-history");lh.add_argument("law_id")
+    dl=sub.add_parser("decisions");dl.add_argument("--run");dl.add_argument("--domain");dl.add_argument("--limit",type=int,default=50);dl.add_argument("--offset",type=int,default=0)
+    dd=sub.add_parser("decision");dd.add_argument("decision_id");dd.add_argument("--evidence-limit",type=int,default=20);dd.add_argument("--evidence-offset",type=int,default=0)
     q=sub.add_parser("query");q.add_argument("--run");q.add_argument("--cash",required=True);q.add_argument("--capital",required=True)
     q.add_argument("--steps",type=int,default=4);q.add_argument("--horizon",type=int,default=0)
     q.add_argument("--facts-json");q.add_argument("--conditional",action="store_true");q.add_argument("--minimize-capital",action="store_true");q.add_argument("--minimum-gain",default="0.01");q.add_argument("--maximize-gain",action="store_true");q.add_argument("--minimum-domains",type=int,default=1);q.add_argument("--minimum-source-hosts",type=int,default=0)
@@ -45,6 +47,10 @@ def main():
         if args.cmd=="gap-evidence":
             from core.evidence_search import gap_evidence
             print(json.dumps(gap_evidence(c,args.gap_id,args.limit,args.include_historical),ensure_ascii=False,indent=2));return
+        if args.cmd in ("decisions","decision"):
+            from core.decision_query import list_decisions,detail
+            result=list_decisions(c,args.run,args.domain,args.limit,args.offset) if args.cmd=="decisions" else detail(c,args.decision_id,args.evidence_limit,args.evidence_offset)
+            print(json.dumps(result,ensure_ascii=False,indent=2));return
         if args.cmd=="law-history":
             from core.corpus_reconciliation import history
             print(json.dumps(history(c,args.law_id),ensure_ascii=False,indent=2));return
