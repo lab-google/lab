@@ -3,6 +3,7 @@ import argparse, concurrent.futures as cf, csv, gzip, io, json, os, re, zipfile,
 from pathlib import Path
 from fractions import Fraction as F
 import requests
+from urllib3 import exceptions as transport_errors
 from core.db import *
 from core.ir import Rule,solve
 from core.policy import extract_from_corpus
@@ -84,13 +85,39 @@ def fetch(url):
             delay=max(2**attempt,int(wait or 0))
             if delay>30:raise
             time.sleep(delay)
-        except (requests.ConnectTimeout,requests.ReadTimeout,requests.ConnectionError):
+        except requests.exceptions.SSLError:
+            # Certificate errors are not repaired by retrying or relaxing verification.
+            raise
+        except (requests.ConnectTimeout,requests.ReadTimeout,requests.ConnectionError,
+                requests.exceptions.ChunkedEncodingError):
             if attempt==2:raise
             time.sleep(2**attempt)
     raise RuntimeError("unreachable")
 
+def transport_reason(exc):
+    # Requests may wrap urllib3's read timeout in ConnectionError after
+    # headers arrive. Classify exception types only; never publish messages.
+    kinds=(
+        ("TLS_ERROR",(requests.exceptions.SSLError,transport_errors.SSLError)),
+        ("READ_TIMEOUT",(requests.ReadTimeout,transport_errors.ReadTimeoutError)),
+        ("CONNECTION_ESTABLISHMENT_FAILED",(transport_errors.NewConnectionError,)),
+        ("CONNECT_TIMEOUT",(requests.ConnectTimeout,transport_errors.ConnectTimeoutError)),
+        ("RESPONSE_INTERRUPTED",(requests.exceptions.ChunkedEncodingError,transport_errors.ProtocolError)),
+    )
+    seen=set();stack=[exc];chain=[]
+    while stack and len(chain)<12:
+        error=stack.pop()
+        if not isinstance(error,BaseException) or id(error) in seen:continue
+        seen.add(id(error));chain.append(error)
+        stack.extend((error.__cause__,error.__context__,getattr(error,"reason",None),*error.args[:4]))
+    for reason,classes in kinds:
+        if any(isinstance(item,classes) for item in chain):return reason
+    return "CONNECTION_FAILURE" if isinstance(exc,requests.ConnectionError) else None
+
 def failure_info(exc):
     out={"error":type(exc).__name__}
+    transport=transport_reason(exc)
+    if transport:out["transport_reason"]=transport
     response=getattr(exc,"response",None)
     if response is not None:out["http_status"]=response.status_code
     if isinstance(exc,ValueError):
