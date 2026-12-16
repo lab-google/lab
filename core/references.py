@@ -4,9 +4,11 @@ from collections import defaultdict, deque
 from core.legal_numeric import cnint,NUM
 from core.db import task
 
-ARTICLE=r"第\s*"+NUM+r"\s*(?:(?:[-之]\s*"+NUM+r")\s*條|條(?:\s*之\s*"+NUM+r")?)"
+ARTICLE_TAIL=NUM+r"\s*(?:(?:[-之]\s*"+NUM+r")\s*條|條(?:\s*之\s*"+NUM+r")?)"
+ARTICLE=r"第\s*"+ARTICLE_TAIL
 ARTICLE_RE=re.compile(ARTICLE)
-RANGE_END=re.compile(r"\s*(?:至|到|[～~－—–-])\s*("+ARTICLE+r")")
+RANGE_END=re.compile(r"\s*(?:至|到|[～~－—–-])\s*(?:第\s*)?("+ARTICLE_TAIL+r")")
+LIST_NEXT=re.compile(r"\s*(?:、|及|與|或)\s*("+ARTICLE+r")")
 SELF=("本條例","本辦法","本規則","本準則","本法")
 REL="CITES_ARTICLE_UNREVIEWED"
 
@@ -38,7 +40,9 @@ def suffix_name(prefix,trie):
     return best
 
 def references(text,name,trie):
+    consumed=0
     for m in ARTICLE_RE.finditer(text):
+        if m.start()<consumed:continue
         prefix=text[:m.start()].rstrip()
         target=None;start=None;local=False
         for marker in SELF:
@@ -56,15 +60,25 @@ def references(text,name,trie):
                     if start and prefix[start-1] in "《「":continue
         k=article_key(m.group())
         if target and k:
-            # The current graph has one target per edge. A range cannot truthfully
-            # point to its first provision and look like a complete citation.
-            end=RANGE_END.match(text,m.end())
-            if end:
-                last=article_key(end.group(1))
-                if last:
-                    yield target,f"{k}..{last}",text[start:end.end()],local
-                    continue
-            yield target,k,text[start:m.end()],local
+            # A range must never look like a single complete citation. A
+            # following bare article in the list has no independently stated
+            # statute, so retain it as a gap rather than assume which law.
+            pos=m.end()
+            end=RANGE_END.match(text,pos)
+            if end and (last:=article_key("第"+end.group(1))):
+                k=f"{k}..{last}"
+                pos=end.end()
+            yield target,k,text[start:pos],local
+            while nxt:=LIST_NEXT.match(text,pos):
+                item=article_key(nxt.group(1))
+                if item is None:break
+                pos=nxt.end()
+                end=RANGE_END.match(text,pos)
+                if end and (last:=article_key("第"+end.group(1))):
+                    item=f"{item}..{last}"
+                    pos=end.end()
+                yield target,item+"?",text[nxt.start(1):pos],local
+            consumed=pos
 
 def scan(c):
     rows=c.execute("""SELECT l.name,l.id,a.section_id,a.article_no,s.text FROM laws l
@@ -90,7 +104,7 @@ def scan(c):
         [(sec,name,k,dest,span,"RESOLVED" if dest else "UNKNOWN") for (sec,name,k,span),dest in edges.items()])
     resolved=sum(v is not None for v in edges.values())
     return {"resolved":resolved,"unknown":len(edges)-resolved,"articles_scanned":len(rows),
-            "scope":"explicit self, quoted and exact known-name suffix references; ranges and ambiguous names unresolved; unreviewed citation only; not legal precedence"}
+            "scope":"explicit self, quoted and exact known-name suffix references; ranges, unstated list targets and ambiguous names unresolved; unreviewed citation only; not legal precedence"}
 
 def link_rules(c,run):
     # Only active rules, exact source and target article IDs. Rebuild our own

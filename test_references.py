@@ -59,6 +59,24 @@ class References(unittest.TestCase):
         self.assertEqual([x["target"] for x in ctx["edges"]],[e])
         self.assertEqual([x["span"] for x in ctx["unresolved"]],["乙法第三條至第五條"])
 
+    def test_abbreviated_article_range_does_not_resolve_first_article(self):
+        a, = self.law("a", "甲法", [("第一條", "依乙法第三條至五條及乙法第六條辦理。")])
+        _, _, e = self.law("b", "乙法", [("第三條", "文字"), ("第五條", "文字"), ("第六條", "文字")])
+        scan(self.c)
+        ctx = dependency_context(self.c, a)
+        self.assertEqual([x["target"] for x in ctx["edges"]], [e])
+        self.assertEqual([(x["article"], x["span"]) for x in ctx["unresolved"]],
+                         [("3..5", "乙法第三條至五條")])
+
+    def test_coordinated_article_without_law_is_not_silently_dropped(self):
+        a, = self.law("a", "甲法", [("第一條", "依乙法第三條、第四條及第五條之二，準用丙法第一條。")])
+        b, = self.law("b", "乙法", [("第三條", "文字")])
+        c, = self.law("c", "丙法", [("第一條", "文字")])
+        scan(self.c)
+        ctx = dependency_context(self.c, a)
+        self.assertEqual({x["target"] for x in ctx["edges"]}, {b, c})
+        self.assertEqual({x["article"] for x in ctx["unresolved"]}, {"4?", "5-2?"})
+
     def test_duplicate_title_not_guessed_by_article_presence(self):
         a,=self.law("a","甲法",[("第一條","依乙法第一條。")])
         self.law("b","乙法",[("第一條","文字")])
