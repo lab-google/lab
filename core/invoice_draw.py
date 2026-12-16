@@ -1,0 +1,130 @@
+"""Official invoice draw table and redemption dates; no prediction or guaranteed payout."""
+import json,re
+from datetime import date,datetime
+from zoneinfo import ZoneInfo
+from bs4 import BeautifulSoup
+import z3
+from core.db import canonical,document,section,evidence
+
+KEY="invoice_draw"
+URL="https://invoice.etax.nat.gov.tw/index.html"
+TIERS=("特別獎","特獎","頭獎","二獎","三獎","四獎","五獎","六獎")
+DIGITS=(8,8,8,7,6,5,4,3)
+
+def compact(text):
+    return re.sub(r"\s+","",text)
+
+def roc(y,m,d):
+    return date(int(y)+1911,int(m),int(d))
+
+def parse(raw):
+    soup=BeautifulSoup(raw,"html.parser")
+    candidates=[]
+    for ti,table in enumerate(soup.find_all("table")):
+        rows={}
+        for ri,tr in enumerate(table.find_all("tr")):
+            cells=tr.find_all(["td","th"],recursive=False)
+            if len(cells)<2:continue
+            label=compact(cells[0].get_text())
+            if label not in TIERS:continue
+            if label in rows:raise ValueError("duplicate invoice tier")
+            text=cells[1].get_text(" ",strip=True)
+            normalized=compact(text)
+            m=re.search(r"獎金([0-9][0-9,]*)(萬|千|百)?元",normalized)
+            if not m:raise ValueError("missing invoice award amount")
+            value=int(m.group(1).replace(",",""))*{None:1,"萬":10000,"千":1000,"百":100}[m.group(2)]
+            if value<=0:raise ValueError("invalid invoice award")
+            numbers=[]
+            if label in TIERS[:3]:
+                prefix=normalized.split("同期",1)[0]
+                expected=24 if label=="頭獎" else 8
+                if not re.fullmatch(r"[0-9]{"+str(expected)+"}",prefix):raise ValueError("invalid invoice number layout")
+                numbers=[prefix[i:i+8] for i in range(0,expected,8)]
+            rows[label]={"tier":label,"amount_twd":value,"suffix_digits":DIGITS[TIERS.index(label)],
+                         "numbers":numbers,"text":text,"locator":f"table:{ti}:row:{ri}"}
+        if set(rows)!=set(TIERS):continue
+        text=compact(table.get_text(" ",strip=True))
+        m=re.search(r"領獎期間自(\d{3})年(\d{1,2})月(\d{1,2})日起至(\d{3})年(\d{1,2})月(\d{1,2})日止",text)
+        if not m:raise ValueError("missing invoice redemption dates")
+        start,end=roc(*m.groups()[:3]),roc(*m.groups()[3:])
+        if not start<=end:raise ValueError("invalid invoice redemption dates")
+        ordered=[rows[x] for x in TIERS]
+        if any(a["amount_twd"]<=b["amount_twd"] for a,b in zip(ordered,ordered[1:])):
+            raise ValueError("invoice award ordering")
+        # The published table must explicitly specify the number of matching digits.
+        for r in ordered:
+            if not re.search(r"(?:末)?"+str(r["suffix_digits"])+r"位數號碼",compact(r["text"])):
+                raise ValueError("invoice suffix rule mismatch")
+        candidates.append((ordered,start,end,ti))
+    if not candidates:raise ValueError("no complete invoice draw table")
+    def signature(item):
+        rows,start,end,_=item
+        return [(r["tier"],r["amount_twd"],r["numbers"],r["suffix_digits"]) for r in rows],start,end
+    if any(signature(x)!=signature(candidates[0]) for x in candidates[1:]):
+        raise ValueError("conflicting invoice draw tables")
+    rows,start,end,ti=candidates[0]
+    periods=[]
+    for a in soup.find_all("a"):
+        m=re.fullmatch(r"(\d{3})年(\d{1,2})-(\d{1,2})月中獎號碼單",compact(a.get_text()))
+        if m:
+            y,lo,hi=map(int,m.groups())
+            if 1<=lo<=11 and hi==lo+1 and hi%2==0:
+                # The draw table is associated only if the published redemption
+                # start month is two calendar months after the period end.
+                month=y*12+hi-1+2
+                if month==(start.year-1911)*12+start.month-1:
+                    periods.append(f"{y+1911:04d}-{lo:02d}/{hi:02d}")
+    if len(set(periods))!=1:raise ValueError("ambiguous invoice draw period")
+    return {"period":periods[0],"claim_start":start.isoformat(),"claim_end":end.isoformat(),
+            "calendar_locator":f"table:{ti}:redemption","tiers":rows}
+
+def store(c,raw,h):
+    obj=parse(raw)
+    doc,new=document(c,KEY,"draw",h,h,{"source_url":URL,"period":obj["period"]})
+    if new:
+        for row in obj["tiers"]:section(c,doc,row["locator"],canonical(row))
+        section(c,doc,obj["calendar_locator"],canonical({k:obj[k] for k in ("period","claim_start","claim_end")}))
+    return {"status":"OBSERVED","period":obj["period"],"rows":len(obj["tiers"]),"raw_sha256":h}
+
+def evaluate(c,run,report,latest,record,as_of=None):
+    if report.get(KEY,{}).get("status")!="OBSERVED":return {"status":"SOURCE_UNAVAILABLE","checks":[]}
+    doc=latest(c,KEY)
+    if not doc:return {"status":"SOURCE_UNAVAILABLE","checks":[]}
+    rows=[];calendar=None;refs=[]
+    for sec,loc,raw in c.execute("SELECT id,locator,text FROM document_sections WHERE document_id=?",(doc,)):
+        obj=json.loads(raw)
+        ev=evidence(c,doc,loc,raw,sec);refs.append(ev)
+        if loc.endswith(":redemption"):calendar=obj
+        else:rows.append(obj)
+    if not calendar or {r["tier"] for r in rows}!=set(TIERS):return {"status":"FAILED","checks":[]}
+    rows.sort(key=lambda r:TIERS.index(r["tier"]))
+    start,end=(date.fromisoformat(calendar[k]) for k in ("claim_start","claim_end"))
+    cut=date.fromisoformat(as_of) if as_of else datetime.now(ZoneInfo("Asia/Taipei")).date()
+    n=z3.Int("invoice_number")
+    award=z3.Int("published_face_value")
+    first=rows[2]["numbers"]
+    conditions=[]
+    for i,r in enumerate(rows):
+        digits=r["suffix_digits"]
+        nums=r["numbers"] if i<3 else first
+        conditions.append(z3.Or(*[n%(10**digits)==int(x[-digits:]) for x in nums]))
+    expr=z3.IntVal(0)
+    for r,match in reversed(list(zip(rows,conditions))):
+        expr=z3.If(match,r["amount_twd"],expr)
+    day=z3.Int("claim_day")
+    within=z3.Bool("within_published_window")
+    base=[n>=0,n<10**8,award==expr,within==z3.And(day>=start.toordinal(),day<=end.toordinal())]
+    scope="Published ordinary invoice face value, highest matching tier only; no eligibility, withholding, cloud prize or actual payment determination"
+    checks=[]
+    for name,clause,want in [
+        ("no_award_without_match",z3.And(z3.Not(z3.Or(*conditions)),award>0),"UNSAT"),
+        ("no_award_above_published_maximum",award>rows[0]["amount_twd"],"UNSAT"),
+        ("no_lower_award_when_top_tier_matches",z3.And(conditions[0],award!=rows[0]["amount_twd"]),"UNSAT"),
+        ("start_in_window",z3.And(day==start.toordinal(),z3.Not(within)),"UNSAT"),
+        ("end_in_window",z3.And(day==end.toordinal(),z3.Not(within)),"UNSAT"),
+        ("after_window",z3.And(day>end.toordinal(),within),"UNSAT")]:
+        s=z3.Solver();s.set(timeout=10000);s.add(*base,clause)
+        checks.append(record(c,run,KEY,name,s,want,refs,scope))
+    return {"status":"DIAGNOSTIC_Z3" if all(x["matched"] for x in checks) else "FAILED",
+        **calendar,"as_of":cut.isoformat(),"within_published_dates":start<=cut<=end,
+        "tier_amounts_twd":{r["tier"]:r["amount_twd"] for r in rows},"checks":checks,"scope":scope}

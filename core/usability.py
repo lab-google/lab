@@ -444,6 +444,8 @@ def audit(c,run,report):
     result["vat_threshold"]=vat
     for k in ("invoice","sports","lottery_eligibility"):
         if k in result:result[k]["freshness_verified"]=fresh_laws
+    from core.invoice_draw import evaluate as invoice_draw
+    result["invoice"]["official_draw_table"]=invoice_draw(c,run,report,latest,record)
     result["lottery_draws"]=lottery(c,run,report.get("lottery",{}).get("observations",[]))
     result["commodity"]=commodity(c,run,report)
     from core.agri_trace import evaluate as agri_trace
