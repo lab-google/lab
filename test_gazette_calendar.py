@@ -1,10 +1,11 @@
 from pathlib import Path
+import json
 import tempfile
 import unittest
 from xml.etree import ElementTree as E
 
 from core import gazette_calendar as g
-from core.db import connect, digest, source
+from core.db import canonical, connect, digest, source
 from core.pipeline import index
 from core.rehydrate import reload_solver_models
 from core.usability import record
@@ -55,6 +56,20 @@ class GazetteCalendarTest(unittest.TestCase):
                 c.execute("DELETE FROM document_sections WHERE document_id=? AND locator=?",
                           (r["document_id"], "Record[2]:2"))
                 data = g.evaluate(c, "partial", {g.KEY:r}, record, as_of="2026-12-29")
+                self.assertEqual(data, {"status":"SOURCE_INCOMPLETE", "checks":[]})
+
+    def test_forged_calendar_fields_block_before_z3(self):
+        raw = xml(("1", "中華民國115年12月15日", "中華民國115年12月29日", "14"))
+        with tempfile.TemporaryDirectory() as tmp:
+            with connect(Path(tmp)/"test.sqlite") as c:
+                source(c, g.KEY, g.URL, g.KEY)
+                r = index(c, g.KEY, raw, digest(raw))
+                sec, text = c.execute("SELECT id,text FROM document_sections WHERE document_id=?",
+                                      (r["document_id"],)).fetchone()
+                row = json.loads(text)
+                row.update(Comment_Deadline="中華民國115年12月30日", Comment_Days="15")
+                c.execute("UPDATE document_sections SET text=? WHERE id=?", (canonical(row), sec))
+                data = g.evaluate(c, "forged", {g.KEY:r}, record, as_of="2026-12-29")
                 self.assertEqual(data, {"status":"SOURCE_INCOMPLETE", "checks":[]})
 
     def test_duplicate_deadline_fields_rejected_before_index(self):

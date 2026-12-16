@@ -8,7 +8,7 @@ from zoneinfo import ZoneInfo
 
 import z3
 
-from core.db import canonical, document, evidence, section
+from core.db import canonical, digest, document, evidence, section
 
 KEY = "gazette_daily"
 URL = "https://gazette.nat.gov.tw/egFront/OpenData/downloadXML.jsp"
@@ -36,7 +36,7 @@ def store(c, raw, sha):
                 len(node.findall(f)) > 1 for f in FIELDS):
             raise ValueError("unknown gazette schema")
         rows.append({k: (node.findtext(k) or "").strip() for k in FIELDS})
-    doc, new = document(c, KEY, "snapshot", sha, sha, {"catalog": CATALOG, "source_url": URL, "rows": len(rows)})
+    doc, new = document(c, KEY, "snapshot", [2, sha, rows], sha, {"catalog": CATALOG, "source_url": URL, "rows": len(rows)})
     if new:
         for i, row in enumerate(rows):
             section(c, doc, f"Record[{i+1}]:{row['MetaId']}", canonical(row))
@@ -57,11 +57,11 @@ def evaluate(c, run, report, record, *, as_of=None):
     source = report.get(KEY, {})
     if source.get("status") != "OBSERVED":
         return {"status": "SOURCE_UNAVAILABLE", "checks": []}
-    docs = c.execute("SELECT id,metadata FROM documents WHERE source_id=? AND id=? AND raw_sha256=?",
+    docs = c.execute("SELECT id,metadata,sha256 FROM documents WHERE source_id=? AND id=? AND raw_sha256=?",
                      (KEY, source.get("document_id"), source.get("raw_sha256"))).fetchall()
     if len(docs) != 1:
         return {"status": "SOURCE_UNAVAILABLE", "checks": []}
-    doc, metadata = docs[0]
+    doc, metadata, archive_digest = docs[0]
     cutoff = date.fromisoformat(as_of) if as_of else datetime.now(ZoneInfo("Asia/Taipei")).date()
     try:
         expected = json.loads(metadata)["rows"]
@@ -69,15 +69,17 @@ def evaluate(c, run, report, record, *, as_of=None):
             "SELECT id,locator,text FROM document_sections WHERE document_id=? ORDER BY locator", (doc,))]
         if type(expected) is not int or not 1 <= expected <= 5000 or len(snapshots) != expected:
             raise ValueError("incomplete archive")
-        positions = set()
+        indexed = {}
         for _, loc, _, row in snapshots:
             hit = re.fullmatch(r"Record\[([1-9][0-9]*)\]:(.*)", loc)
             if (not hit or set(row) != set(FIELDS) or any(not isinstance(row[f], str) for f in FIELDS)
                     or hit[2] != row["MetaId"]):
                 raise ValueError("invalid archive locator")
-            positions.add(int(hit[1]))
-        if positions != set(range(1, expected+1)):
+            indexed[int(hit[1])] = row
+        if set(indexed) != set(range(1, expected+1)) or len(indexed) != len(snapshots):
             raise ValueError("incomplete archive positions")
+        if digest([2, source["raw_sha256"], [indexed[i] for i in range(1, expected+1)]]) != archive_digest:
+            raise ValueError("gazette archive content mismatch")
     except (KeyError, TypeError, ValueError):
         return {"status": "SOURCE_INCOMPLETE", "checks": []}
     ids = Counter(row["MetaId"] for _, _, _, row in snapshots)
