@@ -108,11 +108,16 @@ def compare_markets(c,run,ready,record):
         minimum,maximum=min(x[0] for x in items),max(x[0] for x in items)
         gross=sum(i[3] for i in items);weight=sum(i[4] for i in items)
         pooled=gross/weight
-        pairs.append((minimum,maximum,pooled,gross,weight,items))
+        low_share=sum(w for v,_,_,_,w in items if v==minimum)/weight
+        high_share=sum(w for v,_,_,_,w in items if v==maximum)/weight
+        pairs.append((minimum,maximum,pooled,gross,weight,low_share,high_share,items))
         facts.append({"date":day.isoformat(),"crop":crop,"trace_code":trace,"markets":len(items),
              "min_observed":str(minimum),"max_observed":str(maximum),"difference":str(maximum-minimum),
              "weighted_observed_per_kg":str(pooled),"total_observed_amount_twd":str(gross),
              "total_observed_weight_kg":str(weight),
+             "min_reported_weight_share":str(low_share),
+             "max_reported_weight_share":str(high_share),
+             "extremes_same_observation_level":minimum==maximum,
              "min_markets":sorted({m for v,m,e,_,_ in items if v==minimum}),
              "max_markets":sorted({m for v,m,e,_,_ in items if v==maximum}),
              "hypothetical_break_even_extra_cost_per_kg":str(maximum-minimum),
@@ -121,13 +126,22 @@ def compare_markets(c,run,ready,record):
     for start in range(0,len(pairs),64):
         batch=pairs[start:start+64]
         group=z3.Int("comparison_group");lo,hi,spread,weighted=z3.Reals("observed_min observed_max range_width weighted_observed_per_kg")
-        terms=[z3.Or(*[z3.And(group==i,lo==q(low),hi==q(high),weighted==q(pooled)) for i,(low,high,pooled,_,_,_) in enumerate(batch)]),spread==hi-lo]
+        sl,sh=z3.Reals("minimum_observed_weight_share maximum_observed_weight_share")
+        terms=[z3.Or(*[z3.And(group==i,lo==q(low),hi==q(high),weighted==q(pooled),
+                              sl==q(low_share),sh==q(high_share))
+                       for i,(low,high,pooled,_,_,low_share,high_share,_) in enumerate(batch)]),spread==hi-lo]
         wrong=[]
-        for i,(low,high,_,gross,weight,items) in enumerate(batch):
+        for i,(low,high,_,gross,weight,_,_,items) in enumerate(batch):
             values=[q(v) for v,_,_,_,_ in items]
-            wrong.append(z3.And(group==i,z3.Or(spread<0,weighted<lo,weighted>hi,weighted*q(weight)!=q(gross),z3.Not(z3.Or(*[lo==v for v in values])),
+            low_weight=z3.Sum(*[z3.If(lo==q(v),q(w),0) for v,_,_,_,w in items])
+            high_weight=z3.Sum(*[z3.If(hi==q(v),q(w),0) for v,_,_,_,w in items])
+            wrong.append(z3.And(group==i,z3.Or(
+                sl*q(weight)!=low_weight,sh*q(weight)!=high_weight,
+                sl<=0,sl>1,sh<=0,sh>1,
+                z3.And(lo<hi,sl+sh>1),z3.And(lo==hi,z3.Or(sl!=1,sh!=1)),
+                spread<0,weighted<lo,weighted>hi,weighted*q(weight)!=q(gross),z3.Not(z3.Or(*[lo==v for v in values])),
                 z3.Not(z3.Or(*[hi==v for v in values])),*[z3.Or(v<lo,v>hi) for v in values])))
-        for label,query,want in (("same_group_market_range",z3.BoolVal(True),"SAT"),("inconsistent_extreme_or_weighted_value",z3.Or(*wrong),"UNSAT")):
+        for label,query,want in (("same_group_market_range",z3.BoolVal(True),"SAT"),("inconsistent_extreme_weight_or_weighted_value",z3.Or(*wrong),"UNSAT")):
             s=z3.Solver();s.set(timeout=10000);s.add(*terms,query)
             checks.append(record(c,run,"commodity_trace_market_range",f"{start}:{label}",s,want,
                                  [e for *_,items in batch for _,_,e,_,_ in items],scope))
@@ -138,6 +152,7 @@ def compare_markets(c,run,ready,record):
                   key=lambda f:(-Fraction(f["difference"]),f["date"],f["crop"],f["trace_code"]))
     verified=bool(checks) and all(x["matched"] for x in checks)
     return {"status":"DIAGNOSTIC_Z3" if verified else ("FAILED" if checks else "NO_MODEL"),
+            "extreme_share_scope":"Fraction of reported historical kilos at each observed extreme; equal extremes refer to the same weight, not additive or executable capacity.",
             "market_groups":len(pairs),"single_market_groups":len(groups)-len(pairs),
             "different_ranges":sum(hi>lo for lo,hi,*_ in pairs),"reports":facts,"checks":checks,"scope":scope,
             "top_historical_spreads":ranked[:20],

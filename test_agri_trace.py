@@ -87,4 +87,19 @@ class AgriTraceTest(unittest.TestCase):
             self.assertEqual(item["weighted_observed_per_kg"],"4")
             self.assertEqual(item["total_observed_amount_twd"],"40")
             self.assertEqual(item["total_observed_weight_kg"],"10")
+            self.assertEqual(item["min_reported_weight_share"],"9/10")
+            self.assertEqual(item["max_reported_weight_share"],"1/10")
+            self.assertFalse(item["extremes_same_observation_level"])
             self.assertEqual(reload_solver_models(c,"pooled")["reloaded"],4)
+
+    def test_equal_observed_price_counts_same_weight_at_both_extremes(self):
+        rows=[row("pair",交易金額_元="10",交易量_公斤="1"),
+              row("pair",市場代號="105",交易金額_元="90",交易量_公斤="9")]
+        raw=json.dumps(rows,ensure_ascii=False).encode()
+        with connect(":memory:") as c:
+            source(c,KEY,URL,KEY);info=index(c,KEY,raw,digest(raw))
+            result=evaluate(c,"ties",{KEY:info},latest,record,as_of="2026-12-16")
+            [item]=result["market_comparison"]["reports"]
+            self.assertEqual((item["min_reported_weight_share"], item["max_reported_weight_share"]),("1","1"))
+            self.assertTrue(item["extremes_same_observation_level"])
+            self.assertTrue(all(x["matched"] for x in result["market_comparison"]["checks"]))
