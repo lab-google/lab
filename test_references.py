@@ -51,3 +51,17 @@ class References(unittest.TestCase):
         self.assertEqual(article_key("第十之一條"),"10-1")
         self.assertEqual(scan(self.c)["resolved"],1)
         self.assertEqual(dependency_context(self.c,a)["edges"][0]["target"],x)
+    def test_article_range_never_certifies_only_first_endpoint(self):
+        a,=self.law("a","甲法",[("第一條","依乙法第三條至第五條及乙法第六條辦理。")])
+        b,c,d,e=self.law("b","乙法",[(f"第{i}條","文字") for i in "三四五六"])
+        scan(self.c)
+        ctx=dependency_context(self.c,a)
+        self.assertEqual([x["target"] for x in ctx["edges"]],[e])
+        self.assertEqual([x["span"] for x in ctx["unresolved"]],["乙法第三條至第五條"])
+
+    def test_duplicate_title_not_guessed_by_article_presence(self):
+        a,=self.law("a","甲法",[("第一條","依乙法第一條。")])
+        self.law("b","乙法",[("第一條","文字")])
+        self.law("c","乙法",[("第二條","其他版本")])
+        self.assertEqual(scan(self.c)["unknown"],1)
+        self.assertFalse(dependency_context(self.c,a)["edges"])

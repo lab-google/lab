@@ -6,6 +6,7 @@ from core.db import task
 
 ARTICLE=r"第\s*"+NUM+r"\s*(?:(?:[-之]\s*"+NUM+r")\s*條|條(?:\s*之\s*"+NUM+r")?)"
 ARTICLE_RE=re.compile(ARTICLE)
+RANGE_END=re.compile(r"\s*(?:至|到|[～~－—–-])\s*("+ARTICLE+r")")
 SELF=("本條例","本辦法","本規則","本準則","本法")
 REL="CITES_ARTICLE_UNREVIEWED"
 
@@ -55,6 +56,14 @@ def references(text,name,trie):
                     if start and prefix[start-1] in "《「":continue
         k=article_key(m.group())
         if target and k:
+            # The current graph has one target per edge. A range cannot truthfully
+            # point to its first provision and look like a complete citation.
+            end=RANGE_END.match(text,m.end())
+            if end:
+                last=article_key(end.group(1))
+                if last:
+                    yield target,f"{k}..{last}",text[start:end.end()],local
+                    continue
             yield target,k,text[start:m.end()],local
 
 def scan(c):
@@ -74,14 +83,14 @@ def scan(c):
     for name,lid,sec,no,text in rows:
         for target,k,span,local in references(text,name,trie):
             targets={lid} if local else names.get(target,set())
-            hits={x for l in targets for x in index.get((l,k),())}
+            hits={x for l in targets for x in index.get((l,k),())} if len(targets)==1 and '..' not in k else set()
             dest=next(iter(hits)) if len(hits)==1 else None
             edges[(sec,target,k,span)]=dest
     c.executemany("INSERT INTO statute_references VALUES(?,?,?,?,?,?)",
         [(sec,name,k,dest,span,"RESOLVED" if dest else "UNKNOWN") for (sec,name,k,span),dest in edges.items()])
     resolved=sum(v is not None for v in edges.values())
     return {"resolved":resolved,"unknown":len(edges)-resolved,"articles_scanned":len(rows),
-            "scope":"explicit self, quoted and exact known-name suffix references; unreviewed citation only; not legal precedence"}
+            "scope":"explicit self, quoted and exact known-name suffix references; ranges and ambiguous names unresolved; unreviewed citation only; not legal precedence"}
 
 def link_rules(c,run):
     # Only active rules, exact source and target article IDs. Rebuild our own
