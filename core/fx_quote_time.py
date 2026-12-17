@@ -119,6 +119,39 @@ def quote_inventory(c,run,rows,record):
     return {"status":"DIAGNOSTIC_Z3" if verified else "NO_MODEL" if not results else "FAILED",
             "banks":len(by_source),"checks":results,"quoted_gap_observations":diagnostics if verified else []}
 
+def current_archive_quote(c,ev,at):
+    """Bind a live action to its exact quote row and the whole active snapshot."""
+    import json
+    from core.db import canonical,digest
+    from lab import SOURCES
+    row=c.execute("""SELECT d.id,d.source_id,d.raw_sha256,d.sha256,d.metadata,d.external_id,
+        e.locator,e.excerpt,e.section_id
+        FROM evidence e JOIN documents d ON d.id=e.document_id
+        WHERE e.id=? AND d.system_to IS NULL""",(ev,)).fetchone()
+    if row is None:return None
+    doc,key,raw_hash,version,raw_fields,external,locator,excerpt,section_id=row
+    bank=key.removeprefix("bank:")
+    if not raw_hash or not re.fullmatch(r"[0-9a-f]{64}",raw_hash) or bank not in LABELS or key!="bank:"+bank or external!="snapshot":
+        return None
+    try:
+        fields=json.loads(raw_fields)
+        if not isinstance(fields,dict) or canonical(fields)!=raw_fields or set(fields)!={"source_url","source_time","time_parser"}:
+            return None
+        if fields["source_url"]!=SOURCES[bank][1] or fields["time_parser"]!=MARKER or not live_quote_time(fields["source_time"],at):
+            return None
+        rows=c.execute("SELECT id,locator,text FROM document_sections WHERE document_id=?",(doc,)).fetchall()
+        by_loc={loc:body for _,loc,body in rows}
+        if len(by_loc)!=len(rows) or digest([ARCHIVE,raw_hash,fields,by_loc])!=version or (section_id,locator,excerpt) not in rows:
+            return None
+        quote=json.loads(excerpt)
+        if (quote["source"],quote["kind"],quote["currency"]+":cash",quote_instant(quote["source_time"])) != (
+            bank,"cash",locator,quote_instant(fields["source_time"])):
+            return None
+        return quote
+    except (TypeError,ValueError,KeyError,AttributeError):
+        return None
+
+
 def lookup(c, raw_hash, bank, currency, kind, published_at):
     """Read an exact versioned public quote, not a current offer or execution price."""
     import json

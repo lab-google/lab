@@ -34,14 +34,22 @@ class FXQuoteTimeTests(unittest.TestCase):
         at=quote_instant("2026/12/16 00:50")
         self.assertFalse(live_quote_time("2026/12/15 23:59",at))
         with tempfile.TemporaryDirectory() as d:
-            c=connect(Path(d)/"fx.db");init(c);source(c,"fixture","https://example.invalid","fx")
-            params={"source_time":"2026/12/16 00:43","time_parser":MARKER}
-            doc,_=document(c,"fixture","quote","row","synthetic",params)
+            from core.fx_quote_time import archive_quotes
+            raw='<p>更新時間：2026/12/16 00:43</p><table><tr><td>美元(USD)</td><td>現金</td><td>31</td><td>32</td></tr><tr><td>美元(USD)</td><td>即期</td><td>31.2</td><td>31.8</td></tr></table>'.encode()
+            meta={"id":"s04","source_time":"2026/12/16 00:43","layout":"separate",
+                  "sha256":digest(raw),"url":"https://www.firstbank.com.tw/sites/fcb/ForexInquiry"}
+            c=connect(Path(d)/"fx.db");init(c);source(c,"bank:s04",meta["url"],"fx")
+            doc,rows=archive_quotes(c,"bank:s04",meta,raw)
             c.execute("UPDATE documents SET fetched_at=? WHERE id=?",(at.isoformat(),doc))
-            sec=section(c,doc,"USD","fixture")
-            r={**row("s01",params["source_time"]),"evidence_id":evidence(c,doc,"USD","fixture",sec)}
+            r=next(row for row in rows if row["kind"]=="cash")
             ids=fx_actions(c,[r],at=at);self.assertEqual(len(ids),2)
             self.assertEqual(len(current_actions(c,ids,at)),2)
+            forged=fx_actions(c,[{**r,"ask":"33"}],at=at)
+            self.assertEqual(len(current_actions(c,forged,at)),1)
+            sec,original=c.execute("SELECT id,text FROM document_sections WHERE document_id=? AND locator='USD:spot'",(doc,)).fetchone()
+            c.execute("UPDATE document_sections SET text='tampered' WHERE id=?",(sec,))
+            self.assertEqual(current_actions(c,ids,at),[])
+            c.execute("UPDATE document_sections SET text=? WHERE id=?",(original,sec))
             self.assertEqual(current_actions(c,ids,quote_instant("2026/12/16 00:54")),[])
             c.execute("UPDATE documents SET metadata='{}' WHERE id=?",(doc,))
             self.assertEqual(current_actions(c,ids,at),[])

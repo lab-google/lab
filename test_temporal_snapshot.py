@@ -4,9 +4,9 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 from core.action_store import current_actions, init, plan_action_ids
-from core.db import connect, document, evidence, section, source
+from core.db import connect, digest, source
 from core.domain_actions import fx_actions
-from core.fx_quote_time import MARKER, quote_instant
+from core.fx_quote_time import archive_quotes, quote_instant
 from core.rehydrate import reload_solver_models
 
 class TemporalSnapshot(unittest.TestCase):
@@ -17,13 +17,13 @@ class TemporalSnapshot(unittest.TestCase):
             c = connect(Path(tmp) / "fixture.db")
             self.addCleanup(c.close)
             init(c)
-            source(c, "fixture", "https://example.invalid", "fx")
-            doc,_ = document(c, "fixture", "USD", "quote", "synthetic",
-                             {"source_time": stamp, "time_parser": MARKER})
-            c.execute("UPDATE documents SET fetched_at=? WHERE id=?", (quote_instant(stamp).isoformat(), doc))
-            loc = section(c, doc, "USD", "quote")
-            ids = fx_actions(c, [{"currency":"USD","kind":"cash","bid":"31","ask":"32",
-                                  "source_time":stamp,"evidence_id":evidence(c,doc,"USD","quote",loc)}], at=boundary)
+            raw=('<p>更新時間：'+stamp+'</p><table><tr><td>美元(USD)</td><td>現金</td><td>31</td><td>32</td></tr></table>').encode()
+            meta={"id":"s04","source_time":stamp,"layout":"separate","sha256":digest(raw),
+                  "url":"https://www.firstbank.com.tw/sites/fcb/ForexInquiry"}
+            source(c,"bank:s04",meta["url"],"fx")
+            doc,rows=archive_quotes(c,"bank:s04",meta,raw)
+            c.execute("UPDATE documents SET fetched_at=? WHERE id=?",(quote_instant(stamp).isoformat(),doc))
+            ids=fx_actions(c,rows,at=boundary)
             with patch("core.action_store.datetime") as clock:
                 clock.now.side_effect = [boundary, boundary + timedelta(microseconds=1)]
                 self.assertEqual(len(current_actions(c, ids)), 2)
