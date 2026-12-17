@@ -230,3 +230,27 @@ class CBCTermDepositsTests(unittest.TestCase):
             c.execute("UPDATE documents SET fetched_at=? WHERE id=?",("2026-12-14T16:00:00",doc))
             self.assertEqual(evaluate(c,"bad",{key:receipt},record,latest,as_of=date(2026,12,17))["status"],"FAILED")
             self.assertEqual(c.execute("SELECT COUNT(*) FROM solver_results WHERE run_id='bad'").fetchone()[0],0)
+
+
+    def test_proof_requires_cbc_endpoint_metadata_and_original_section_ids(self):
+        import json
+        from core.cbc_term_deposits import validated_snapshot
+        key="bank_deposit_cbc"; data=make([row()])
+        with connect(":memory:") as c:
+            source(c,key,URL,"finance")
+            receipt=index(c,key,data,digest(data))
+            doc=receipt["document_id"]
+            meta=json.loads(c.execute("SELECT metadata FROM documents WHERE id=?",(doc,)).fetchone()[0])
+            self.assertIsNotNone(validated_snapshot(c,receipt))
+            for patch in ({"rows":True},{"source_url":"https://example.invalid"},{"locator_scheme":"outdated"}):
+                c.execute("UPDATE documents SET metadata=? WHERE id=?",(canonical({**meta,**patch}),doc))
+                self.assertIsNone(validated_snapshot(c,receipt))
+            c.execute("UPDATE documents SET metadata=? WHERE id=?",(canonical(meta),doc))
+            source(c,key,"https://example.invalid","finance")
+            self.assertIsNone(validated_snapshot(c,receipt))
+            source(c,key,URL,"finance")
+            c.execute("UPDATE document_sections SET id='relabelled' WHERE document_id=?",(doc,))
+            self.assertIsNone(validated_snapshot(c,receipt))
+            result=evaluate(c,"bad-proof",{key:receipt},record,latest,as_of=date(2026,12,15))
+            self.assertEqual(result["status"],"FAILED")
+            self.assertFalse(c.execute("SELECT id FROM solver_results WHERE run_id='bad-proof'").fetchone())

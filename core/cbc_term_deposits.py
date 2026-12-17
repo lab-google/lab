@@ -141,21 +141,28 @@ def compare_institutions(c,run,day,groups,record):
 def validated_snapshot(c,receipt):
     """Read exactly the receipt-bound, normalized set of source rows."""
     sha=receipt.get("raw_sha256"); count=receipt.get("rows")
-    if receipt.get("status")!="OBSERVED" or not isinstance(sha,str) or type(count) is not int or count<1:
+    if (receipt.get("status")!="OBSERVED" or not isinstance(sha,str)
+            or not re.fullmatch(r"[0-9a-f]{64}",sha) or type(count) is not int or not 1<=count<=100000):
         return None
     wanted_doc=receipt.get("document_id")
     if not isinstance(wanted_doc,str) or not wanted_doc:return None
-    entry=c.execute("""SELECT id,metadata,sha256,fetched_at FROM documents WHERE source_id='bank_deposit_cbc'
-      AND external_id='snapshot' AND raw_sha256=? AND id=?""",
+    entry=c.execute("""SELECT d.id,d.metadata,d.sha256,d.fetched_at,s.url
+      FROM documents d JOIN sources s ON s.id=d.source_id WHERE d.source_id='bank_deposit_cbc'
+      AND d.external_id='snapshot' AND d.raw_sha256=? AND d.id=?""",
       (sha,wanted_doc)).fetchone()
     if not entry:return None
-    doc,metadata,version,fetched_at=entry
-    archived=c.execute("SELECT id,locator,text FROM document_sections WHERE document_id=? ORDER BY locator",(doc,)).fetchall()
+    doc,metadata,version,fetched_at,registered_url=entry
     try:
         meta=json.loads(metadata)
-        if meta.get("rows")!=count or len(archived)!=count:return None
+        if (registered_url!=URL or meta.get("source_url")!=URL
+                or meta.get("locator_scheme")!="csv-physical-lines-and-rate-mode-v1"
+                or type(meta.get("rows")) is not int or meta["rows"]!=count):
+            return None
+        archived=c.execute("SELECT id,locator,text FROM document_sections WHERE document_id=? ORDER BY locator LIMIT ?",
+                           (doc,count+1)).fetchall()
+        if len(archived)!=count or len({loc for _,loc,_ in archived})!=count:return None
         indexed=[(sec,loc,raw,json.loads(raw)) for sec,loc,raw in archived]
-        if any(loc!=locator(item) for _,loc,_,item in indexed):return None
+        if any(loc!=locator(item) or sec!=digest([doc,loc]) for sec,loc,_,item in indexed):return None
         if digest(snapshot_version(sha,[item for _,_,_,item in indexed]))!=version:return None
     except (AttributeError,KeyError,TypeError,ValueError):
         return None
