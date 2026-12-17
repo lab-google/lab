@@ -6,6 +6,7 @@ from zoneinfo import ZoneInfo
 TAIPEI=ZoneInfo("Asia/Taipei")
 MAX_QUOTE_GAP_SECONDS=600
 MARKER="fx_quote_time_v2"
+ARCHIVE="bank_quote_sections_v2"
 STAMP=r"(20\d{2})[/.-](\d{1,2})[/.-](\d{1,2})\s+(\d{1,2}):(\d{2})(?::(\d{2}))?"
 LABELS={"s01":r"牌價最新掛牌時間|掛牌時間","s02":r"牌告(?:匯率)?時間|更新時間",
         "s03":r"更新時間","s04":r"牌告(?:匯率)?時間|更新時間"}
@@ -47,17 +48,27 @@ def pair_candidates(rows):
 def archive_quotes(c, key, meta, raw):
     """Release solver inputs only when all stored rows match the verified HTML."""
     from bs4 import BeautifulSoup
-    from lab import quotes
+    from lab import SOURCES,quotes
     from core.db import canonical,digest,document,evidence,section
     raw_hash=meta["sha256"]
     if digest(raw)!=raw_hash or key!="bank:"+meta.get("id",""):
         raise ValueError("bank quote raw identity mismatch")
-    rows=quotes(meta,BeautifulSoup(raw,"html.parser"))
+    sid=meta["id"]
+    configured=SOURCES.get(sid)
+    if sid not in LABELS or not configured or (meta["url"],meta["layout"])!=configured[1:]:
+        raise ValueError("bank quote source mismatch")
+    soup=BeautifulSoup(raw,"html.parser")
+    declared=meta.get("source_time")
+    public=explicit_quote_time(sid,soup.get_text(" ",strip=True))
+    if declared is not None and (quote_instant(declared) is None or quote_instant(declared)!=quote_instant(public)):
+        raise ValueError("bank quote time not bound to public page")
+    # A caller that withheld a timestamp (e.g. future quote) may not regain it.
+    rows=quotes({**meta,"source_time":public if declared is not None else None},soup)
     if not rows:
         raise ValueError("no quotes")
     expected={r["currency"]+":"+r["kind"]:canonical(r) for r in rows}
-    fields={"source_url":meta["url"],"source_time":meta.get("source_time"),"time_parser":MARKER}
-    version=["bank_quote_sections_v1",raw_hash,fields,expected]
+    fields={"source_url":meta["url"],"source_time":public if declared is not None else None,"time_parser":MARKER}
+    version=[ARCHIVE,raw_hash,fields,expected]
     doc,new=document(c,key,"snapshot",version,raw_hash,fields)
     if new:
         for loc,body in expected.items():
@@ -107,3 +118,58 @@ def quote_inventory(c,run,rows,record):
     verified=bool(results) and all(r["matched"] for r in results)
     return {"status":"DIAGNOSTIC_Z3" if verified else "NO_MODEL" if not results else "FAILED",
             "banks":len(by_source),"checks":results,"quoted_gap_observations":diagnostics if verified else []}
+
+def lookup(c, raw_hash, bank, currency, kind, published_at):
+    """Read an exact versioned public quote, not a current offer or execution price."""
+    import json
+    from fractions import Fraction
+    import z3
+    from core.db import canonical,digest
+    from core.ir import q
+    from lab import SOURCES
+    if not re.fullmatch(r"[0-9a-f]{64}",raw_hash):
+        raise ValueError("explicit raw SHA256 required")
+    if bank not in LABELS or not re.fullmatch(r"[A-Z]{3}",currency) or kind not in ("cash","spot"):
+        raise ValueError("invalid bank source, currency or quote kind")
+    if not re.fullmatch(r"20[0-9]{2}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}(?::[0-9]{2})?\+08:00",published_at):
+        raise ValueError("exact Taipei publication timestamp required")
+    expected_time=datetime.fromisoformat(published_at)
+    key="bank:"+bank
+    docs=c.execute("""SELECT id,sha256,metadata FROM documents WHERE
+        source_id=? AND external_id='snapshot' AND raw_sha256=? ORDER BY fetched_at DESC,id""",
+        (key,raw_hash)).fetchall()
+    verified={}
+    for doc,archive_hash,header in docs:
+        try:
+            fields=json.loads(header)
+            if not isinstance(fields,dict) or canonical(fields)!=header or set(fields)!={"source_url","source_time","time_parser"}:
+                continue
+            if fields["source_url"]!=SOURCES[bank][1] or fields["time_parser"]!=MARKER or quote_instant(fields["source_time"])!=expected_time:
+                continue
+            sections=c.execute("SELECT id,locator,text FROM document_sections WHERE document_id=?",(doc,)).fetchall()
+            expected={loc:body for _,loc,body in sections}
+            if len(expected)!=len(sections) or digest([ARCHIVE,raw_hash,fields,expected])!=archive_hash:
+                continue
+            for sec,loc,body in sections:
+                if loc==currency+":"+kind:
+                    quote=json.loads(body)
+                    if (quote["source"],quote["currency"],quote["kind"],quote_instant(quote["source_time"]))!=(bank,currency,kind,expected_time):
+                        continue
+                    verified.setdefault(archive_hash,(doc,sec,loc,quote))
+        except (KeyError,TypeError,ValueError):
+            continue
+    if len(verified)!=1:
+        return {"status":"OBSERVATION_UNAVAILABLE"}
+    doc,sec,loc,row=next(iter(verified.values()))
+    bid,ask=Fraction(row["bid"]),Fraction(row["ask"])
+    if not 0<bid<=ask:
+        return {"status":"OBSERVATION_UNAVAILABLE"}
+    b,a,g=z3.Reals("fx_observed_bid fx_observed_ask fx_observed_gap")
+    solver=z3.Solver()
+    solver.add(b==q(bid),a==q(ask),g==a-b)
+    if solver.check()!=z3.sat or not z3.is_true(z3.simplify(solver.model().eval(g)==q(ask-bid))):
+        return {"status":"UNDETERMINED"}
+    return {"status":"OBSERVED","bank":bank,"currency":currency,"quote_kind":kind,
+            "published_at_taipei":expected_time.isoformat(),"bid":str(bid),"ask":str(ask),"quoted_gap":str(ask-bid),
+            "provenance":{"source_url":SOURCES[bank][1],"raw_sha256":raw_hash,"document_id":doc,"section_id":sec,"locator":loc},
+            "scope":"Historical published quote and exact indicative gap, not an executable rate; no fees or eligibility inferred."}

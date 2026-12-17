@@ -44,6 +44,8 @@ def main():
     cbc=sub.add_parser("cbc-term-observation")
     for name in ("snapshot","date","bank","kind","mode"):cbc.add_argument("--"+name,required=True)
     cbc.add_argument("--term-field",required=True,type=int)
+    fx=sub.add_parser("fx-quote-observation")
+    for name in ("snapshot","bank","currency","kind","published-at"):fx.add_argument("--"+name,required=True)
     ag=sub.add_parser("agri-observation")
     for name in ("snapshot","date","crop","market","trace"):ag.add_argument("--"+name,required=True)
     q=sub.add_parser("query");q.add_argument("--run");q.add_argument("--cash",required=True);q.add_argument("--capital",required=True)
@@ -79,6 +81,11 @@ def main():
         if args.cmd=="cbc-term-observation":
             from core.cbc_term_deposits import lookup
             try:result=lookup(c,args.snapshot,args.date,args.bank,args.kind,args.mode,args.term_field)
+            except ValueError as exc:p.error(str(exc))
+            print(json.dumps(result,ensure_ascii=False,indent=2));return
+        if args.cmd=="fx-quote-observation":
+            from core.fx_quote_time import lookup
+            try:result=lookup(c,args.snapshot,args.bank,args.currency,args.kind,args.published_at)
             except ValueError as exc:p.error(str(exc))
             print(json.dumps(result,ensure_ascii=False,indent=2));return
         if args.cmd=="agri-observation":

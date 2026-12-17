@@ -69,9 +69,9 @@ class FXQuoteTimeTests(unittest.TestCase):
     def test_bank_archive_checks_raw_digest_and_requires_exact_sqlite_rows(self):
         from core.fx_quote_time import archive_quotes
         from core.db import canonical
-        raw='<table><tr><td>美元(USD)</td><td>即期</td><td>31</td><td>32</td></tr></table>'.encode()
+        raw='<p>更新時間：2026/12/16 00:43</p><table><tr><td>美元(USD)</td><td>即期</td><td>31</td><td>32</td></tr></table>'.encode()
         key="bank:s04"
-        meta={"id":"s04","source_time":"2026/12/16 00:43","layout":"separate","sha256":digest(raw),"url":"https://example.invalid"}
+        meta={"id":"s04","source_time":"2026/12/16 00:43","layout":"separate","sha256":digest(raw),"url":"https://www.firstbank.com.tw/sites/fcb/ForexInquiry"}
         with tempfile.TemporaryDirectory() as d,connect(Path(d)/"fx.db") as c:
             source(c,key,meta["url"],"bank")
             legacy,_=document(c,key,"snapshot",{"raw_sha256":digest(raw),"parser":MARKER,"source_time":meta["source_time"]},digest(raw))
@@ -89,3 +89,34 @@ class FXQuoteTimeTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,"archive header"):
                 archive_quotes(c,key,meta,raw)
             self.assertEqual(c.execute("SELECT COUNT(*) FROM evidence WHERE document_id=?",(doc,)).fetchone()[0],1)
+
+    def test_exact_readonly_quote_refuses_relabelled_time_or_corrupt_archive(self):
+        from core.fx_quote_time import archive_quotes,lookup
+        from core.query import readonly
+        from core.db import canonical
+        raw='<p>更新時間：2026/12/16 00:43</p><table><tr><td>美元(USD)</td><td>即期</td><td>31.25</td><td>32.75</td></tr></table>'.encode()
+        sha=digest(raw)
+        key="bank:s04"
+        stamp="2026-12-16T00:43:00+08:00"
+        args=(sha,"s04","USD","spot",stamp)
+        meta={"id":"s04","source_time":"2026/12/16 00:43","layout":"separate",
+              "sha256":sha,"url":"https://www.firstbank.com.tw/sites/fcb/ForexInquiry"}
+        with tempfile.TemporaryDirectory() as d:
+            path=Path(d)/"fx.db"
+            with connect(path) as c:
+                source(c,key,meta["url"],"bank")
+                with self.assertRaisesRegex(ValueError,"public page"):
+                    archive_quotes(c,key,{**meta,"source_time":"2026/12/16 00:44"},raw)
+                with self.assertRaisesRegex(ValueError,"source mismatch"):
+                    archive_quotes(c,key,{**meta,"url":"https://example.invalid"},raw)
+                doc,_=archive_quotes(c,key,meta,raw)
+            with readonly(path) as c:
+                result=lookup(c,*args)
+                self.assertEqual((result["status"],result["quoted_gap"]),("OBSERVED","3/2"))
+                self.assertEqual(result["provenance"]["locator"],"USD:spot")
+                self.assertEqual(c.total_changes,0)
+                self.assertEqual(lookup(c,*args[:-1],"2026-12-16T00:44:00+08:00")["status"],"OBSERVATION_UNAVAILABLE")
+                self.assertEqual(lookup(c,sha,"s04","USD","cash",stamp)["status"],"OBSERVATION_UNAVAILABLE")
+            with connect(path) as c:
+                c.execute("INSERT INTO document_sections VALUES(?,?,?,?)",("damaged",doc,"unbound",canonical({})))
+                self.assertEqual(lookup(c,*args)["status"],"OBSERVATION_UNAVAILABLE")
