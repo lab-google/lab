@@ -7,7 +7,7 @@ from bs4 import BeautifulSoup
 import z3
 
 from core.db import canonical,document,evidence,section
-from core.taifex_observations import parse as parse_quote
+from core.taifex_observations import observation_snapshot, parse as parse_quote
 
 KEY="taifex_index_contract_codes"
 URL="https://www.taifex.com.tw/cht/4/contractName1"
@@ -53,18 +53,20 @@ def evaluate(c,run,report,costs,record,latest,*,as_of=None):
     result={"status":"NO_MODEL","linked_contract_dates":[],"checks":[],
             "scope":"same report date; posted exchange collateral benchmark only",
             "unmatched_name":0,"unmatched_quote":0,"future_dated_quotes":0}
-    mapsrc=latest(c,KEY) if report.get(KEY,{}).get("status")=="OBSERVED" else None
-    quotesrc=latest(c,"futures_day") if report.get("futures_day",{}).get("status")=="OBSERVED" else None
+    mapsrc,maprows,map_reason=observation_snapshot(c,KEY,report.get(KEY,{}),latest,table_rows=True)
+    quotesrc,quoterows,quote_reason=observation_snapshot(c,"futures_day",report.get("futures_day",{}),latest)
+    if map_reason or quote_reason:
+        result["source_gaps"]={k:v for k,v in ((KEY,map_reason),("futures_day",quote_reason)) if v}
     margins=costs.get("sources",{}).get("taifex_index_margin",{})
     if not mapsrc or not quotesrc or margins.get("status")!="DIAGNOSTIC_Z3":
         return result
     symbols={}
-    for sec,loc,raw in c.execute("SELECT id,locator,text FROM document_sections WHERE document_id=?",(mapsrc,)):
+    for sec,loc,raw in maprows:
         row=json.loads(raw)
         symbols[row["name"]]=(row["code"],sec,loc,raw)
 
     quotes={}
-    for sec,loc,raw in c.execute("SELECT id,locator,text FROM document_sections WHERE document_id=? ORDER BY locator",(quotesrc,)):
+    for sec,loc,raw in quoterows:
         row=json.loads(raw)
         code=row.get("Contract")
         if not isinstance(code,str) or not re.fullmatch(r"[0-9]{6}",str(row.get("ContractMonth(Week)",""))):

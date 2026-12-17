@@ -4,6 +4,7 @@ from tempfile import TemporaryDirectory
 import unittest
 
 from core.db import canonical, connect, digest, document, section, source
+from core.pipeline import URLS
 from core.rehydrate import reload_solver_models
 from core.taifex_observations import parse
 from core.usability import futures
@@ -38,7 +39,7 @@ class TaifexObservations(unittest.TestCase):
                 doc,_=document(c,key,"snapshot",rows,digest(rows))
                 for i,row in enumerate(rows):
                     section(c,doc,str(i),canonical(row))
-                report[key]={"status":"OBSERVED"}
+                report[key]={"status":"OBSERVED","rows":len(rows),"raw_sha256":digest(rows)}
             outcome=futures(c,"fixture",report)
             reloaded=reload_solver_models(c,"fixture")
             c.close()
@@ -73,7 +74,7 @@ class TaifexObservations(unittest.TestCase):
                 source(c,"options_day","https://openapi.taifex.com.tw/","derivatives")
                 doc,_=document(c,"options_day","snapshot",data,digest(data))
                 for i,x in enumerate(data):section(c,doc,str(i),canonical(x))
-                actual=evaluate_option_pairs(c,"options",{"options_day":{"status":"OBSERVED"}},record,latest)
+                actual=evaluate_option_pairs(c,"options",{"options_day":{"status":"OBSERVED","rows":len(data),"raw_sha256":digest(data)}},record,latest)
                 self.assertEqual((actual["status"],actual["pairs"],actual["sessions"]),("DIAGNOSTIC_Z3",1,{"一般":1}))
                 self.assertEqual(actual["paired_reported_volumes"],{"一般":{"call":1234,"put":1000,"call_minus_put":234}})
                 self.assertEqual(actual["counts"]["conflicting_keys"],1)
@@ -93,7 +94,7 @@ class TaifexObservations(unittest.TestCase):
                   for day in ("20261214","20261215") for right in ("買權","賣權")]
             doc,_=document(c,key,"snapshot",rows,digest(rows))
             for i,row in enumerate(rows):section(c,doc,str(i),canonical(row))
-            report={key:{"status":"OBSERVED"}}
+            report={key:{"status":"OBSERVED","rows":len(rows),"raw_sha256":digest(rows)}}
             at=date(2026,12,14)
             prices=evaluate(c,"prices",report,record,latest,as_of=at)
             pairs=evaluate_option_pairs(c,"pairs",report,record,latest,as_of=at)
@@ -105,3 +106,25 @@ class TaifexObservations(unittest.TestCase):
             earlier=evaluate_option_pairs(c,"early",report,record,latest,as_of=date(2026,12,13))
             self.assertEqual((earlier["status"],earlier["pairs"],earlier["checks"]),("INVENTORY_ONLY",0,[]))
             self.assertEqual(reload_solver_models(c,"pairs")["reloaded"],2)
+
+    def test_stale_or_partial_receipt_never_creates_taifex_models(self):
+        from core.taifex_observations import evaluate, evaluate_option_pairs
+        from core.usability import latest, record
+        with TemporaryDirectory() as root, connect(Path(root)/"receipts.sqlite") as c:
+            key="options_day"
+            source(c,key,URLS[key],key)
+            rows=[observed_row(key,Contract="TXO",StrikePrice="20000",CallPut=side,TradingHalt="",**{"ContractMonth(Week)":"202612"})
+                  for side in ("買權","賣權")]
+            doc,_=document(c,key,"snapshot",rows,digest(rows))
+            for i,row in enumerate(rows):
+                section(c,doc,str(i),canonical(row))
+            receipt={"status":"OBSERVED","rows":len(rows),"raw_sha256":digest(rows)}
+            self.assertEqual(evaluate_option_pairs(c,"valid",{key:receipt},record,latest)["pairs"],1)
+            stale={key:{**receipt,"raw_sha256":"0"*64}}
+            result=evaluate_option_pairs(c,"stale",stale,record,latest)
+            self.assertEqual((result["status"],result["reason"],result["checks"]),
+                             ("SOURCE_UNAVAILABLE","snapshot_receipt_mismatch",[]))
+            self.assertEqual(evaluate(c,"stale",stale,record,latest)["checks"],[])
+            c.execute("UPDATE document_sections SET locator='4' WHERE document_id=? AND locator='1'",(doc,))
+            partial=evaluate_option_pairs(c,"partial",{key:receipt},record,latest)
+            self.assertEqual((partial["reason"],partial["checks"]),("incomplete_snapshot_sections",[]))

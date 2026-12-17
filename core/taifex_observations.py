@@ -46,17 +46,38 @@ def as_of_day(value=None):
     return value
 
 
+def observation_snapshot(c, key, receipt, latest, *, table_rows=False):
+    """Reject a previous or incomplete observation snapshot before modeling it."""
+    if receipt.get("status") != "OBSERVED":
+        return None, [], "source_not_observed"
+    count=receipt.get("rows")
+    sha=receipt.get("raw_sha256")
+    doc=latest(c,key)
+    if (type(count) is not int or count<=0 or not isinstance(sha,str)
+            or not re.fullmatch(r"[0-9a-f]{64}",sha) or not doc
+            or not c.execute("SELECT 1 FROM documents WHERE id=? AND source_id=? AND raw_sha256=? AND system_to IS NULL",
+                             (doc,key,sha)).fetchone()):
+        return None, [], "snapshot_receipt_mismatch"
+    rows=c.execute("SELECT id,locator,text FROM document_sections WHERE document_id=? ORDER BY locator",(doc,)).fetchall()
+    locators={item[1] for item in rows}
+    if (len(rows)!=count or len(locators)!=count or
+        (not table_rows and locators!={str(i) for i in range(count)}) or
+        (table_rows and not all(re.fullmatch(r"0|[1-9][0-9]*",loc) for loc in locators))):
+        return None, [], "incomplete_snapshot_sections"
+    return doc, rows, None
+
+
 def evaluate(c, run, report, record, latest, *, as_of=None):
     cutoff=as_of_day(as_of)
     checks=[];sources={};problems=False;observed=False
     for key in FIELDS:
         counts=Counter();dates=set();samples={}
         src=report.get(key,{})
-        doc=latest(c,key) if src.get("status")=="OBSERVED" else None
+        doc,rows,reason=observation_snapshot(c,key,src,latest)
         if not doc:
-            sources[key]={"status":"SOURCE_UNAVAILABLE","source_status":src.get("status","MISSING")}
+            sources[key]={"status":"SOURCE_UNAVAILABLE","source_status":src.get("status","MISSING"),"reason":reason}
             continue
-        for sec,loc,raw in c.execute("SELECT id,locator,text FROM document_sections WHERE document_id=? ORDER BY locator",(doc,)):
+        for sec,loc,raw in rows:
             try:
                 dt,session,qty,prices=parse(json.loads(raw),key)
             except (ValueError, KeyError, TypeError, ZeroDivisionError):
@@ -121,12 +142,10 @@ def option_identity(row):
 def evaluate_option_pairs(c,run,report,record,latest,*,as_of=None):
     """Pair historical close observations, never a synchronous executable quote."""
     cutoff=as_of_day(as_of).isoformat()
-    if report.get("options_day",{}).get("status")!="OBSERVED":
-        return {"status":"SOURCE_UNAVAILABLE","pairs":0,"checks":[]}
-    doc=latest(c,"options_day")
-    if doc is None:return {"status":"SOURCE_UNAVAILABLE","pairs":0,"checks":[]}
+    doc,rows,reason=observation_snapshot(c,"options_day",report.get("options_day",{}),latest)
+    if doc is None:return {"status":"SOURCE_UNAVAILABLE","reason":reason,"pairs":0,"checks":[]}
     grouped={};counts=Counter()
-    for sec,loc,raw in c.execute("SELECT id,locator,text FROM document_sections WHERE document_id=? ORDER BY locator",(doc,)):
+    for sec,loc,raw in rows:
         try:
             key,right,observed=option_identity(json.loads(raw))
         except (ValueError,KeyError,TypeError,ZeroDivisionError):
