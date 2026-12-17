@@ -20,7 +20,11 @@ URLS = {ORD: BASE+"4629a285-bb07-46ec-8bdc-37385a64a52d/download",
 TITLE = "桃園市建築管理自治條例"
 ORDER = "府法制字第1130100429號"
 ISSUE_SHA = "5f56dd39738288a760cfb3efe8c82f07445cb714b134d232898313ebcfecf6e5"
-ARCHIVE = "local-ordinance-v3"
+GAZETTE_ARCHIVE = "local-ordinance-v3"
+INVENTORY_ARCHIVE = "local-ordinance-inventory-v4"
+
+def archive_version(key):
+    return GAZETTE_ARCHIVE if key==GAZ else INVENTORY_ARCHIVE
 # Verified against the city's issue list row which identifies both issue 507
 # and the exact /Doc/11309.pdf edition. The order itself was signed earlier.
 ISSUE_INDEX_EVIDENCE = {
@@ -38,17 +42,24 @@ def inventory(raw, key):
         text = raw.decode("utf-8-sig")
     except UnicodeDecodeError:
         text = raw.decode("cp950")
-    rows = csv.DictReader(StringIO(text), strict=True)
+    header = ["序", "日期", "標題", "法規類別"]
+    reader = csv.reader(StringIO(text,newline=""), strict=True)
+    out, serials = [], set()
     try:
-        if rows.fieldnames != ["序", "日期", "標題", "法規類別"]:
+        if next(reader,None)!=header:
             raise ValueError("unknown local ordinance inventory")
-        parsed = list(rows)
+        parsed=[]
+        while True:
+            start=reader.line_num+1
+            cells=next(reader,None)
+            if cells is None:break
+            if not cells:continue
+            if len(cells)!=len(header):
+                raise ValueError("unknown local ordinance inventory")
+            parsed.append((start,reader.line_num,dict(zip(header,cells))))
     except csv.Error as exc:
         raise ValueError("unknown local ordinance inventory") from exc
-    out, serials = [], set()
-    for i, row in enumerate(parsed, 2):
-        if None in row or any(v is None for v in row.values()):
-            raise ValueError("unknown local ordinance inventory")
+    for first,last,row in parsed:
         serial = row["序"].strip()
         if not re.fullmatch(r"[1-9][0-9]{0,8}", serial) or serial in serials or not row["標題"].strip():
             raise ValueError("unknown local ordinance inventory")
@@ -60,7 +71,7 @@ def inventory(raw, key):
         if int(m[1]) == 0:
             raise ValueError("unknown local ordinance inventory")
         day = date(int(m[1])+1911, int(m[2]), int(m[3]))
-        out.append((f"csv-row:{i}", {**row, "listed_date": str(day)}))
+        out.append((f"csv-lines:{first}-{last}", {**row, "listed_date": str(day)}))
     if not out:
         raise ValueError("unknown local ordinance inventory")
     return out
@@ -105,7 +116,7 @@ def verified_sections(c, key, doc, sha):
         sections = list(c.execute("SELECT id,locator,text FROM document_sections WHERE document_id=? ORDER BY locator", (doc,)))
         encoded=[(loc,text) for _,loc,text in sections]
         if (len(sections) != metadata["rows"] or len({loc for loc,_ in encoded})!=len(encoded)
-            or digest(encoded) != metadata.get("section_digest") or digest([ARCHIVE,key,sha,encoded])!=receipt[1]):
+            or digest(encoded) != metadata.get("section_digest") or digest([archive_version(key),key,sha,encoded])!=receipt[1]):
             return []
         decoded = [(doc,sec,loc,text,json.loads(text)) for sec,loc,text in sections]
         return decoded if all(isinstance(row[-1],dict) and canonical(row[-1])==row[-2] for row in decoded) else []
@@ -129,7 +140,7 @@ def store(c, key, raw, sha):
         raise ValueError("historical gazette checksum mismatch")
     rows = pdf_articles(raw) if key == GAZ else inventory(raw, key)
     encoded = sorted((loc,canonical(row)) for loc,row in rows)
-    doc, new = document(c, key, "snapshot", [ARCHIVE,key,sha,encoded], sha,
+    doc, new = document(c, key, "snapshot", [archive_version(key),key,sha,encoded], sha,
                         {"catalog": CATALOG if key != GAZ else URLS[GAZ],
                          "source_url":URLS[key],"rows":len(encoded),"section_digest":digest(encoded)})
     if new:

@@ -65,7 +65,7 @@ class LocalOrdinanceTest(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "unknown local ordinance inventory"):
                     inventory((header + row + tail).encode(), ORD)
         good = inventory((header + row + "5,113.04.19,條文乙,自治條例\n").encode(), ORD)
-        self.assertEqual([loc for loc, _ in good], ["csv-row:2", "csv-row:3"])
+        self.assertEqual([loc for loc, _ in good], ["csv-lines:2-2", "csv-lines:3-3"])
 
     def test_rewritten_header_cannot_rebind_rewritten_rows_to_raw_snapshot(self):
         import json
@@ -91,3 +91,12 @@ class LocalOrdinanceTest(unittest.TestCase):
             self.assertEqual(article_lookup(c,"0"*64,ISSUE_SHA,15,"2024-05-13")["status"],"BEFORE_PUBLICATION")
             self.assertEqual(article_lookup(c,"0"*64,ISSUE_SHA,15,"2024-05-14")["status"],"SOURCE_UNAVAILABLE")
             self.assertEqual(article_lookup(c,"0"*64,"1"*64,15,"2024-05-13")["status"],"SOURCE_UNAVAILABLE")
+
+    def test_inventory_locator_uses_physical_lines(self):
+        raw=('序,日期,標題,法規類別\r\n'
+             '\r\n'
+             '1,113.04.18,"第一\r\n條",自治條例\r\n'
+             '2,113.04.19,第二條,自治條例\r\n').encode()
+        rows=inventory(raw,ORD)
+        self.assertEqual([loc for loc,_ in rows],["csv-lines:3-4","csv-lines:5-5"])
+        self.assertEqual(rows[0][1]["標題"],"第一\r\n條")
