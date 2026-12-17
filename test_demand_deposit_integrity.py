@@ -30,3 +30,24 @@ class DemandDepositIntegrityTest(unittest.TestCase):
             self.assertEqual((blocked["status"],blocked["checks"],blocked["unverified_sources"]),("FAILED",[],[k]))
             with self.assertRaisesRegex(ValueError,"raw identity"):
                 index(c,k,b,"0"*64)
+
+
+    def test_html_and_cbc_reject_post_capture_rows_and_unzoned_archive(self):
+        from test_cbc_term_deposits import DEMAND,make
+        with connect(":memory:") as c:
+            for k,data in (("bank_deposit",archive("2026/12/15","0.25")),
+                           ("bank_deposit_cbc",make([DEMAND]))):
+                with self.subTest(key=k):
+                    source(c,k,URLS[k],"bank")
+                    receipt=index(c,k,data,digest(data))
+                    key=receipt["document_id"]
+                    def check(stamp,run):
+                        c.execute("UPDATE documents SET fetched_at=? WHERE id=?",(stamp,key))
+                        return deposit(c,run,{k:receipt},as_of=date(2026,12,18))
+                    passed=check("2026-12-14T16:00:00+00:00",k+"-correct")
+                    self.assertEqual((passed["status"],passed["quoted_date"]),("PARTIAL_Z3","2026-12-15"))
+                    earlier=check("2026-12-14T15:59:59+00:00",k+"-earlier")
+                    self.assertEqual((earlier["status"],earlier["checks"],earlier["post_capture_rows_excluded"]),
+                                     ("FAILED",[],2 if k=="bank_deposit" else 1))
+                    unknown=check("2026-12-14T16:00:00",k+"-unknown")
+                    self.assertEqual((unknown["status"],unknown["unverified_sources"]),("FAILED",[k]))

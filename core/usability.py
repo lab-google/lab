@@ -368,12 +368,12 @@ def futures(c,run,report):
 
 
 def deposit(c,run,report,*,as_of=None):
-    from core.cbc_term_deposits import validated_snapshot as validated_cbc
+    from core.cbc_term_deposits import capture_day_iso,validated_snapshot as validated_cbc
     from core.deposit_source import validated_html_snapshot,today as taipei_today
     keys=[k for k in ("bank_deposit","bank_deposit_en","bank_deposit_dated","bank_deposit_cbc") if report.get(k,{}).get("status")=="OBSERVED"]
     if not keys:return {"status":"FAILED","missing":"deposit quote rows in language and dated official versions"}
     today=(as_of or taipei_today()).isoformat()
-    candidates={};observed_dates=set();unverified=[]
+    candidates={};observed_dates=set();unverified=[];post_capture=0
     for key in keys:
         if key=="bank_deposit_cbc":
             snapshot=validated_cbc(c,report[key])
@@ -383,10 +383,17 @@ def deposit(c,run,report,*,as_of=None):
         if archived is None:
             unverified.append(key);continue
         d,rows=archived
+        stored=c.execute("SELECT fetched_at FROM documents WHERE id=?",(d,)).fetchone()
+        captured=capture_day_iso(stored[0]) if stored else None
+        if captured is None:
+            unverified.append(key);continue
         for sec,loc,raw,row in rows:
             if row.get("kind") not in ("demand","savings"):continue
             quoted=row.get("quoted_date")
-            if not quoted or quoted>today:continue
+            if not quoted:continue
+            if quoted>captured:
+                post_capture+=1;continue
+            if quoted>today:continue
             observed_dates.add(quoted)
             bank=row.get("bank_code","004")
             if len(bank)==7 and bank.endswith("0000"):bank=bank[:3]
@@ -408,7 +415,7 @@ def deposit(c,run,report,*,as_of=None):
             objective=O("sub",S(rate,V("principal")),V("cost")),evidence=[ev],scope="CONDITIONAL" if latest_date==today else "HISTORICAL",
             missing=["actual deposit eligibility","interest convention","future rate","tax and fees"])
         checks.extend(analyze(c,run,"bank_deposit",":".join(kind),ir)["checks"])
-    return {"status":"PARTIAL_Z3" if checks and not conflicts and all(x["matched"] for x in checks) else "FAILED","checks":checks,"sources":[key for key in keys if key not in unverified],"unverified_sources":unverified,"conflicts":conflicts,"quoted_date":latest_date,"current_date":today,"freshness":"TODAY" if latest_date==today else "HISTORICAL","missing":"actual account eligibility, daily interest convention, future rate, fees and tax"}
+    return {"status":"PARTIAL_Z3" if checks and not conflicts and all(x["matched"] for x in checks) else "FAILED","checks":checks,"sources":[key for key in keys if key not in unverified],"unverified_sources":unverified,"post_capture_rows_excluded":post_capture,"conflicts":conflicts,"quoted_date":latest_date,"current_date":today,"freshness":"TODAY" if latest_date==today else "HISTORICAL","missing":"actual account eligibility, daily interest convention, future rate, fees and tax"}
 
 def card_notice(c,run):
     doc=latest(c,"credit_notice")
