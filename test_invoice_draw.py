@@ -162,3 +162,20 @@ class InvoiceDrawTests(unittest.TestCase):
             self.assertEqual(c.total_changes,start)
             c.execute("DELETE FROM document_sections WHERE document_id=? AND locator LIKE '%:redemption'",(r["document_id"],))
             self.assertEqual(archived_window(c,h,"2026-09/10","2026-12-17")["status"],"DRAW_UNAVAILABLE")
+
+    def test_exact_archived_number_never_substitutes_active_draw(self):
+        from core.invoice_draw import check_number
+        old=fixture()
+        new=old.replace(b"00000 001",b"00000 002")
+        period="2026-09/10"
+        with connect(":memory:") as c:
+            source(c,KEY,URL,KEY)
+            a=store(c,old,digest(old))
+            store(c,new,digest(new))
+            self.assertEqual(check_number(c,period,"00000001")["status"],"NO_MATCH")
+            out=check_number(c,period,"00000001",snapshot=digest(old))
+            self.assertEqual((out["tier"],out["provenance"]["document_id"]),("頭獎",a["document_id"]))
+            self.assertNotIn("00000001",str(out))
+            self.assertEqual(check_number(c,period,"00000001",snapshot="f"*64)["status"],"DRAW_UNAVAILABLE")
+            c.execute("DELETE FROM document_sections WHERE document_id=? AND locator LIKE '%:redemption'",(a["document_id"],))
+            self.assertEqual(check_number(c,period,"00000001",snapshot=digest(old))["status"],"DRAW_UNAVAILABLE")

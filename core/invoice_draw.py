@@ -185,6 +185,23 @@ def evaluate(c,run,report,record,as_of=None,key=KEY):
         "tier_amounts_twd":{r["tier"]:r["amount_twd"] for r in rows},"checks":checks,"scope":scope}
 
 
+def exact_archived_draw(c,snapshot,period):
+    if not isinstance(snapshot,str) or not re.fullmatch(r"[0-9a-f]{64}",snapshot):
+        raise ValueError("explicit draw SHA-256 required")
+    docs=c.execute("""SELECT id,sha256,source_id,metadata,fetched_at FROM documents
+        WHERE source_id IN (?,?) AND external_id='draw' AND raw_sha256=?
+        ORDER BY fetched_at DESC,id""",(KEY,PRIOR_KEY,snapshot)).fetchall()
+    matches={}
+    for doc,h,key,meta,fetched_at in docs:
+        try:
+            header=json.loads(meta)
+            if header.get("source_url")!=DRAW_URLS[key] or header.get("period")!=period:continue
+        except (ValueError,TypeError,AttributeError):continue
+        loaded=load_draw(c,doc,snapshot,h,period)
+        if loaded is not None:matches.setdefault(h,(doc,key,loaded[0],fetched_at))
+    return next(iter(matches.values())) if len(matches)==1 else None
+
+
 def archived_window(c, snapshot, period, as_of):
     """Read the published calendar without accepting/transmitting an invoice number."""
     if not isinstance(snapshot,str) or not re.fullmatch(r"[0-9a-f]{64}",snapshot):
@@ -194,19 +211,9 @@ def archived_window(c, snapshot, period, as_of):
     if not isinstance(as_of,str) or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}",as_of):
         raise ValueError("as-of must be YYYY-MM-DD")
     cut=date.fromisoformat(as_of)
-    docs=c.execute("""SELECT id,sha256,source_id,metadata FROM documents
-        WHERE source_id IN (?,?) AND external_id='draw' AND raw_sha256=?
-        ORDER BY fetched_at DESC,id""",(KEY,PRIOR_KEY,snapshot)).fetchall()
-    matches={}
-    for doc,h,key,meta in docs:
-        try:
-            header=json.loads(meta)
-            if header.get("source_url")!=DRAW_URLS[key] or header.get("period")!=period:continue
-        except (ValueError,TypeError,AttributeError):continue
-        loaded=load_draw(c,doc,snapshot,h,period)
-        if loaded is not None:matches.setdefault(h,(doc,key,loaded[0]))
-    if len(matches)!=1:return {"status":"DRAW_UNAVAILABLE","period":period}
-    doc,key,draw=next(iter(matches.values()))
+    found=exact_archived_draw(c,snapshot,period)
+    if found is None:return {"status":"DRAW_UNAVAILABLE","period":period}
+    doc,key,draw,_=found
     start,end=(date.fromisoformat(draw[k]) for k in ("claim_start","claim_end"))
     days_remaining=(end-cut).days
     classification="BEFORE_WINDOW" if cut<start else "AFTER_WINDOW" if cut>end else "WITHIN_WINDOW"
@@ -224,24 +231,30 @@ def archived_window(c, snapshot, period, as_of):
             "scope":"Archived published calendar in Taiwan; no invoice number, eligibility, cutoff hour or payment determination"}
 
 
-def check_number(c,period,number,as_of=None):
+def check_number(c,period,number,as_of=None,*,snapshot=None):
     """Read a single published draw; never retain/echo the input or assert eligibility."""
     if not isinstance(period,str) or not re.fullmatch(r"[0-9]{4}-[0-9]{2}/[0-9]{2}",period):
         raise ValueError("explicit draw period required (YYYY-MM/MM)")
     if not isinstance(number,str) or not re.fullmatch(r"[0-9]{8}",number):
         raise ValueError("invoice number must contain exactly eight ASCII digits")
     cut=date.fromisoformat(as_of) if as_of else datetime.now(ZoneInfo("Asia/Taipei")).date()
-    doc=c.execute("""SELECT d.id,d.raw_sha256,d.fetched_at,d.sha256,d.source_id
-        FROM documents d JOIN sources s ON s.id=d.source_id
-        WHERE d.source_id IN (?,?) AND d.external_id='draw' AND s.status='FETCHED'
-          AND d.system_to IS NULL AND json_extract(d.metadata,'$.period')=?""",(KEY,PRIOR_KEY,period)).fetchall()
-    if len(doc)!=1:
-        return {"status":"DRAW_UNAVAILABLE","period":period}
-    doc_id,raw_hash,fetched_at,archive_hash,key=doc[0]
-    loaded=load_draw(c,doc_id,raw_hash,archive_hash,period)
-    if loaded is None:
-        return {"status":"DRAW_UNAVAILABLE","period":period}
-    archived,_=loaded
+    if snapshot is not None:
+        found=exact_archived_draw(c,snapshot,period)
+        if found is None:return {"status":"DRAW_UNAVAILABLE","period":period}
+        doc_id,key,archived,fetched_at=found
+        raw_hash=snapshot
+    else:
+        doc=c.execute("""SELECT d.id,d.raw_sha256,d.fetched_at,d.sha256,d.source_id
+            FROM documents d JOIN sources s ON s.id=d.source_id
+            WHERE d.source_id IN (?,?) AND d.external_id='draw' AND s.status='FETCHED'
+              AND d.system_to IS NULL AND json_extract(d.metadata,'$.period')=?""",(KEY,PRIOR_KEY,period)).fetchall()
+        if len(doc)!=1:
+            return {"status":"DRAW_UNAVAILABLE","period":period}
+        doc_id,raw_hash,fetched_at,archive_hash,key=doc[0]
+        loaded=load_draw(c,doc_id,raw_hash,archive_hash,period)
+        if loaded is None:
+            return {"status":"DRAW_UNAVAILABLE","period":period}
+        archived,_=loaded
     loc,ordered=archived["calendar_locator"],archived["tiers"]
     cal={k:archived[k] for k in ("period","claim_start","claim_end")}
     start,end=(date.fromisoformat(cal[k]) for k in ("claim_start","claim_end"))
