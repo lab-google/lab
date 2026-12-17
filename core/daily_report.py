@@ -41,6 +41,33 @@ def trace(c,run,report):
             "eligible_source_documents":eligible_count,"current_run_solver_outcomes":statuses,
             "planner_scope":scope,"failed_sources":failures}
 
+def cbc_digest(c,run,report):
+    """Show a bounded historical comparison only when its run proofs exist."""
+    value=report.get("z3_input_audit",{}).get("bank_deposit",{}).get("cbc_term_changes")
+    if not isinstance(value,dict):
+        return None
+    if value.get("status")!="DIAGNOSTIC_Z3":
+        return {"status":value.get("status","UNAVAILABLE"),"reason":value.get("reason","no_verified_comparison")}
+    checks=value.get("checks")
+    if not isinstance(checks,list) or not checks or any(x.get("matched") is not True for x in checks):
+        return {"status":"UNAVAILABLE","reason":"comparison_proofs_missing"}
+    rows=c.execute("""
+        SELECT status,details FROM solver_results WHERE run_id=?
+        AND json_extract(details,'$.domain')='cbc_term_changes'
+        """,(run,)).fetchall()
+    models={}
+    for status,details in rows:
+        item=json.loads(details)
+        if item.get("matched") is True and item.get("executable_profit") is False:
+            models[item.get("name")]=status
+    if len(models)!=len(checks) or any(models.get(x.get("name")) not in ("SAT","UNSAT")
+            or models.get(x.get("name"))!=x.get("status") for x in checks):
+        return {"status":"UNAVAILABLE","reason":"comparison_proofs_not_bound_to_run"}
+    result={k:value[k] for k in ("older_date","newer_date","older_sha256","newer_sha256","paired_rows","older_only","newer_only","directions",
+            "changed_rows","additional_changed_rows") if k in value}
+    return {"status":"DIAGNOSTIC_Z3","proof_count":len(models),**result}
+
+
 def write(c,run,report,out):
     audit=report.get("z3_input_audit",{});planner=report.get("temporal_planner",{})
     invalidated=c.execute("SELECT count(DISTINCT result_id) FROM plan_invalidation").fetchone()[0]
@@ -60,6 +87,8 @@ def write(c,run,report,out):
             "disclaimer":"Verified bounded models, conditional witnesses and actual transactions are separate. No real transaction is executed."}
     bonus = audit.get("bank_alternative", {}).get("aggregate_bonus", {})
     result["aggregate_bonus"] = bonus
+    cbc=cbc_digest(c,run,report)
+    if cbc is not None:result["cbc_term_changes"]=cbc
     out=Path(out);out.mkdir(exist_ok=True,parents=True)
     (out/"daily_research.json").write_text(json.dumps(result,ensure_ascii=False,indent=2),encoding="utf-8")
     lines=["# LAB Daily research", "", "Run: "+run,"Commit: "+result["commit"],
@@ -76,6 +105,16 @@ def write(c,run,report,out):
         missing=str(result["missing"].get(k,"—")).replace("|","/").replace("\n"," ")
         lines.append("| "+k+" | "+v+" | "+missing+" |")
     lines.extend(["","Observed changes: "+canonical(result["changes"].get("counts",{})),"","Invalidated queries: "+str(invalidated),"","No incomplete model is a confirmed commercial opportunity."])
+    if cbc and cbc["status"]=="DIAGNOSTIC_Z3":
+        lines.extend(["","## 央行歷史定期牌告變化","",
+                      f'資料日期：{cbc["older_date"]} → {cbc["newer_date"]}；配對 {cbc["paired_rows"]} 筆。',
+                      f'升／降／不變：{cbc["directions"]["increased"]}／{cbc["directions"]["decreased"]}／{cbc["directions"]["unchanged"]}；'
+                      f'僅早期／僅近期：{cbc["older_only"]}／{cbc["newer_only"]}。',
+                      f'本輪已保存 {cbc["proof_count"]} 筆 Z3 診斷證明；完整變動與 CSV 位置見 daily_research.json。',
+                      "僅比較歷史牌告，不推估實領利息或個人資格。"])
+    elif cbc:
+        lines.extend(["","## 央行歷史定期牌告變化","",
+                      "本輪無已驗證的跨日比較（"+str(cbc["reason"])+"）。"])
     if bonus.get("scope") == "COST_REDUCTION":
         lines.extend(["", "## Richart 當期加碼試算（只計消費回饋）", "",
                       f'活動消費日期 {bonus["start"]} 至 {bonus["end"]}。',
