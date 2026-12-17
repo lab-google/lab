@@ -181,15 +181,29 @@ class LegalNumericTests(unittest.TestCase):
             self.assertEqual((blocked["status"],blocked["rejected"],blocked["checks"]),("FAILED",1,[]))
             check(c);c.close()
     def test_tax_join_source(self):
+        import json
+        from core.corpus_reconciliation import reconcile
         from core.legal_numeric import tax_rule
+        from core.pipeline import laws
+        clause="公司發行之股票及表明股票權利之證書或憑證徵千分之"
         with tempfile.TemporaryDirectory() as d:
             c=connect(Path(d)/"x.sqlite");source(c,"law","https://example.org","law")
-            doc,_=document(c,"law","l",{"x":1},"raw")
-            sec=section(c,doc,"2","公司發行之股票及表明股票權利之證書或憑證徵千分之三。")
-            c.execute("INSERT INTO laws VALUES(?,?,?,?,?,?,?)",("l","law","證券交易稅條例","https://example.org",doc,"2026","LISTED"))
-            c.execute("INSERT INTO law_articles VALUES(?,?,?,?,?)",("a","l",doc,"第 2 條",sec))
-            self.assertEqual(tax_rule(c)["rate"],F(3,1000))
+            for text,expected in ((clause+"三。",F(3,1000)),(clause+"三點五。",None),
+                                  (clause+"三。"+clause+"四。",None),(clause+"一千。",None)):
+                raw=json.dumps([{"LawPCode":"l","LawName":"證券交易稅條例","LawURL":"https://example.org",
+                                 "LawArticles":[{"ArticleNo":"第 2 條","ArticleContent":text}]}],ensure_ascii=False).encode()
+                from core.db import digest
+                h=digest(raw)
+                laws(c,"law",raw,h)
+                self.assertIsNone(tax_rule(c))
+                self.assertEqual(reconcile(c,h,"law",raw,h)["status"],"MATCH")
+                result=tax_rule(c)
+                self.assertEqual(result["rate"] if result else None,expected)
+                if expected:
+                    c.execute("UPDATE document_sections SET text=?",(clause+"七。",))
+                    self.assertIsNone(tax_rule(c))
             c.close()
+
 class CampaignTests(unittest.TestCase):
     def test_richart_requires_scope(self):
         from core.campaign import parse_richart

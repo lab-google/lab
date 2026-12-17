@@ -87,15 +87,34 @@ def store_caps(c,run):
             "limitation":"only explicit amount bounds; subject, exceptions and legal validity not fully resolved; not usable as strict transaction permission"}
 
 def tax_rule(c):
-    for name,url,kind,doc,sec,article,text in listed_articles(c,"證券交易稅條例"):
-        if not re.fullmatch(r"第\s*2\s*條",article):continue
-        m=re.search(r"公司發行之股票及表明股票權利之證書或憑證徵千分之("+NUM+r")",text)
-        if not m:continue
-        rate=F(cnint(m.group(1)),1000)
-        if not 0<rate<1:raise ValueError("invalid tax rate")
-        ev=evidence(c,doc,article+":"+str(m.start()),m.group(),sec)
-        return {"rate":rate,"evidence":ev,"article":article,"url":url,"scope":"ordinary company stock sale; special regimes not inferred"}
-    return None
+    """Conservative ordinary-stock reference from one reconciled statutory edition."""
+    from core.corpus_reconciliation import _article_digest
+    docs=c.execute("""SELECT l.id,l.url,d.id,d.sha256
+        FROM laws l JOIN documents d ON d.id=l.latest_document_id AND d.external_id=l.id AND d.source_id=l.kind
+        WHERE l.name='證券交易稅條例' AND l.kind='law' AND l.status='LISTED' AND d.system_to IS NULL""").fetchall()
+    if len(docs)!=1:return None
+    law,url,doc,h=docs[0]
+    exists=c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='corpus_article_receipts'").fetchone()
+    if not exists:return None
+    receipt=c.execute("SELECT article_digest FROM corpus_article_receipts WHERE document_id=?",(doc,)).fetchone()
+    rows=c.execute("""SELECT a.article_no,s.locator,s.text,s.id
+        FROM law_articles a JOIN document_sections s ON s.id=a.section_id AND s.document_id=a.document_id
+        WHERE a.law_id=? AND a.document_id=?""",(law,doc)).fetchall()
+    if not receipt or any(sid!=digest([doc,loc]) for _,loc,_,sid in rows) or _article_digest(doc,h,[r[:3] for r in rows])!=receipt[0]:
+        return None
+    candidates=[row for row in rows if re.fullmatch(r"第\s*2\s*條",row[0])]
+    if len(candidates)!=1:return None
+    article,_,text,sec=candidates[0]
+    prefix="公司發行之股票及表明股票權利之證書或憑證徵千分之"
+    if text.count(prefix)!=1:return None
+    m=re.search(prefix+"("+NUM+r")(?=[。；])",text)
+    if not m:return None
+    try:rate=F(cnint(m.group(1)),1000)
+    except ValueError:return None
+    if not 0<rate<1:return None
+    ev=evidence(c,doc,article+":"+str(m.start()),m.group(),sec)
+    return {"rate":rate,"evidence":ev,"article":article,"url":url,"scope":"ordinary company stock sale; special regimes not inferred"}
+
 
 def invoice_schedule(c):
     # Extract published face-value schedule from law, no prediction or prize strategy.
