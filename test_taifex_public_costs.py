@@ -4,7 +4,7 @@ import unittest
 
 from core.db import canonical, connect, digest, document, section, source
 from core.rehydrate import reload_solver_models
-from core.taifex_public_costs import evaluate, parse, URLS
+from core.taifex_public_costs import archive_payload, evaluate, parse, URLS
 from core.usability import latest, record
 
 MARGIN="taifex_index_margin"
@@ -31,7 +31,7 @@ class TaifexCosts(unittest.TestCase):
             report={}
             for key,rows in ((FEES,fees),(MARGIN,margins)):
                 source(c,key,URLS[key],key)
-                doc,_=document(c,key,"snapshot",rows,digest(rows))
+                doc,_=document(c,key,"snapshot",archive_payload(key,digest(rows),rows),digest(rows))
                 for i,row in enumerate(rows):
                     section(c,doc,str(i),canonical(row))
                 report[key]={"status":"OBSERVED","rows":len(rows),"raw_sha256":digest(rows)}
@@ -55,11 +55,11 @@ class TaifexCosts(unittest.TestCase):
         with TemporaryDirectory() as tmp, connect(Path(tmp)/"lab.sqlite") as c:
             source(c,FEES,URLS[FEES],FEES)
             old_rows=[FEE,{"Contract":""}]
-            old,_=document(c,FEES,"snapshot",old_rows,digest(old_rows))
+            old,_=document(c,FEES,"snapshot",archive_payload(FEES,digest(old_rows),old_rows),digest(old_rows))
             for i,row in enumerate(old_rows):
                 section(c,old,str(i),canonical(row))
             current_rows=[{**FEE,"TransactionFee":"13"},{"Contract":""}]
-            current,_=document(c,FEES,"snapshot",current_rows,digest(current_rows))
+            current,_=document(c,FEES,"snapshot",archive_payload(FEES,digest(current_rows),current_rows),digest(current_rows))
             for i,row in enumerate(current_rows):
                 section(c,current,str(i),canonical(row))
             old_receipt={FEES:{"status":"OBSERVED","rows":2,"raw_sha256":digest(old_rows)}}
@@ -94,3 +94,20 @@ class TaifexCosts(unittest.TestCase):
         self.assertEqual(reload["reloaded"],6)
         out,_,_=self.run_with_rows([FEE],[a,b,stale])
         self.assertFalse(out["sources"][MARGIN]["option_risk_comparisons"])
+
+    def test_one_edited_published_fee_cannot_pass_an_unchanged_snapshot_receipt(self):
+        from core.pipeline import index
+        raw=canonical([FEE,{"Contract":""}]).encode()
+        with connect(":memory:") as c:
+            source(c,FEES,URLS[FEES],FEES)
+            receipt=index(c,FEES,raw,digest(raw))
+            doc=latest(c,FEES)
+            self.assertEqual(evaluate(c,"original",{FEES:receipt},record,latest)["sources"][FEES]["status"],"DIAGNOSTIC_Z3")
+            c.execute("UPDATE document_sections SET text=? WHERE document_id=? AND locator='0'",
+                      (canonical({**FEE,"TransactionFee":"1200"}),doc))
+            out=evaluate(c,"altered",{FEES:receipt},record,latest)
+            self.assertEqual(out["sources"][FEES]["status"],"SOURCE_UNAVAILABLE")
+            self.assertEqual(out["checks"],[])
+            self.assertEqual(out["sources"][FEES]["normalized_rows"],[])
+            with self.assertRaisesRegex(ValueError,"TAIFEX schedule raw"):
+                index(c,FEES,raw,"0"*64)

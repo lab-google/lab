@@ -5,7 +5,7 @@ import json
 import re
 import z3
 
-from core.db import evidence
+from core.db import digest,evidence
 
 BASE="https://openapi.taifex.com.tw/v1/"
 URLS={
@@ -16,6 +16,10 @@ FIELDS={
     "taifex_index_margin":("ClearingMargin","MaintenanceMargin","InitialMargin"),
     "taifex_fee_schedule":("TransactionFee","ClearingFee","SettlementFee","FuturesTransactionTaxRate"),
 }
+
+
+def archive_payload(key,raw_sha,rows):
+    return ["taifex-public-schedule-v2",key,raw_sha,rows]
 
 
 def value(raw):
@@ -87,7 +91,7 @@ def evaluate(c,run,report,record,latest):
         by_source[key]=output
         if not doc:
             continue
-        matched=c.execute("SELECT 1 FROM documents WHERE id=? AND source_id=? AND raw_sha256=? AND system_to IS NULL",
+        matched=c.execute("SELECT sha256 FROM documents WHERE id=? AND source_id=? AND external_id='snapshot' AND raw_sha256=? AND system_to IS NULL",
                           (doc,key,src.get("raw_sha256"))).fetchone()
         if not matched or type(src.get("rows")) is not int or src["rows"]<=0:
             output["reason"]="snapshot_receipt_mismatch"
@@ -98,10 +102,18 @@ def evaluate(c,run,report,record,latest):
         if len(archived)!=src["rows"] or {row[1] for row in archived}!={str(i) for i in range(len(archived))}:
             output["reason"]="incomplete_snapshot_sections"
             continue
+        ordered=sorted(archived,key=lambda item:int(item[1]))
+        try:
+            decoded=[json.loads(raw) for _,_,raw in ordered]
+            if digest(archive_payload(key,src["raw_sha256"],decoded))!=matched[0]:
+                raise ValueError("archived rows differ")
+        except (ValueError,KeyError,TypeError):
+            output["reason"]="unverified_snapshot_content"
+            continue
         candidates={};ambiguous=set();checks=[]
-        for sec,loc,raw in archived:
+        for (sec,loc,raw),decoded_row in zip(ordered,decoded):
             try:
-                row=parse(json.loads(raw),key)
+                row=parse(decoded_row,key)
                 if row is None:
                     output["blank_placeholders"]+=1;continue
                 label,day,category,vals=row;identity=(label,day)
@@ -137,6 +149,9 @@ def evaluate(c,run,report,record,latest):
         output["ambiguous_identities"]=len(ambiguous)
         output["checks"]=len(checks)
         output["status"]="DIAGNOSTIC_Z3" if checks and all(x["matched"] for x in checks) and not ambiguous and not output["malformed_rows"] else "FAILED"
+        if output["status"]!="DIAGNOSTIC_Z3":
+            output["normalized_rows"]=[]
+            if key=="taifex_index_margin":output["option_risk_comparisons"]=[]
         all_checks+=checks
     if all(x["status"]=="DIAGNOSTIC_Z3" for x in by_source.values()):
         status="DIAGNOSTIC_Z3"

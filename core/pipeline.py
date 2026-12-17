@@ -268,6 +268,11 @@ def index(c,key,raw,h):
             metadata["locator_scheme"]="csv-physical-lines-and-rate-mode-v1"
         version=snapshot_version(h,rows) if key=="bank_deposit_cbc" else h
         if key=="procurement_sme":version=[ARCHIVE_VERSION,h,rows]
+        if key in TAIFEX_COST_URLS:
+            from core.taifex_public_costs import archive_payload as schedule_archive_payload
+            if digest(raw)!=h or not all(isinstance(row,dict) for row in rows):
+                raise ValueError("TAIFEX schedule raw identity or schema mismatch")
+            version=schedule_archive_payload(key,h,rows)
         if key in ("stock","stock_company"):
             from core.twse_observations import archive_payload
             if digest(raw)!=h:raise ValueError("TWSE snapshot raw identity mismatch")
