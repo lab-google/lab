@@ -152,6 +152,29 @@ def lookup_weighted_group(c,snapshot,day,crop,market):
             "scope":"Historical mass-weighted observation from the specified archive only; not all market volume, live prices or available inventory"}
 
 
+def compare_archived_groups(c,snapshot,day,crop,market_a,market_b):
+    """Compare exact historical market aggregates, never current trade prices."""
+    if market_a==market_b:
+        raise ValueError("two distinct market codes are required")
+    a=lookup_weighted_group(c,snapshot,day,crop,market_a)
+    b=lookup_weighted_group(c,snapshot,day,crop,market_b)
+    if any(x.get("status")!="VERIFIED_ARCHIVED_MARKET_GROUP" for x in (a,b)):
+        return {"status":"COMPARISON_UNAVAILABLE","market_statuses":[a["status"],b["status"]]}
+    if a["provenance"]["document_id"]!=b["provenance"]["document_id"]:
+        return {"status":"COMPARISON_UNAVAILABLE"}
+    price_a,price_b=(Fraction(x["weighted_twd_per_kg"]) for x in (a,b))
+    signed=price_b-price_a
+    p_a,p_b,diff,mag=z3.Reals("archived_market_a archived_market_b signed_market_gap absolute_market_gap")
+    model=z3.Solver();model.set(timeout=5000)
+    model.add(p_a==q(price_a),p_b==q(price_b),diff==p_b-p_a,mag==z3.If(diff<0,-diff,diff))
+    claim=z3.And(diff==q(signed),mag==q(abs(signed)))
+    if model.check(claim)!=z3.sat or model.check(z3.Not(claim))!=z3.unsat:
+        return {"status":"COMPARISON_UNVERIFIED"}
+    return {"status":"VERIFIED_ARCHIVED_WEIGHTED_COMPARISON","date":day,"crop":crop,"markets":[a,b],
+            "signed_b_minus_a_twd_per_kg":str(signed),"absolute_gap_twd_per_kg":str(abs(signed)),
+            "scope":"Separate observed market mixes in one historical archive; no like-for-like trade, inventory or profit claim."}
+
+
 def evaluate(c,run,report,latest,record,*,as_of=None):
     if report.get(KEY,{}).get("status")!="OBSERVED":return {"status":"SOURCE_UNAVAILABLE","checks":[]}
     doc=latest(c,KEY)

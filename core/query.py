@@ -77,6 +77,8 @@ def main():
     for name in ("snapshot","date","crop","market","trace"):ag.add_argument("--"+name,required=True)
     agw=sub.add_parser("agri-weighted-observation")
     for name in ("snapshot","date","crop","market"):agw.add_argument("--"+name,required=True)
+    agc=sub.add_parser("agri-weighted-comparison")
+    for name in ("snapshot","date","crop","market-a","market-b"):agc.add_argument("--"+name,required=True)
     q=sub.add_parser("query");q.add_argument("--run");q.add_argument("--cash",required=True);q.add_argument("--capital",required=True)
     q.add_argument("--steps",type=int,default=4);q.add_argument("--horizon",type=int,default=0)
     q.add_argument("--facts-json");q.add_argument("--conditional",action="store_true");q.add_argument("--minimize-capital",action="store_true");q.add_argument("--minimum-gain",default="0.01");q.add_argument("--maximize-gain",action="store_true");q.add_argument("--minimum-domains",type=int,default=1);q.add_argument("--minimum-source-hosts",type=int,default=0)
@@ -171,6 +173,11 @@ def main():
         if args.cmd=="agri-weighted-observation":
             from core.agri_trace import lookup_weighted_group
             try:result=lookup_weighted_group(c,args.snapshot,args.date,args.crop,args.market)
+            except ValueError as exc:p.error(str(exc))
+            print(json.dumps(result,ensure_ascii=False,indent=2));return
+        if args.cmd=="agri-weighted-comparison":
+            from core.agri_trace import compare_archived_groups
+            try:result=compare_archived_groups(c,args.snapshot,args.date,args.crop,args.market_a,args.market_b)
             except ValueError as exc:p.error(str(exc))
             print(json.dumps(result,ensure_ascii=False,indent=2));return
         if args.cmd=="agri-observation":

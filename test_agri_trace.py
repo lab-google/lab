@@ -173,3 +173,18 @@ class AgriTraceTest(unittest.TestCase):
             doc=r["provenance"]["document_id"]
             c.execute("DELETE FROM document_sections WHERE document_id=? AND locator='1'",(doc,))
             self.assertEqual(get(h)["status"],"SNAPSHOT_UNAVAILABLE")
+
+    def test_archived_weighted_comparison_requires_both_exact_market_groups(self):
+        from core.agri_trace import compare_archived_groups
+        rows=[row("pair"),row("pair",市場代號="105",交易金額_元="15"),
+              row("pair",市場代號="106",溯源代號="休市")]
+        raw=json.dumps(rows,ensure_ascii=False).encode()
+        with connect(":memory:") as c:
+            source(c,KEY,URL,KEY);r=index(c,KEY,raw,digest(raw))
+            def compare(a,b):return compare_archived_groups(c,digest(raw),"2026-12-15","pair",a,b)
+            self.assertEqual(compare("104","105")["signed_b_minus_a_twd_per_kg"],"3/10")
+            self.assertEqual(compare("105","104")["signed_b_minus_a_twd_per_kg"],"-3/10")
+            self.assertEqual(compare("104","106")["status"],"COMPARISON_UNAVAILABLE")
+            with self.assertRaises(ValueError):compare("104","104")
+            c.execute("DELETE FROM document_sections WHERE document_id IN (SELECT id FROM documents WHERE source_id=?) AND locator='2'",(KEY,))
+            self.assertEqual(compare("104","105")["status"],"COMPARISON_UNAVAILABLE")
