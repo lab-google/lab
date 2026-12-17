@@ -11,6 +11,8 @@ import z3
 URL="https://pms.sme.gov.tw/PMSApi/v2/ODT/OPN"
 CATALOG="https://data.gov.tw/dataset/16370"
 ARCHIVE_VERSION=3
+ARCHIVE_SOURCES={"procurement_sme":(URL,ARCHIVE_VERSION),
+                 "procurement_sme_award":("https://pms.sme.gov.tw/PMSApi/v2/ODT/ATM",2)}
 
 
 def parse(raw):
@@ -59,17 +61,24 @@ def rows_from(obj):
 def verified_snapshot(c,key,receipt,doc,*,historical=False):
     """Return sections only if the current receipt matches all indexed rows."""
     try:
+        expected_url,archive_version=ARCHIVE_SOURCES[key]
+        snapshot=receipt["raw_sha256"]
+        count=receipt["rows"]
+        if (not isinstance(snapshot,str) or not re.fullmatch(r"[0-9a-f]{64}",snapshot)
+                or type(count) is not int or count<=0 or receipt.get("document_id",doc)!=doc):
+            return None
         sql="SELECT sha256,metadata FROM documents WHERE id=? AND source_id=? AND raw_sha256=? AND external_id='snapshot'"
         if not historical:sql+=" AND system_to IS NULL"
-        meta=c.execute(sql,(doc,key,receipt["raw_sha256"])).fetchone()
-        count=receipt["rows"]
-        sections=list(c.execute("SELECT id,locator,text FROM document_sections WHERE document_id=?",(doc,)))
-        if not meta or type(count) is not int or count<=0 or len(sections)!=count or json.loads(meta[1])["rows"]!=count:
+        entry=c.execute(sql,(doc,key,snapshot)).fetchone()
+        if entry is None:return None
+        metadata=json.loads(entry[1])
+        if not isinstance(metadata,dict) or metadata.get("source_url")!=expected_url or type(metadata.get("rows")) is not int or metadata["rows"]!=count:
             return None
+        sections=c.execute("SELECT id,locator,text FROM document_sections WHERE document_id=? LIMIT ?",(doc,count+1)).fetchall()
+        if len(sections)!=count:return None
         indexed={loc:(sec,raw) for sec,loc,raw in sections}
         ordered=[(indexed[str(i)][0],str(i),indexed[str(i)][1]) for i in range(count)]
-        archive_version={"procurement_sme":ARCHIVE_VERSION,"procurement_sme_award":2}.get(key)
-        if archive_version is None or digest([archive_version,receipt["raw_sha256"],[json.loads(raw) for _,_,raw in ordered]])!=meta[0]:
+        if digest([archive_version,snapshot,[json.loads(raw) for _,_,raw in ordered]])!=entry[0]:
             return None
         return ordered
     except (KeyError,TypeError,ValueError):

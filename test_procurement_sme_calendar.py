@@ -88,3 +88,21 @@ class SMEHistoricalLookupTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,"duplicate SME JSON key"):
                 index(c,"procurement_sme",raw,digest(raw))
             self.assertEqual(c.execute("SELECT count(*) FROM documents").fetchone(),(0,))
+
+    def test_notice_solver_rejects_archive_with_relabelled_official_endpoint(self):
+        from core.db import canonical
+        from core.official_procurement import verified_snapshot
+        key="procurement_sme"
+        row={"計畫年度":"115","案號":"T-1","計畫名稱":"官方公告","公告日期-起":"20251231",
+             "公告日期-迄":"20260103","本年度預計金額":"10000"}
+        raw=json.dumps([row],ensure_ascii=False).encode()
+        with connect(":memory:") as c:
+            source(c,key,URL,"procurement")
+            receipt=index(c,key,raw,digest(raw));doc=latest(c,key)
+            self.assertIsNotNone(verified_snapshot(c,key,receipt,doc))
+            c.execute("UPDATE documents SET metadata=? WHERE id=?",
+                      (canonical({"rows":1,"source_url":"https://example.org/alternate"}),doc))
+            self.assertIsNone(verified_snapshot(c,key,receipt,doc))
+            out=evaluate(c,"bad",{key:receipt},latest,as_of="2026-01-01")
+            self.assertEqual(out["status"],"FAILED")
+            self.assertEqual(c.execute("SELECT COUNT(*) FROM solver_results").fetchone()[0],0)

@@ -4,10 +4,10 @@ from fractions import Fraction
 import json,re
 import z3
 from core.db import canonical,document,evidence,section
-from core.official_procurement import verified_snapshot
+from core.official_procurement import ARCHIVE_SOURCES,verified_snapshot
 
 KEY="procurement_sme_award"
-URL="https://pms.sme.gov.tw/PMSApi/v2/ODT/ATM"
+URL,ARCHIVE_VERSION=ARCHIVE_SOURCES[KEY]
 CATALOG="https://data.gov.tw/dataset/16371"
 BATCH=96
 DETAIL_LIMIT=20
@@ -30,7 +30,7 @@ def store(c,rows,h):
     if not isinstance(rows,list) or not rows or not any(isinstance(r,dict) and "決標金額" in r for r in rows):
         raise ValueError("unknown SME award schema")
     projected=[{k:r.get(k) for k in ("計畫年度","案號","計畫名稱","決標金額")} if isinstance(r,dict) else {} for r in rows]
-    doc,new=document(c,KEY,"snapshot",[2,h,projected],h,{"rows":len(rows),"catalog":CATALOG,"source_url":URL})
+    doc,new=document(c,KEY,"snapshot",[ARCHIVE_VERSION,h,projected],h,{"rows":len(rows),"catalog":CATALOG,"source_url":URL})
     if new:
         for i,row in enumerate(projected):section(c,doc,str(i),canonical(row))
     return {"status":"OBSERVED","rows":len(rows),"raw_sha256":h,"semantic_rules":0}
