@@ -32,6 +32,21 @@ class TWSEObservationTests(unittest.TestCase):
             self.assertEqual((result["valid_rows"],result["other_date_rows_excluded"],result["freshness"]),(1,1,"HISTORICAL"))
             self.assertEqual(result["rejections"],{"conflicting_identity":1,"future_dated":1})
             self.assertEqual(reload_solver_models(c,"s")["reloaded"],2)
+    def test_incomplete_duplicate_market_row_quarantines_only_its_day_and_code(self):
+        from core.twse_observations import evaluate_turnover
+        row=dict(ROW,TradeValue="10,001")
+        invalid=dict(row,ClosingPrice="--")
+        as_of=date(2026,12,15)
+        for i,dupes in enumerate(([row,invalid],[invalid,row])):
+            with self.subTest(order=i), connect(":memory:") as c:
+                receipt=self.put(c,"stock",[*dupes,dict(row,Code="1102"),dict(invalid,Date="1151216")])
+                o=evaluate(c,"scope",receipt,record,latest,as_of=as_of)
+                t=evaluate_turnover(c,"ratios",receipt,record,latest,as_of=as_of)
+                self.assertEqual([x["code"] for x in o["price_movement"]],["1102"])
+                self.assertEqual((o["valid_rows"],t["rows"]),(1,1))
+                self.assertEqual(t["rejections"],{"invalid_or_missing":1,"future_dated":1,"quarantined_incomplete_identity":1})
+                self.assertEqual(reload_solver_models(c,"ratios")["reloaded"],2)
+
     def test_tax_reference_requires_actual_same_date_company_identity(self):
         with tempfile.TemporaryDirectory() as d:
             c=connect(Path(d)/"stock.sqlite")
