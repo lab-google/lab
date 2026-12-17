@@ -157,3 +157,54 @@ class ProcurementAwardTimelineTests(unittest.TestCase):
             parse(("["+encoded[:-1]+'," 總決標金額(元)":"450000"}]').encode(),gpa)
         with self.assertRaisesRegex(ValueError,"ambiguous procurement field"):
             parse(("["+encoded[:-1]+',"總決標金額":"450000"}]').encode(),gpa)
+
+    def test_read_only_award_lookup_uses_physical_source_and_publication(self):
+        from core.procurement_history import lookup_mof_award
+        from core.query import readonly
+        header,entry=RAW.decode("utf-8-sig").splitlines()
+        changed=entry.replace("測試標案",'"跨行標案\n續"')
+        later=entry.replace("2025/01/09","2025/01/10").replace(",1200,",",1300,")
+        raw=(header+"\n\n"+changed+"\n"+later+"\n").encode("utf-8-sig")
+        self.assertEqual([r["source_locator"] for r in parse(raw,KEY)],["csv:lines:3-4","csv:lines:5-5"])
+        with tempfile.TemporaryDirectory() as d:
+            path=Path(d)/"source.sqlite"
+            h=digest(raw)
+            with connect(path) as c:
+                source(c,KEY,URLS[KEY],"procurement")
+                index(c,KEY,raw,h)
+                later_doc=latest(c,KEY)
+                newer=raw.replace(b",1300,",b",1400,")
+                index(c,KEY,newer,digest(newer))
+            with readonly(path) as c:
+                find=lambda dt,sequence="001":lookup_mof_award(c,h,"測試機關","A01",sequence,dt)
+                self.assertEqual(find("2025-01-08"),{"status":"NO_PUBLIC_OBSERVATION"})
+                result=find("2025-01-09")
+                self.assertEqual(result["status"],"VERIFIED_HISTORICAL_OBSERVATION")
+                self.assertEqual((result["published_award_twd"],result["notice_lag_days"],result["published_reserve_twd"]),(1200,2,None))
+                self.assertEqual(result["provenance"]["rows"][0]["locator"],"csv:lines:3-4")
+                self.assertEqual(find("2025-01-10"),{"status":"AMBIGUOUS_OBSERVATION"})
+                self.assertEqual(find("2025-01-09","002"),{"status":"NO_PUBLIC_OBSERVATION"})
+                self.assertEqual(find("2099-01-09"),{"status":"CUTOFF_AFTER_SNAPSHOT"})
+            with connect(path) as c:
+                c.execute("UPDATE document_sections SET locator='csv:lines:300-301' WHERE document_id=? AND locator='csv:lines:3-4'",(later_doc,))
+            with readonly(path) as c:
+                self.assertEqual(lookup_mof_award(c,h,"測試機關","A01","001","2025-01-09"),{"status":"SNAPSHOT_UNAVAILABLE"})
+
+    def test_procurement_rejects_unmatched_raw_hash(self):
+        with connect(":memory:") as c:
+            source(c,KEY,URLS[KEY],"procurement")
+            with self.assertRaisesRegex(ValueError,"raw identity mismatch"):
+                index(c,KEY,RAW,"0"*64)
+
+    def test_gpa_archive_retains_source_index_after_skipped_rows(self):
+        import json
+        from core.procurement_history import verified_archive
+        key="procurement_gpa_tender"
+        valid={"機關名稱":"測試機關","標案案號":"A01","標案名稱":"測試標案","截標日期":"114/01/06"}
+        raw=json.dumps({"data":[{},valid,None,{**valid,"標案案號":"A02"}]}).encode()
+        h=digest(raw)
+        with connect(":memory:") as c:
+            source(c,key,URLS[key],"procurement")
+            receipt=index(c,key,raw,h)
+            archive=verified_archive(c,key,latest(c,key),h,receipt["rows"],current=True)
+            self.assertEqual([(loc,item["case"]) for _,loc,_,item in archive],[("json:index:1","A01"),("json:index:3","A02")])

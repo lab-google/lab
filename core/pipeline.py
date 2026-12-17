@@ -233,9 +233,10 @@ def index(c,key,raw,h):
         from core.procurement_history import parse,CATALOG,ARCHIVE_VERSION
         rows=parse(raw,key)
         version=[ARCHIVE_VERSION,h,rows]
-        doc,new=document(c,key,"snapshot",version,h,{"rows":len(rows),"catalog":CATALOG[key],"source_url":URLS[key]})
+        if digest(raw)!=h:raise ValueError("procurement snapshot raw identity mismatch")
+        doc,new=document(c,key,"snapshot",version,h,{"rows":len(rows),"catalog":CATALOG[key],"source_url":URLS[key],"locator_version":ARCHIVE_VERSION})
         if new:
-            for i,row in enumerate(rows):section(c,doc,str(i),canonical(row))
+            for row in rows:section(c,doc,row["source_locator"],canonical(row))
         return {"status":"OBSERVED","rows":len(rows),"raw_sha256":h,"semantic_rules":0}
     if key in ("stock","stock_company","commodity","commodity_csv","commodity_page","commodity_historical","bank_deposit","bank_deposit_en","bank_deposit_dated","bank_deposit_cbc","procurement_sme","futures_day","options_day",*TAIFEX_COST_URLS):
         if key=="commodity_historical":

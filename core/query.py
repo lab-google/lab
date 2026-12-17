@@ -37,6 +37,8 @@ def main():
     dd=sub.add_parser("decision");dd.add_argument("decision_id");dd.add_argument("--evidence-limit",type=int,default=20);dd.add_argument("--evidence-offset",type=int,default=0)
     inv=sub.add_parser("invoice-check");inv.add_argument("--period",required=True)
     cloud=sub.add_parser("cloud-million-check");cloud.add_argument("--period",required=True)
+    award=sub.add_parser("mof-award-observation")
+    for name in ("snapshot","agency","case","sequence","as-of"):award.add_argument("--"+name,required=True)
     cbc=sub.add_parser("cbc-term-observation")
     for name in ("snapshot","date","bank","kind","mode"):cbc.add_argument("--"+name,required=True)
     cbc.add_argument("--term-field",required=True,type=int)
@@ -60,6 +62,11 @@ def main():
                 number=getpass(prompt)
             else:number=sys.stdin.readline(64).rstrip("\r\n")
             try:result=check_number(c,args.period,number)
+            except ValueError as exc:p.error(str(exc))
+            print(json.dumps(result,ensure_ascii=False,indent=2));return
+        if args.cmd=="mof-award-observation":
+            from core.procurement_history import lookup_mof_award
+            try:result=lookup_mof_award(c,args.snapshot,args.agency,args.case,args.sequence,args.as_of)
             except ValueError as exc:p.error(str(exc))
             print(json.dumps(result,ensure_ascii=False,indent=2));return
         if args.cmd=="cbc-term-observation":

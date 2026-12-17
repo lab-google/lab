@@ -982,3 +982,7 @@ HTTP 回應開始後若傳輸提早中斷，不把局部位元組留給入庫，
 ### 央行歷史牌告利率唯讀查詢
 
 `python -m core.query --db state/lab.sqlite cbc-term-observation --snapshot SHA256 --date YYYY-MM-DD --bank 7位代號 --kind term --mode fixed --term-field 120` 以指定央行快照、日期、機構、商品、方式與來源原始區間欄位查詢。不同牌告帶在同一欄位重疊、利率又不同時，列出各列原始位置，不產生單一答案。相同利率的重疊亦保留所有出處。查不到、不完整或無法驗證就不補其他日期。僅查歷史牌告，不推定個人適用、實領利息或報酬。
+
+### 財政部歷史決標明細唯讀查詢
+
+`python -m core.query --db state/lab.sqlite mof-award-observation --snapshot SHA256 --agency 機關 --case 標案案號 --sequence 序號 --as-of YYYY-MM-DD` 以決標公告日為界，原公告日之前不顯示金額，同案同序號並存衝突版本時不替使用者挑一筆。回傳決標與公告日期、公告延遲、表列金額及原 CSV 實體行位置；未公布的底價或預算仍是未知。財政部 CSV 與 GPA JSON 的索引保留原始位置並驗證整份歸檔，格式更新重讀相同原始檔，不搬移既有資料。結果不代表已付款、獲利或仍可投標。

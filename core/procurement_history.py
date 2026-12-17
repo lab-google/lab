@@ -14,7 +14,7 @@ URLS={
 }
 CATALOG={"procurement_gpa_tender":"https://data.gov.tw/dataset/172020","procurement_gpa_award":"https://data.gov.tw/dataset/172023","procurement_mof_award":"https://data.gov.tw/dataset/8345"}
 
-ARCHIVE_VERSION=4
+ARCHIVE_VERSION=5
 
 def clean(value):return unicodedata.normalize("NFKC",str(value or "")).strip()
 def money(value):
@@ -51,7 +51,7 @@ def parse(raw,key):
         except UnicodeDecodeError:continue
     else:raise ValueError("unknown procurement encoding")
     if key=="procurement_mof_award":
-        r=csv.reader(io.StringIO(t),strict=True)
+        r=csv.reader(io.StringIO(t,newline=""),strict=True)
         try:
             header=next(r,None)
             if not header:
@@ -60,14 +60,16 @@ def parse(raw,key):
             if "" in names:
                 raise ValueError("missing CSV field name")
             obj=[]
-            for row in r:
-                if not row:
-                    continue
+            while True:
+                first=r.line_num+1
+                row=next(r,None)
+                if row is None:break
+                if not row:continue
                 # Official MOF exports may append a blank separator after
                 # the last named field. Never ignore an unnamed value.
                 if len(row)<len(names) or any(clean(value) for value in row[len(names):]):
                     raise ValueError("procurement CSV row does not match header")
-                obj.append(dict(zip(names,row)))
+                obj.append((f"csv:lines:{first}-{r.line_num}",dict(zip(names,row))))
         except csv.Error as exc:
             raise ValueError("invalid procurement CSV") from exc
     else:
@@ -77,12 +79,13 @@ def parse(raw,key):
             if len(lists)!=1:raise ValueError("unknown GPA JSON wrapper")
             obj=lists[0]
     if not isinstance(obj,list):raise ValueError("invalid GPA rows")
+    located=obj if key=="procurement_mof_award" else [(f"json:index:{i}",row) for i,row in enumerate(obj)]
     rows=[]
-    for r in obj:
+    for source_locator,r in located:
         if not isinstance(r,dict):continue
         agency,case,title=(clean(r.get(k)) for k in ("機關名稱","標案案號","標案名稱"))
         if not all((agency,case,title)):continue
-        base={"agency":agency,"case":case,"title":title,"category":clean(r.get("標的分類")),"method":clean(r.get("招標方式"))}
+        base={"source_locator":source_locator,"agency":agency,"case":case,"title":title,"category":clean(r.get("標的分類")),"method":clean(r.get("招標方式"))}
         if key=="procurement_gpa_tender":
             deadline=day(r.get("截標日期"))
             if deadline:rows.append({**base,"deadline":deadline,"kind":"tender"})
@@ -110,6 +113,87 @@ def exact_join(tenders,awards):
         if t[k][0]["deadline"]<=a[k][0]["award_date"]:pairs.append((t[k][0],a[k][0]))
     return pairs,ambiguous
 
+def verified_archive(c,key,doc,sha,count=None,*,current=False):
+    """Use the indexed archive only when its entire source-located row set verifies."""
+    meta=c.execute("""SELECT sha256,metadata,system_to FROM documents
+        WHERE id=? AND source_id=? AND external_id='snapshot' AND raw_sha256=?""",(doc,key,sha)).fetchone()
+    if not meta or (current and meta[2] is not None):raise ValueError("unverified archive")
+    try:
+        info=json.loads(meta[1])
+        rows=info["rows"]
+        if type(rows) is not int or rows<=0 or (count is not None and (type(count) is not int or count!=rows)):
+            raise ValueError("unverified archive count")
+        stored=c.execute("SELECT id,locator,text FROM document_sections WHERE document_id=?",(doc,)).fetchall()
+        if len(stored)!=rows:raise ValueError("unverified archive count")
+        def position(item):
+            loc=item[1]
+            if key=="procurement_mof_award":
+                check=re.fullmatch(r"csv:lines:([1-9][0-9]*)-([1-9][0-9]*)",loc)
+                if not check or int(check[1])>int(check[2]):raise ValueError("not a CSV locator")
+            else:
+                check=re.fullmatch(r"json:index:(0|[1-9][0-9]*)",loc)
+                if not check:raise ValueError("not a JSON locator")
+            return int(check[1])
+        ordered=sorted(stored,key=position)
+        positions=[position(item) for item in ordered]
+        if positions!=sorted(set(positions)):raise ValueError("ambiguous archive location")
+        parsed=[(sid,loc,raw,json.loads(raw)) for sid,loc,raw in ordered]
+        if any(row["source_locator"]!=loc for _,loc,_,row in parsed) or digest([ARCHIVE_VERSION,sha,[item[3] for item in parsed]])!=meta[0]:
+            raise ValueError("unverified archive content")
+        return parsed
+    except (AttributeError,KeyError,TypeError,ValueError) as exc:
+        raise ValueError("incomplete or altered procurement archive") from exc
+
+
+def lookup_mof_award(c,snapshot,agency,case,sequence,as_of):
+    """Read a historical announcement without treating it as a completed payment."""
+    import z3
+    from core.procurement_award_timeline import eligible_award_observations
+    if not isinstance(snapshot,str) or not re.fullmatch(r"[0-9a-f]{64}",snapshot):
+        raise ValueError("snapshot must be a SHA-256")
+    if not isinstance(as_of,str) or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}",as_of):
+        raise ValueError("as-of must be YYYY-MM-DD")
+    cutoff=date.fromisoformat(as_of)
+    identity=tuple(clean(x) for x in (agency,case,sequence))
+    if any(not x or len(x)>160 for x in identity):raise ValueError("invalid procurement case identity")
+    key="procurement_mof_award"
+    version=c.execute("""SELECT id,fetched_at FROM documents WHERE source_id=?
+        AND external_id='snapshot' AND raw_sha256=? AND json_valid(metadata)
+        AND CASE WHEN json_valid(metadata) THEN json_extract(metadata,'$.locator_version') END=?
+        ORDER BY fetched_at DESC,id LIMIT 1""",(key,snapshot,ARCHIVE_VERSION)).fetchone()
+    if version is None:return {"status":"SNAPSHOT_UNAVAILABLE"}
+    doc,fetched_at=version
+    try:
+        archived=verified_archive(c,key,doc,snapshot)
+        fetched=datetime.fromisoformat(fetched_at)
+        if fetched.utcoffset() is None:raise ValueError("unverified retrieval time")
+    except (TypeError,ValueError):
+        return {"status":"SNAPSHOT_UNAVAILABLE"}
+    if cutoff>fetched.astimezone(ZoneInfo("Asia/Taipei")).date():
+        return {"status":"CUTOFF_AFTER_SNAPSHOT"}
+    matches=[{**row,"evidence_id":sid} for sid,_,_,row in archived
+             if (row["agency"],row["case"],row.get("award_sequence"))==identity]
+    usable,excluded=eligible_award_observations(matches,as_of,require_budget=False)
+    if not usable:
+        return {"status":"AMBIGUOUS_OBSERVATION" if excluded.get("ambiguous") else "NO_PUBLIC_OBSERVATION"}
+    [row]=usable
+    award,notice,amount,lag=z3.Ints("award_day notice_day published_amount notice_lag")
+    solver=z3.Solver();solver.set(timeout=5000)
+    solver.add(award==row["award_date"],notice==row["notice"],amount==row["award"],lag==notice-award)
+    invalid=z3.Or(notice>cutoff.toordinal(),lag<0,lag!=row["notice"]-row["award_date"],amount<=0)
+    if solver.check(invalid)!=z3.unsat or solver.check()!=z3.sat:
+        return {"status":"UNVERIFIED_OBSERVATION"}
+    refs=set(row["refs"])
+    return {"status":"VERIFIED_HISTORICAL_OBSERVATION","as_of":as_of,"agency":identity[0],"case":identity[1],
+            "award_sequence":identity[2],"award_date":date.fromordinal(row["award_date"]).isoformat(),
+            "publication_date":date.fromordinal(row["notice"]).isoformat(),
+            "notice_lag_days":row["notice"]-row["award_date"],"published_award_twd":row["award"],
+            "published_budget_twd":row["budget"],"published_reserve_twd":row["reserve"],
+            "provenance":{"url":URLS[key],"raw_sha256":snapshot,"document_id":doc,
+                          "rows":[{"section_id":sid,"locator":loc} for sid,loc,_,_ in archived if sid in refs]},
+            "scope":"historical publication recorded by the official archive; not evidence of payment, profit or a current bid"}
+
+
 def evaluate(c,run,report,latest,record,*,as_of=None):
     today=as_of or datetime.now(ZoneInfo("Asia/Taipei")).date().isoformat()
     cutoff=date.fromisoformat(today).toordinal()
@@ -120,22 +204,12 @@ def evaluate(c,run,report,latest,record,*,as_of=None):
         if receipt.get("status")!="OBSERVED":continue
         doc=latest(c,key)
         try:
-            meta=c.execute("SELECT sha256,metadata FROM documents WHERE id=? AND source_id=? AND raw_sha256=? AND system_to IS NULL",
-                           (doc,key,receipt["raw_sha256"])).fetchone()
-            count=receipt["rows"]
-            records=list(c.execute("SELECT id,locator,text FROM document_sections WHERE document_id=?",(doc,)))
-            if not meta or type(count) is not int or count<=0 or len(records)!=count or json.loads(meta[1])["rows"]!=count:
-                raise ValueError("unverified archive count")
-            by_position={loc:(sec,raw) for sec,loc,raw in records}
-            ordered=[by_position[str(i)] for i in range(count)]
-            parsed=[json.loads(raw) for sec,raw in ordered]
-            if digest([ARCHIVE_VERSION,receipt["raw_sha256"],parsed])!=meta[0]:
-                raise ValueError("unverified archive content")
-        except (TypeError,ValueError,KeyError):
+            if type(receipt.get("rows")) is not int:raise ValueError("missing archive receipt count")
+            archived=verified_archive(c,key,doc,receipt.get("raw_sha256"),receipt["rows"],current=True)
+        except ValueError:
             unverified.append(key)
             continue
-        rows[key]=[{**r,"evidence_id":evidence(c,doc,str(i),raw,sec)}
-                   for i,(r,(sec,raw)) in enumerate(zip(parsed,ordered))]
+        rows[key]=[{**row,"evidence_id":evidence(c,doc,loc,raw,sid)} for sid,loc,raw,row in archived]
     pairs,ambiguous=exact_join(rows["procurement_gpa_tender"],rows["procurement_gpa_award"])
     from core.procurement_award_timeline import eligible_award_observations,evaluate as evaluate_timeline
     observed=[{**award,"related_evidence":[tender["evidence_id"]]} for tender,award in pairs]
