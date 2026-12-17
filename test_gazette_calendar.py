@@ -171,3 +171,28 @@ class GazetteCalendarTest(unittest.TestCase):
                 self.assertEqual(lookup("2026-12-29","2026-12-29"),{"status":"UNVERIFIED_WINDOW","notices":[]})
             c.execute("DELETE FROM document_sections WHERE document_id=? AND locator='Record[2]:1'",(receipt["document_id"],))
             self.assertEqual(lookup("2026-12-29","2026-12-29"),{"status":"SNAPSHOT_UNAVAILABLE"})
+
+    def test_agency_inventory_matches_coissuers_without_prefix_or_future_leak(self):
+        a,b="中華民國115年12月15日","中華民國115年12月16日"
+        root=E.fromstring(xml(("1",a,"",""),("2",a,"",""),("3",b,"",""),("4",a,"","")))
+        agencies=("交通部；內政部","交通部觀光署","交通部","交通部")
+        urls=("https://gazette.nat.gov.tw/EG_FileManager/eguploadpub/eg012345/ch02/Eg.htm","",
+              "","https://gazette.nat.gov.tw.evil.invalid/EG_FileManager/eguploadpub/eg012345/ch02/Eg.htm")
+        for node,agency,url in zip(root,agencies,urls):
+            E.SubElement(node,"PubGovName").text=agency
+            E.SubElement(node,"GazetteHTML").text=url
+        raw=E.tostring(root,encoding="utf-8");sha=digest(raw)
+        with connect(":memory:") as c:
+            source(c,g.KEY,g.URL,g.KEY)
+            r=index(c,g.KEY,raw,sha)
+            match=g.agency_inventory(c,sha,"交通部","2026-12-15")
+            self.assertEqual(match["status"],"VERIFIED_AGENCY_INVENTORY")
+            self.assertEqual([x["meta_id"] for x in match["notices"]],["1","4"])
+            self.assertEqual(match["notices"][0]["issuing_agencies"],["交通部","內政部"])
+            self.assertEqual(match["notices"][0]["notice_url"],urls[0])
+            self.assertIsNone(match["notices"][1]["notice_url"])
+            self.assertEqual(g.agency_inventory(c,sha,"交通","2026-12-15")["notices"],[])
+            self.assertEqual(g.agency_inventory(c,sha,"交通部","2026-12-14")["notices"],[])
+            self.assertEqual(g.agency_inventory(c,"f"*64,"交通部","2026-12-15"),{"status":"SNAPSHOT_UNAVAILABLE"})
+            c.execute("UPDATE document_sections SET text='{}' WHERE document_id=? AND locator='Record[2]:2'",(r["document_id"],))
+            self.assertEqual(g.agency_inventory(c,sha,"交通部","2026-12-15"),{"status":"SNAPSHOT_UNAVAILABLE"})

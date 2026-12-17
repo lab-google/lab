@@ -41,6 +41,8 @@ def main():
     cloud=sub.add_parser("cloud-million-check");cloud.add_argument("--period",required=True)
     gazette=sub.add_parser("gazette-notice")
     for name in ("snapshot","meta-id","as-of"):gazette.add_argument("--"+name,required=True)
+    gzagency=sub.add_parser("gazette-agency-notices")
+    for name in ("snapshot","agency","as-of"):gzagency.add_argument("--"+name,required=True)
     gzwin=sub.add_parser("gazette-deadline-window")
     for name in ("snapshot","as-of","through"):gzwin.add_argument("--"+name,required=True)
     award=sub.add_parser("mof-award-observation")
@@ -102,6 +104,11 @@ def main():
         if args.cmd=="gazette-notice":
             from core.gazette_calendar import lookup
             try:result=lookup(c,args.snapshot,args.meta_id,args.as_of)
+            except ValueError as exc:p.error(str(exc))
+            print(json.dumps(result,ensure_ascii=False,indent=2));return
+        if args.cmd=="gazette-agency-notices":
+            from core.gazette_calendar import agency_inventory
+            try:result=agency_inventory(c,args.snapshot,args.agency,args.as_of)
             except ValueError as exc:p.error(str(exc))
             print(json.dumps(result,ensure_ascii=False,indent=2));return
         if args.cmd=="gazette-deadline-window":

@@ -993,6 +993,8 @@ HTTP 回應開始後若傳輸提早中斷，不把局部位元組留給入庫，
 
 ### 行政院公報公告日期與意見期限可查
 
+`python -m core.query --db state/lab.sqlite gazette-agency-notices --snapshot SHA256 --agency 交通部 --as-of YYYY-MM-DD` 可盤點指定快照與日期內，該機關獨立或共同發布的公告。機關全名逐項比對，不把同名前綴的機關當成同一個；回傳公告類別、來源欄位定位及符合公報固定網域與路徑的原刊連結。只核對已歸檔清冊與公布日期，連結不是全文核對或現行效力證明。
+
 `python -m core.query --db state/lab.sqlite gazette-notice --snapshot SHA256 --meta-id 公告代號 --as-of YYYY-MM-DD` 依指定原始公報快照和公告代號唯讀查詢。未到公布日不顯示；期限未列、只有天數、來源重複、公告與期限矛盾分開處理，不自行推截止日。可驗證的期限沿用每日程式的 Z3 日期模型，附原始公告定位。只比較歷史快照表列日期，不判斷當天具體時刻、延期、營業日或法規效力。
 
 ### 財政部混合業別公式的原文核對

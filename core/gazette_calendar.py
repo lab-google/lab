@@ -227,6 +227,48 @@ def deadline_window(c,snapshot,as_of,through):
             "archived_rows":len(items),"notices":notices,"excluded":dict(excluded),"scope":SCOPE}
 
 
+def agency_inventory(c,snapshot,agency,as_of):
+    """Index exact issuing agencies in one verified archive, not live coverage."""
+    if not isinstance(agency,str) or not 1<=len(agency.strip())<=120 or re.search(r"[;；\x00-\x1f]",agency):
+        raise ValueError("exact issuing agency name required")
+    agency=agency.strip()
+    cutoff=iso_day(as_of)
+    archive=exact_archive(c,snapshot)
+    if archive is None:return {"status":"SNAPSHOT_UNAVAILABLE"}
+    doc,items=archive
+    counts=Counter(item[3]["MetaId"] for item in items)
+    notices=[];days=[];matches=[];excluded=Counter()
+    for sec,loc,_,row in items:
+        meta=row["MetaId"]
+        if not re.fullmatch(r"[1-9][0-9]{0,12}",meta) or counts[meta]!=1 or not row["Title"]:
+            excluded["invalid_or_ambiguous_notice"]+=1;continue
+        try:published=roc(row["Date_Published"])
+        except ValueError:
+            excluded["invalid_publication_date"]+=1;continue
+        agencies=list(dict.fromkeys(x.strip() for x in re.split(r"[;；]",row["PubGovName"]) if x.strip()))
+        days.append(published.toordinal())
+        matches.append(agency in agencies)
+        if published>cutoff or not matches[-1]:continue
+        original=row["GazetteHTML"]
+        if not re.fullmatch(r"https://gazette\.nat\.gov\.tw/EG_FileManager/eguploadpub/[A-Za-z0-9/_-]+/[A-Za-z0-9_-]+\.htm",original):
+            original=None
+        notices.append({"meta_id":meta,"title":row["Title"],"published":str(published),
+                        "issuing_agencies":agencies,"document_kind":row["Doc_Style_SName"] or None,
+                        "notice_url":original,
+                        "provenance":{"document_id":doc,"section_id":sec,"locator":loc,
+                                      "url":URL,"raw_sha256":snapshot}})
+    cutoff_z3=z3.Int("agency_inventory_as_of")
+    solver=z3.Solver();solver.set(timeout=5000);solver.add(cutoff_z3==cutoff.toordinal())
+    known=[z3.If(z3.And(z3.BoolVal(belongs),published<=cutoff_z3),1,0) for published,belongs in zip(days,matches)]
+    count=z3.Sum(known) if known else z3.IntVal(0)
+    if solver.check()!=z3.sat or solver.check(count!=len(notices))!=z3.unsat:
+        return {"status":"UNVERIFIED_INVENTORY","notices":[]}
+    notices.sort(key=lambda row:(row["published"],int(row["meta_id"])))
+    return {"status":"VERIFIED_AGENCY_INVENTORY","agency":agency,"as_of_date":as_of,
+            "archived_rows":len(items),"matching_count":len(notices),"notices":notices,
+            "excluded":dict(excluded),"scope":"Exact issuing agency in one archived batch; a link is not verified legal text or complete coverage."}
+
+
 def evaluate(c,run,report,record,*,as_of=None):
     source=report.get(KEY,{})
     try:doc,snapshots=archived_snapshot(c,source)
