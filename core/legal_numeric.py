@@ -13,7 +13,11 @@ BIG={"萬":10000,"億":100000000}
 NUM=r"[0-9,０-９，零〇一二三四五六七八九兩壹貳參肆伍陸柒捌玖十拾百佰千仟萬億]+"
 
 def cnint(text):
-    s=unicodedata.normalize("NFKC",text).replace(",","")
+    s=unicodedata.normalize("NFKC",text)
+    if "," in s:
+        if not re.fullmatch(r"[0-9]{1,3}(?:,[0-9]{3})+",s):
+            raise ValueError("invalid thousands grouping")
+        s=s.replace(",","")
     if s.isascii() and s.isdigit():return int(s)
     if not s or any(ch not in DIG and ch not in SMALL and ch not in BIG for ch in s):raise ValueError("ambiguous numeral")
     if all(ch in DIG for ch in s):return int("".join(str(DIG[ch]) for ch in s))

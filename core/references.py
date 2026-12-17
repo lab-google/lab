@@ -4,12 +4,14 @@ from collections import defaultdict, deque
 from core.legal_numeric import cnint,NUM
 from core.db import task
 
-ARTICLE_TAIL=NUM+r"\s*(?:(?:[-之]\s*"+NUM+r")\s*條|條(?:\s*之\s*"+NUM+r")?)"
+# Article numbers are identifiers: following Chinese/ASCII commas are prose delimiters.
+ARTICLE_NUM=NUM.replace(",", "").replace("，", "")
+ARTICLE_TAIL=ARTICLE_NUM+r"\s*(?:(?:[-之]\s*"+ARTICLE_NUM+r")\s*條|條(?:\s*之\s*"+ARTICLE_NUM+r")?)"
 ARTICLE=r"第\s*"+ARTICLE_TAIL
 ARTICLE_RE=re.compile(ARTICLE)
 RANGE_END=re.compile(r"\s*(?:至|到|[～~－—–-])\s*(?:第\s*)?("+ARTICLE_TAIL+r")")
 RANGE_REL_END=re.compile(r"\s*(?:至|到|[～~－—–-])\s*([前次]條)")
-RELATIVE_REF=re.compile(r"([前次]條)(?:\s*第\s*"+NUM+r"\s*[項款目]|\s*(?:之規定|規定|所定|所列|所稱))")
+RELATIVE_REF=re.compile(r"([前次]條)(?:\s*第\s*"+ARTICLE_NUM+r"\s*[項款目]|\s*(?:之規定|規定|所定|所列|所稱))")
 RELATIVE_END=re.compile(r"\s*(?:至|到|[～~－—–-])\s*(?:第|前條|次條)")
 LIST_NEXT=re.compile(r"\s*(?:、|及|與|或)\s*("+ARTICLE+r")")
 SELF=("本條例","本辦法","本規則","本準則","本法")
@@ -17,9 +19,9 @@ REL="CITES_ARTICLE_UNREVIEWED"
 MAX_RANGE_ARTICLES=32
 
 def article_key(value):
-    m=re.fullmatch(r"\s*第\s*("+NUM+r")\s*條(?:\s*之\s*("+NUM+r"))?\s*",value)
+    m=re.fullmatch(r"\s*第\s*("+ARTICLE_NUM+r")\s*條(?:\s*之\s*("+ARTICLE_NUM+r"))?\s*",value)
     if not m:
-        m=re.fullmatch(r"\s*第\s*("+NUM+r")\s*[-之]\s*("+NUM+r")\s*條\s*",value)
+        m=re.fullmatch(r"\s*第\s*("+ARTICLE_NUM+r")\s*[-之]\s*("+ARTICLE_NUM+r")\s*條\s*",value)
     if not m:return None
     try:return str(cnint(m.group(1)))+("-"+str(cnint(m.group(2))) if m.group(2) else "")
     except ValueError:return None

@@ -130,6 +130,10 @@ class LegalNumericTests(unittest.TestCase):
         self.assertEqual(cnint("二千四百萬元"[:-1]),24000000)
         self.assertEqual(cnint("一億二千三百四十五萬六千七百八十九"),123456789)
         self.assertEqual(cnint("１，２３４"),1234)
+        for malformed in ("1,2", "1,,000", "１，２３", "1,2345", "一,百", "12三"):
+            with self.subTest(malformed=malformed),self.assertRaises(ValueError):cnint(malformed)
+        self.assertEqual(extract_bounds("補助以新臺幣1,2元為限。"),[])
+        self.assertEqual(extract_bounds("補助以新臺幣１，２３４元為限。")[0]["limit"],1234)
         with self.assertRaises(ValueError):cnint("二三十")
         t="但每一代徵人每年以新臺幣二千四百萬元為限。其餘另定。"
         f=extract_bounds(t)[0]
