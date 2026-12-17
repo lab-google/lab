@@ -151,3 +151,18 @@ class FXQuoteTimeTests(unittest.TestCase):
                 self.assertEqual(compare_quote_kinds(c,*bad_args),{"status":"OBSERVATION_UNAVAILABLE"})
             c.execute("UPDATE document_sections SET text='{}' WHERE document_id=? AND locator='USD:cash'",(document_id,))
             self.assertEqual(compare_quote_kinds(c,sha,"s04","USD",when),{"status":"OBSERVATION_UNAVAILABLE"})
+
+    def test_unknown_quote_cell_never_shifts_spot_or_cash_columns(self):
+        from bs4 import BeautifulSoup
+        from lab import quotes
+        for sid,layout,kind in (("s01","cash_first","spot"),("s03","spot_first","cash")):
+            cells=["美元 (USD)","31","暫停報價","33","34","查詢","31","35","33","34"]
+            def parse(values):
+                table="<table><tr>"+"".join("<td>"+v+"</td>" for v in values)+"</tr></table>"
+                return quotes({"id":sid,"layout":layout,"source_time":"2026/12/16 00:43"},
+                              BeautifulSoup(table,"html.parser"))
+            for unavailable in ("暫停報價","--",""):
+                with self.subTest(sid=sid,value=unavailable):
+                    cells[2]=unavailable
+                    out=parse(cells)
+                    self.assertEqual([(r["kind"],r["bid"],r["ask"]) for r in out],[(kind,"33","34")])

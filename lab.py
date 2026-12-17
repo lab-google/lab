@@ -25,7 +25,6 @@ from terms import SOURCES as TERM_SOURCES, evaluate as evaluate_terms
 SOURCES.update(TERM_SOURCES)
 NUM = re.compile(r"^\d+(?:\.\d+)?$")
 CCY = re.compile(r"[\(（]([A-Z]{3})[\)）]")
-MISSING = {"-", "--", "---", "—", "－", ""}
 OUT = Path("out")
 
 def now():
@@ -86,13 +85,14 @@ def quotes(meta, soup):
                 continue
             pairs = [(("spot" if cells[1] == "即期" else "cash"), cells[2:4])]
         else:
-            # First four numeric or explicitly missing cells after currency label.
-            # BOT has duplicate mobile cells later in the row.
-            start = next((i for i, c in enumerate(cells) if CCY.search(c)), None)
+            # Preserve the four displayed columns, including unsupported cells.
+            # BOT repeats the mobile columns later; never fill a missing rate
+            # from another direction, quote kind or duplicate mobile field.
+            start = next((i for i, c in enumerate(cells[:2]) if CCY.search(c)), None)
             if start is None:
                 continue
-            vals = [c for c in cells[start+1:] if NUM.fullmatch(c.replace(",", "")) or c in MISSING]
-            if len(vals) < 4:
+            vals = cells[start+1:start+5]
+            if len(vals) != 4:
                 continue
             kinds = ("cash", "spot") if layout == "cash_first" else ("spot", "cash")
             pairs = list(zip(kinds, [vals[:2], vals[2:4]]))

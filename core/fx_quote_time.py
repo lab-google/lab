@@ -5,8 +5,8 @@ from zoneinfo import ZoneInfo
 
 TAIPEI=ZoneInfo("Asia/Taipei")
 MAX_QUOTE_GAP_SECONDS=600
-MARKER="fx_quote_time_v2"
-ARCHIVE="bank_quote_sections_v2"
+MARKER="fx_quote_time_v3"
+ARCHIVE="bank_quote_sections_v3"
 STAMP=r"(20\d{2})[/.-](\d{1,2})[/.-](\d{1,2})\s+(\d{1,2}):(\d{2})(?::(\d{2}))?"
 LABELS={"s01":r"牌價最新掛牌時間|掛牌時間","s02":r"牌告(?:匯率)?時間|更新時間",
         "s03":r"更新時間","s04":r"牌告(?:匯率)?時間|更新時間"}
