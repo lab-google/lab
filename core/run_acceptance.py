@@ -59,6 +59,7 @@ def summarize(report):
             for k,v in sources.items() if isinstance(v,dict) and v.get("status")=="FAILED"},
         "reload": {k: v for k, v in sources.get("stored_models_reload", {}).items() if k != "details"},
         "decision_replay": {k:v for k,v in sources.get("decision_replay",{}).items() if k!="details"},
+        "temporal_input_filter": sources.get("temporal_planner", {}).get("input_filter", {}),
         "temporal_search_scope": sources.get("temporal_planner", {}).get("search_scope", {}),
         "acceptance": sources.get("z3_input_audit", {}).get("acceptance", {}),
         "acceptance_failures": failures(report),

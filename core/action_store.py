@@ -2,6 +2,7 @@
 Market adapters are deliberately conditional pending verified settlement and fees.
 """
 import json
+from collections import Counter
 from fractions import Fraction as F
 from datetime import datetime,timezone
 from core.db import canonical,digest,now,task
@@ -57,42 +58,45 @@ def load(c,ids):
         actions.append(Action(**obj))
     return actions
 
-def action_is_current(c,action,at=None):
-    """A live quote and its policy evidence have different freshness lifetimes."""
+def action_rejection(c,action,at=None):
+    """Return the first cause an action cannot be used, or None when current."""
     from core.review import current_evidence,instant
     at=at or datetime.now(timezone.utc)
     row=c.execute("""SELECT r.system_to,r.valid_from,r.valid_to
       FROM action_ir a JOIN rules r ON r.id=a.source_rule_id WHERE a.id=?""",(action.id,)).fetchone()
-    if not row or row[0] is not None:return False
+    if not row or row[0] is not None:return "RULE_INACTIVE"
     for idx,check in ((1,lambda x:x<=at),(2,lambda x:at<=x)):
         if row[idx] is not None:
             try:
-                if not check(instant(row[idx])):return False
-            except ValueError:return False
+                if not check(instant(row[idx])):return "RULE_OUTSIDE_VALIDITY"
+            except ValueError:return "RULE_VALIDITY_UNVERIFIED"
     for ev in action.evidence:
-        if not current_evidence(c,ev)[0]:return False
+        if not current_evidence(c,ev)[0]:return "EVIDENCE_UNVERIFIED"
         doc=c.execute("""SELECT d.fetched_at,s.id,d.metadata FROM evidence e JOIN documents d ON d.id=e.document_id
               JOIN sources s ON s.id=d.source_id WHERE e.id=?""",(ev,)).fetchone()
-        if not doc:return False
+        if not doc:return "EVIDENCE_UNVERIFIED"
         if action.domain=="fx_cash":
             from core.fx_quote_time import current_archive_quote
             quote=current_archive_quote(c,ev,at)
-            if quote is None:return False
+            if quote is None:return "FX_QUOTE_UNVERIFIED_OR_STALE"
             twd,foreign="physical_cash:TWD","physical_cash:"+quote["currency"]
             try:bid,ask=F(quote["bid"]),F(quote["ask"])
-            except (TypeError,ValueError,ZeroDivisionError):return False
-            if not 0<bid<=ask:return False
+            except (TypeError,ValueError,ZeroDivisionError):return "FX_QUOTE_INVALID"
+            if not 0<bid<=ask:return "FX_QUOTE_INVALID"
             inputs={k:F(v) for k,v in action.inputs.items()}
             outputs={k:F(v) for k,v in action.outputs.items()}
             if (inputs,outputs) not in (({twd:F(1)},{foreign:1/ask}),({foreign:F(1)},{twd:bid})):
-                return False
+                return "FX_QUOTE_ACTION_MISMATCH"
         # Only live quote documents expire in minutes. Fee schedules are
         # independently versioned and reviewed; do not confuse them with ticks.
         if action.domain in ("market","crypto_fee_scenario","fx_cash") and not doc[1].startswith("market_terms:"):
             try:age=(at-instant(doc[0])).total_seconds()
-            except ValueError:return False
-            if not 0<=age<=600:return False
-    return True
+            except ValueError:return "MARKET_CAPTURE_UNVERIFIED"
+            if not 0<=age<=600:return "MARKET_CAPTURE_STALE"
+    return None
+
+def action_is_current(c,action,at=None):
+    return action_rejection(c,action,at) is None
 
 def group_context(c,actions):
     """Distinct host evidence is measurable; it does not prove source independence."""
@@ -121,7 +125,20 @@ def latest_action_ids(c):
 
 def current_actions(c,ids,at=None):
     at=at or datetime.now(timezone.utc)
-    return [a for a in load(c,list(dict.fromkeys(ids))) if action_is_current(c,a,at)]
+    return filter_actions(c,ids,at)[0]
+
+
+def filter_actions(c,ids,at):
+    unique=list(dict.fromkeys(ids))
+    eligible=[];rejected=Counter()
+    for action in load(c,unique):
+        reason=action_rejection(c,action,at)
+        if reason is None:eligible.append(action)
+        else:rejected[reason]+=1
+    return eligible,{"received":len(unique),"eligible":len(eligible),
+        "rejected":dict(sorted(rejected.items())),
+        "status":"HAS_ELIGIBLE_ACTIONS" if eligible else (
+            "NO_ELIGIBLE_ACTIONS" if unique else "NO_INPUT_ACTIONS")}
 
 def replan_after_semantics(c,run,new_ids):
     """Use the latest persisted universe, not old quote data from worker inputs."""
@@ -180,7 +197,7 @@ def plan_action_ids(c,run,ids,import_review=True,*,_as_of=None):
     from core.review import resolve,context_hash,import_manifest
     import os
     at=_as_of or datetime.now(timezone.utc)
-    active=current_actions(c,ids,at)
+    active,input_filter=filter_actions(c,ids,at)
     fresh=[a.id for a in active]
     if import_review and os.environ.get("LAB_PRIVATE_REVIEW_MANIFEST"):
         import_manifest(c,os.environ["LAB_PRIVATE_REVIEW_MANIFEST"])
@@ -243,7 +260,7 @@ def plan_action_ids(c,run,ids,import_review=True,*,_as_of=None):
                   "cash_asset_cap":cash_limit,"cash_assets_omitted":len(all_cash_assets)-len(cash_assets),
                   "requested_horizon":requested_horizon,"horizon":horizon,
                   "max_cash_steps":6,"noncash_steps":2,"solver_timeout_ms":8000,"outcomes":outcomes}
-    result={"search_scope":search_scope,"reachability_diagnostics":reachability_diagnostics,"opportunity_summary":opportunity_summary(c,run),"status":"PARTIAL_Z3" if any(x["status"] in ("SAT","UNSAT") for x in results) else "FAILED",
+    result={"search_scope":search_scope,"input_filter":input_filter,"reachability_diagnostics":reachability_diagnostics,"opportunity_summary":opportunity_summary(c,run),"status":"PARTIAL_Z3" if any(x["status"] in ("SAT","UNSAT") for x in results) else "FAILED",
             "action_count":len(actions),"input_action_count":len(set(ids)),"expired_or_inactive_actions":len(set(ids))-len(actions),"cash_assets_total":len(all_cash_assets),"cash_assets_searched":len(cash_assets),"horizon":horizon,"invalidated_previous_queries":invalidated,"queries":results,
             "domains":sorted({a.domain for a in actions}),"reviewed_actions":len(proofs),"policy_bindings":len(policies),"missing":"conditional market, physical FX and consumption mappings; verified transfers, legal permissions, settlement terms and other domains remain incomplete"}
     result["qualification_audit"] = qualification_audit(actions, policies)

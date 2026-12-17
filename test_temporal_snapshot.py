@@ -39,3 +39,8 @@ class TemporalSnapshot(unittest.TestCase):
                                   _as_of=boundary + timedelta(microseconds=1))
             self.assertEqual(old["expired_or_inactive_actions"], 2)
             self.assertEqual(old["search_scope"]["outcomes"], {})
+            self.assertEqual(old["input_filter"],{"received":2,"eligible":0,
+                "rejected":{"FX_QUOTE_UNVERIFIED_OR_STALE":2},"status":"NO_ELIGIBLE_ACTIONS"})
+            empty=plan_action_ids(c,"empty",[],import_review=False,_as_of=boundary)
+            self.assertEqual(empty["input_filter"],{"received":0,"eligible":0,
+                 "rejected":{},"status":"NO_INPUT_ACTIONS"})
