@@ -228,9 +228,9 @@ def index(c,key,raw,h):
     if key==AGRI_TRACE_KEY:return store_agri_trace(c,decode_json(raw),h)
     if key==SME_AWARD_KEY:return store_sme_awards(c,decode_json(raw),h)
     if key in PROCUREMENT_HISTORY_URLS:
-        from core.procurement_history import parse,CATALOG
+        from core.procurement_history import parse,CATALOG,ARCHIVE_VERSION
         rows=parse(raw,key)
-        version=[3,h,rows]
+        version=[ARCHIVE_VERSION,h,rows]
         doc,new=document(c,key,"snapshot",version,h,{"rows":len(rows),"catalog":CATALOG[key],"source_url":URLS[key]})
         if new:
             for i,row in enumerate(rows):section(c,doc,str(i),canonical(row))

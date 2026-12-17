@@ -14,6 +14,8 @@ URLS={
 }
 CATALOG={"procurement_gpa_tender":"https://data.gov.tw/dataset/172020","procurement_gpa_award":"https://data.gov.tw/dataset/172023","procurement_mof_award":"https://data.gov.tw/dataset/8345"}
 
+ARCHIVE_VERSION=4
+
 def clean(value):return unicodedata.normalize("NFKC",str(value or "")).strip()
 def money(value):
     s=clean(value)
@@ -25,17 +27,51 @@ def day(value):
     try:return date_value(clean(value).split("T")[0].split(" ")[0]).isoformat()
     except ValueError:return None
 
+def unique_fields(items):
+    fields={}
+    for key,value in items:
+        name=clean(key)
+        if name in fields:
+            raise ValueError("ambiguous procurement field")
+        fields[name]=value
+    return fields
+
+
+def award_amount(row):
+    fields=[row[k] for k in ("總決標金額(元)","總決標金額") if k in row and clean(row[k])]
+    values=[money(value) for value in fields]
+    if len(values)>1 and (None in values or len(set(values))!=1):
+        raise ValueError("conflicting award amount columns")
+    return values[0] if values else None
+
+
 def parse(raw,key):
     for enc in ("utf-8-sig","cp950"):
         try:t=raw.decode(enc);break
         except UnicodeDecodeError:continue
     else:raise ValueError("unknown procurement encoding")
     if key=="procurement_mof_award":
-        r=csv.DictReader(io.StringIO(t))
-        if not r.fieldnames:raise ValueError("missing CSV header")
-        obj=list(r)
+        r=csv.reader(io.StringIO(t),strict=True)
+        try:
+            header=next(r,None)
+            if not header:
+                raise ValueError("missing CSV header")
+            names=list(unique_fields((name,None) for name in header))
+            if "" in names:
+                raise ValueError("missing CSV field name")
+            obj=[]
+            for row in r:
+                if not row:
+                    continue
+                # Official MOF exports may append a blank separator after
+                # the last named field. Never ignore an unnamed value.
+                if len(row)<len(names) or any(clean(value) for value in row[len(names):]):
+                    raise ValueError("procurement CSV row does not match header")
+                obj.append(dict(zip(names,row)))
+        except csv.Error as exc:
+            raise ValueError("invalid procurement CSV") from exc
     else:
-        obj=json.loads(t)
+        obj=json.loads(t,object_pairs_hook=unique_fields)
         if isinstance(obj,dict):
             lists=[obj[k] for k in ("data","Data","records","Records","result","Result") if isinstance(obj.get(k),list)]
             if len(lists)!=1:raise ValueError("unknown GPA JSON wrapper")
@@ -44,7 +80,6 @@ def parse(raw,key):
     rows=[]
     for r in obj:
         if not isinstance(r,dict):continue
-        r={clean(k):v for k,v in r.items() if k is not None}
         agency,case,title=(clean(r.get(k)) for k in ("機關名稱","標案案號","標案名稱"))
         if not all((agency,case,title)):continue
         base={"agency":agency,"case":case,"title":title,"category":clean(r.get("標的分類")),"method":clean(r.get("招標方式"))}
@@ -52,7 +87,7 @@ def parse(raw,key):
             deadline=day(r.get("截標日期"))
             if deadline:rows.append({**base,"deadline":deadline,"kind":"tender"})
         else:
-            award=money(r.get("總決標金額(元)",r.get("總決標金額")))
+            award=award_amount(r)
             dt=day(r.get("決標日期"))
             if award is not None and dt:
                 rows.append({**base,"award_twd":award,"award_date":dt,
@@ -94,7 +129,7 @@ def evaluate(c,run,report,latest,record,*,as_of=None):
             by_position={loc:(sec,raw) for sec,loc,raw in records}
             ordered=[by_position[str(i)] for i in range(count)]
             parsed=[json.loads(raw) for sec,raw in ordered]
-            if digest([3,receipt["raw_sha256"],parsed])!=meta[0]:
+            if digest([ARCHIVE_VERSION,receipt["raw_sha256"],parsed])!=meta[0]:
                 raise ValueError("unverified archive content")
         except (TypeError,ValueError,KeyError):
             unverified.append(key)

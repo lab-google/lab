@@ -136,3 +136,24 @@ class ProcurementAwardTimelineTests(unittest.TestCase):
         self.assertEqual(eligible_award_observations([r,edited],"2025-01-10"),([] ,{"ambiguous":2}))
         separate,excluded=eligible_award_observations([r,{**edited,"award_sequence":"002"}],"2025-01-10")
         self.assertEqual((len(separate),excluded),(2,{}))
+
+    def test_csv_and_json_reject_ambiguous_columns_without_dropping_official_trailing_separator(self):
+        import json
+        header,row=RAW.decode("utf-8-sig").splitlines()
+        self.assertEqual(parse((header+"\n"+row+",\n").encode(),KEY),parse(RAW,KEY))
+        for raw in (header+", 總決標金額\n"+row+",1\n",header+"\n"+row+",1000000\n",header+"\n"+row.rsplit(",",2)[0]+"\n"):
+            with self.assertRaises(ValueError):
+                parse(raw.encode(),KEY)
+        gpa="procurement_gpa_award"
+        record=json.loads('{"機關名稱":"測試","標案案號":"01","標案名稱":"測試","決標日期":"2025/01/07","總決標金額":"1,200"}')
+        equivalent={**record,"總決標金額（元）":"1200.0"}
+        self.assertEqual(parse(json.dumps([equivalent],ensure_ascii=False).encode(),gpa)[0]["award_twd"],1200)
+        self.assertEqual(parse(json.dumps([{**equivalent,"總決標金額（元）":""}],ensure_ascii=False).encode(),gpa)[0]["award_twd"],1200)
+        for bad in (99,"invalid"):
+            with self.assertRaisesRegex(ValueError,"conflicting award"):
+                parse(json.dumps([{**equivalent,"總決標金額（元）":bad}],ensure_ascii=False).encode(),gpa)
+        encoded=json.dumps(equivalent,ensure_ascii=False)
+        with self.assertRaisesRegex(ValueError,"ambiguous procurement field"):
+            parse(("["+encoded[:-1]+'," 總決標金額(元)":"450000"}]').encode(),gpa)
+        with self.assertRaisesRegex(ValueError,"ambiguous procurement field"):
+            parse(("["+encoded[:-1]+',"總決標金額":"450000"}]').encode(),gpa)
