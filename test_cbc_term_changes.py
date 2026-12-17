@@ -50,3 +50,33 @@ class CBCTermChanges(unittest.TestCase):
             self.assertEqual(compare_with_archive(c,"before",{key:receipt},record,as_of=date(2026,12,15))["status"],"NO_MODEL")
             c.execute("UPDATE document_sections SET locator='not-verified' WHERE document_id=?",(receipt["document_id"],))
             self.assertEqual(compare_with_archive(c,"tampered",{key:receipt},record,as_of=date(2026,12,16))["status"],"SOURCE_UNAVAILABLE")
+
+    def test_readonly_exact_band_lookup_never_substitutes_date_product_or_range(self):
+        from core.cbc_term_changes import lookup_change
+        from core.db import connect,source
+        from core.official_finance import URL
+        from core.pipeline import index
+        key="bank_deposit_cbc"
+        old=make([row(rate="01100",floating="01200")])
+        new=make([row(quoted="1151216",rate="01300",floating="01200")])
+        a,b=digest(old),digest(new)
+        with connect(":memory:") as c:
+            source(c,key,URL,key)
+            index(c,key,old,a)
+            new_receipt=index(c,key,new,b)
+            before=c.total_changes
+            def got(lo=30,hi=59,label="1月",mode="fixed",older=a,newer=b):
+                return lookup_change(c,older,newer,"0040000","term",mode,lo,hi,label)
+            r=got()
+            self.assertEqual((r["status"],r["direction"],r["signed_percentage_point_change"]),
+                             ("VERIFIED_HISTORICAL_CHANGE","increased","1/5"))
+            self.assertEqual(r["older"]["locator"],"csv:lines:2-2:fixed")
+            self.assertEqual(r["newer"]["date"],"2026-12-16")
+            self.assertEqual(got(mode="floating")["direction"],"unchanged")
+            self.assertEqual(got(31)["status"],"NO_MATCHING_BAND")
+            self.assertEqual(got(label="１月")["status"],"NO_MATCHING_BAND")
+            self.assertEqual(got(older=b,newer=a)["status"],"NOT_STRICTLY_ORDERED")
+            self.assertEqual(got(newer="0"*64)["status"],"SNAPSHOT_UNAVAILABLE")
+            self.assertEqual(c.total_changes,before)
+            c.execute("DELETE FROM document_sections WHERE document_id=? AND locator='csv:lines:2-2:fixed'",(new_receipt["document_id"],))
+            self.assertEqual(got()["status"],"SNAPSHOT_UNAVAILABLE")

@@ -2,7 +2,7 @@
 from collections import Counter
 from fractions import Fraction
 from datetime import datetime
-import json
+import json,re
 from zoneinfo import ZoneInfo
 
 import z3
@@ -10,7 +10,7 @@ import z3
 from core.db import evidence
 from core.cbc_term_deposits import KINDS,validated_snapshot
 from core.ir import q
-from core.official_finance import locator
+from core.official_finance import URL,locator
 
 
 def compare(c, run, older, newer, record):
@@ -123,3 +123,62 @@ def compare_with_archive(c, run, report, record, *, as_of=None):
                 "older_sha256":old_sha,"newer_sha256":receipt["raw_sha256"],"ignored_archives":ignored}
     except ValueError:
         return {"status":"NO_MODEL","reason":"ambiguous_term_rows"}
+
+def lookup_change(c,older_sha,newer_sha,bank,kind,mode,lower,upper,label):
+    """Verify a single exact ordinary term band across two archived CBC releases."""
+    if any(not isinstance(h,str) or not re.fullmatch(r"[0-9a-f]{64}",h) for h in (older_sha,newer_sha)) or older_sha==newer_sha:
+        raise ValueError("two distinct CBC SHA-256 values are required")
+    if not isinstance(bank,str) or not re.fullmatch(r"[0-9]{7}",bank) or kind not in KINDS or mode not in ("fixed","floating"):
+        raise ValueError("invalid published bank, deposit product or mode")
+    if (type(lower) is not int or type(upper) is not int or not 1<=lower<=upper<=99999
+        or not isinstance(label,str) or not label or label.strip()!=label or len(label)>100):
+        raise ValueError("exact published term bounds and label are required")
+
+    def exact(sha):
+        docs=c.execute("""SELECT id,sha256,metadata FROM documents WHERE source_id='bank_deposit_cbc'
+            AND external_id='snapshot' AND raw_sha256=? ORDER BY fetched_at DESC,id""",(sha,))
+        valid={}
+        for doc,version,header in docs:
+            try:
+                meta=json.loads(header)
+                if meta.get("locator_scheme")!="csv-physical-lines-and-rate-mode-v1":continue
+                snap=validated_snapshot(c,{"status":"OBSERVED","document_id":doc,"raw_sha256":sha,"rows":meta.get("rows")})
+                if snap is None:continue
+                stamp=datetime.fromisoformat(snap[1])
+                if stamp.utcoffset() is None:continue
+                terms=[item for item in snap[2] if item[3].get("kind") in KINDS]
+                days={row["quoted_date"] for _,_,_,row in terms}
+                if len(days)!=1:continue
+                day=days.pop()
+                if day>stamp.astimezone(ZoneInfo("Asia/Taipei")).date().isoformat():continue
+                valid.setdefault(version,(doc,day,terms))
+            except (AttributeError,KeyError,TypeError,ValueError):continue
+        return next(iter(valid.values())) if len(valid)==1 else None
+
+    a,b=exact(older_sha),exact(newer_sha)
+    if a is None or b is None:return {"status":"SNAPSHOT_UNAVAILABLE"}
+    if a[1]>=b[1]:return {"status":"NOT_STRICTLY_ORDERED"}
+    def row_matches(rows):
+        return [(sec,loc,row) for sec,loc,_,row in rows if
+                (row["bank_code"],row["kind"],row["rate_mode"],row["term_start_field"],row["term_end_field"],row["term_label"])
+                ==(bank,kind,mode,lower,upper,label)]
+    ra,rb=row_matches(a[2]),row_matches(b[2])
+    if len(ra)>1 or len(rb)>1:return {"status":"AMBIGUOUS_OBSERVATION"}
+    if not ra or not rb:return {"status":"NO_MATCHING_BAND"}
+    (sa,la,old),(sb,lb,new)=ra[0],rb[0]
+    x,y=Fraction(old["annual_rate"]),Fraction(new["annual_rate"])
+    points=100*(y-x)
+    before,after,delta=z3.Reals("cbc_exact_older_rate cbc_exact_newer_rate cbc_exact_percentage_point_delta")
+    solver=z3.Solver();solver.set(timeout=5000)
+    solver.add(before==q(x),after==q(y),delta==100*(after-before))
+    if solver.check(delta==q(points))!=z3.sat or solver.check(delta!=q(points))!=z3.unsat:
+        return {"status":"UNVERIFIED_OBSERVATION"}
+    return {"status":"VERIFIED_HISTORICAL_CHANGE","bank_code":bank,"kind":kind,"rate_mode":mode,
+            "term_start_field":lower,"term_end_field":upper,"term_label":label,
+            "older":{"date":a[1],"annual_rate":str(x),"url":URL,"raw_sha256":older_sha,
+                     "document_id":a[0],"section_id":sa,"locator":la},
+            "newer":{"date":b[1],"annual_rate":str(y),"url":URL,"raw_sha256":newer_sha,
+                     "document_id":b[0],"section_id":sb,"locator":lb},
+            "signed_percentage_point_change":str(points),
+            "direction":"increased" if points>0 else "decreased" if points<0 else "unchanged",
+            "scope":"Archived nominal quote difference for the identical source band; not realized interest, eligibility or advice"}
