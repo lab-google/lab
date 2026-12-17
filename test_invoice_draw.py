@@ -179,3 +179,19 @@ class InvoiceDrawTests(unittest.TestCase):
             self.assertEqual(check_number(c,period,"00000001",snapshot="f"*64)["status"],"DRAW_UNAVAILABLE")
             c.execute("DELETE FROM document_sections WHERE document_id=? AND locator LIKE '%:redemption'",(a["document_id"],))
             self.assertEqual(check_number(c,period,"00000001",snapshot=digest(old))["status"],"DRAW_UNAVAILABLE")
+
+    def test_bad_draw_provenance_never_passes_or_throws_on_archive_metadata(self):
+        from core.db import canonical
+        from core.invoice_draw import check_number,archived_window
+        raw=fixture(); h=digest(raw)
+        with connect(":memory:") as c:
+            source(c,KEY,URL,KEY)
+            r=store(c,raw,h); doc=r["document_id"]; p=r["period"]
+            for bad in ("{", "[]", canonical({"source_url":"https://example.org/index.html","period":p})):
+                with self.subTest(bad=bad):
+                    c.execute("UPDATE documents SET metadata=? WHERE id=?",(bad,doc))
+                    self.assertEqual(check_number(c,p,"00000001")["status"],"DRAW_UNAVAILABLE")
+                    self.assertEqual(check_number(c,p,"00000001",snapshot=h)["status"],"DRAW_UNAVAILABLE")
+                    self.assertEqual(archived_window(c,h,p,"2026-12-06")["status"],"DRAW_UNAVAILABLE")
+                    self.assertEqual(evaluate(c,"bad",{KEY:r},record)["status"],"SOURCE_INCOMPLETE")
+            self.assertEqual(c.execute("SELECT count(*) FROM solver_results").fetchone()[0],0)

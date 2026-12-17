@@ -101,6 +101,15 @@ def archive_payload(raw_sha, obj):
     return [DRAW_ARCHIVE_VERSION, raw_sha, obj]
 
 
+def draw_header_matches(metadata,key,period):
+    try:
+        header=json.loads(metadata)
+    except (ValueError,TypeError):
+        return False
+    return (isinstance(header,dict) and key in DRAW_URLS
+            and header.get("source_url")==DRAW_URLS[key] and header.get("period")==period)
+
+
 def load_draw(c, doc, raw_hash, archive_hash, period):
     tiers, calendar, sections = {}, None, []
     try:
@@ -151,11 +160,13 @@ def draw_model(rows):
 def evaluate(c,run,report,record,as_of=None,key=KEY):
     receipt=report.get(key,{})
     if receipt.get("status")!="OBSERVED":return {"status":"SOURCE_UNAVAILABLE","checks":[]}
-    row=c.execute("""SELECT id,sha256 FROM documents WHERE id=? AND source_id=? AND
+    row=c.execute("""SELECT id,sha256,metadata FROM documents WHERE id=? AND source_id=? AND
         external_id='draw' AND raw_sha256=?""",
         (receipt.get("document_id"),key,receipt.get("raw_sha256"))).fetchone()
     if not row:return {"status":"SOURCE_UNAVAILABLE","checks":[]}
-    doc,archive_hash=row
+    doc,archive_hash,metadata=row
+    if not draw_header_matches(metadata,key,receipt.get("period")):
+        return {"status":"SOURCE_INCOMPLETE","checks":[]}
     loaded=load_draw(c,doc,receipt.get("raw_sha256"),archive_hash,receipt.get("period"))
     if loaded is None:return {"status":"SOURCE_INCOMPLETE","checks":[]}
     archived,sections=loaded
@@ -193,10 +204,7 @@ def exact_archived_draw(c,snapshot,period):
         ORDER BY fetched_at DESC,id""",(KEY,PRIOR_KEY,snapshot)).fetchall()
     matches={}
     for doc,h,key,meta,fetched_at in docs:
-        try:
-            header=json.loads(meta)
-            if header.get("source_url")!=DRAW_URLS[key] or header.get("period")!=period:continue
-        except (ValueError,TypeError,AttributeError):continue
+        if not draw_header_matches(meta,key,period):continue
         loaded=load_draw(c,doc,snapshot,h,period)
         if loaded is not None:matches.setdefault(h,(doc,key,loaded[0],fetched_at))
     return next(iter(matches.values())) if len(matches)==1 else None
@@ -244,13 +252,14 @@ def check_number(c,period,number,as_of=None,*,snapshot=None):
         doc_id,key,archived,fetched_at=found
         raw_hash=snapshot
     else:
-        doc=c.execute("""SELECT d.id,d.raw_sha256,d.fetched_at,d.sha256,d.source_id
+        doc=c.execute("""SELECT d.id,d.raw_sha256,d.fetched_at,d.sha256,d.source_id,d.metadata
             FROM documents d JOIN sources s ON s.id=d.source_id
             WHERE d.source_id IN (?,?) AND d.external_id='draw' AND s.status='FETCHED'
-              AND d.system_to IS NULL AND json_extract(d.metadata,'$.period')=?""",(KEY,PRIOR_KEY,period)).fetchall()
+              AND d.system_to IS NULL""",(KEY,PRIOR_KEY)).fetchall()
+        doc=[row for row in doc if draw_header_matches(row[5],row[4],period)]
         if len(doc)!=1:
             return {"status":"DRAW_UNAVAILABLE","period":period}
-        doc_id,raw_hash,fetched_at,archive_hash,key=doc[0]
+        doc_id,raw_hash,fetched_at,archive_hash,key,_=doc[0]
         loaded=load_draw(c,doc_id,raw_hash,archive_hash,period)
         if loaded is None:
             return {"status":"DRAW_UNAVAILABLE","period":period}
