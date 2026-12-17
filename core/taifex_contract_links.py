@@ -6,8 +6,8 @@ import re
 from bs4 import BeautifulSoup
 import z3
 
-from core.db import canonical,document,evidence,section
-from core.taifex_observations import observation_snapshot, parse as parse_quote
+from core.db import canonical,digest,document,evidence,section
+from core.taifex_observations import archive_payload,observation_snapshot, parse as parse_quote
 
 KEY="taifex_index_contract_codes"
 URL="https://www.taifex.com.tw/cht/4/contractName1"
@@ -39,11 +39,12 @@ def rows_from(html):
 
 
 def store(c,raw,raw_sha):
+    if digest(raw)!=raw_sha:raise ValueError("TAIFEX product table raw identity mismatch")
     rows=rows_from(raw)
-    doc,new=document(c,KEY,"index-futures-product-codes",rows,raw_sha,{"source_url":URL,"rows":len(rows)})
+    doc,new=document(c,KEY,"index-futures-product-codes",archive_payload(KEY,raw_sha,rows),raw_sha,{"source_url":URL,"rows":len(rows)})
     if new:
         for row in rows:section(c,doc,str(row["table_row"]),canonical(row))
-    return {"status":"OBSERVED","rows":len(rows),"raw_sha256":raw_sha}
+    return {"status":"OBSERVED","rows":len(rows),"raw_sha256":raw_sha,"document_id":doc}
 
 
 def evaluate(c,run,report,costs,record,latest,*,as_of=None):

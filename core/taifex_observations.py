@@ -8,6 +8,8 @@ from zoneinfo import ZoneInfo
 
 import z3
 
+from core.db import canonical,digest
+
 FIELDS = {"futures_day": "Last", "options_day": "Close"}
 SESSIONS = {"一般", "盤後"}
 MAX_CHECKS_PER_SOURCE = 20
@@ -46,24 +48,45 @@ def as_of_day(value=None):
     return value
 
 
+def archive_payload(key,raw_sha,rows):
+    """Keep the raw digest and the exact persisted row order in one version."""
+    return ["taifex_observation_rows_v2",key,raw_sha,rows]
+
+
 def observation_snapshot(c, key, receipt, latest, *, table_rows=False):
     """Reject a previous or incomplete observation snapshot before modeling it."""
     if receipt.get("status") != "OBSERVED":
         return None, [], "source_not_observed"
     count=receipt.get("rows")
     sha=receipt.get("raw_sha256")
-    doc=latest(c,key)
+    doc=receipt.get("document_id")
     if (type(count) is not int or count<=0 or not isinstance(sha,str)
-            or not re.fullmatch(r"[0-9a-f]{64}",sha) or not doc
-            or not c.execute("SELECT 1 FROM documents WHERE id=? AND source_id=? AND raw_sha256=? AND system_to IS NULL",
-                             (doc,key,sha)).fetchone()):
+            or not re.fullmatch(r"[0-9a-f]{64}",sha) or not doc or latest(c,key)!=doc):
         return None, [], "snapshot_receipt_mismatch"
-    rows=c.execute("SELECT id,locator,text FROM document_sections WHERE document_id=? ORDER BY locator",(doc,)).fetchall()
+    external="index-futures-product-codes" if table_rows else "snapshot"
+    header=c.execute("""SELECT sha256 FROM documents WHERE id=? AND source_id=?
+                         AND raw_sha256=? AND external_id=? AND system_to IS NULL""",
+                     (doc,key,sha,external)).fetchone()
+    if not header:return None, [], "snapshot_receipt_mismatch"
+    rows=c.execute("SELECT id,locator,text FROM document_sections WHERE document_id=?",(doc,)).fetchall()
     locators={item[1] for item in rows}
     if (len(rows)!=count or len(locators)!=count or
         (not table_rows and locators!={str(i) for i in range(count)}) or
         (table_rows and not all(re.fullmatch(r"0|[1-9][0-9]*",loc) for loc in locators))):
         return None, [], "incomplete_snapshot_sections"
+    rows.sort(key=lambda r:int(r[1]))
+    try:
+        parsed=[]
+        for _,loc,body in rows:
+            obj=json.loads(body)
+            if (not isinstance(obj,dict) or canonical(obj)!=body or
+                (table_rows and (type(obj.get("table_row")) is not int or str(obj["table_row"])!=loc))):
+                return None, [], "invalid_snapshot_section"
+            parsed.append(obj)
+    except (ValueError,TypeError):
+        return None, [], "invalid_snapshot_section"
+    if digest(archive_payload(key,sha,parsed))!=header[0]:
+        return None, [], "snapshot_content_mismatch"
     return doc, rows, None
 
 

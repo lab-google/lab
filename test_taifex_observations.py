@@ -6,7 +6,7 @@ import unittest
 from core.db import canonical, connect, digest, document, section, source
 from core.pipeline import URLS
 from core.rehydrate import reload_solver_models
-from core.taifex_observations import parse
+from core.taifex_observations import archive_payload,parse
 from core.usability import futures
 
 
@@ -36,10 +36,10 @@ class TaifexObservations(unittest.TestCase):
                 source(c,key,"https://openapi.taifex.com.tw/",key)
                 rows=[observed_row(key,High="3" if bad and key=="options_day" else "4"),
                       observed_row(key,Volume="0",Open="-",TradingSession="盤後")]
-                doc,_=document(c,key,"snapshot",rows,digest(rows))
+                doc,_=document(c,key,"snapshot",archive_payload(key,digest(rows),rows),digest(rows))
                 for i,row in enumerate(rows):
                     section(c,doc,str(i),canonical(row))
-                report[key]={"status":"OBSERVED","rows":len(rows),"raw_sha256":digest(rows)}
+                report[key]={"status":"OBSERVED","rows":len(rows),"raw_sha256":digest(rows),"document_id":doc}
             outcome=futures(c,"fixture",report)
             reloaded=reload_solver_models(c,"fixture")
             c.close()
@@ -72,9 +72,9 @@ class TaifexObservations(unittest.TestCase):
             p=Path(tmp)/"option.sqlite"
             with connect(p) as c:
                 source(c,"options_day","https://openapi.taifex.com.tw/","derivatives")
-                doc,_=document(c,"options_day","snapshot",data,digest(data))
+                doc,_=document(c,"options_day","snapshot",archive_payload("options_day",digest(data),data),digest(data))
                 for i,x in enumerate(data):section(c,doc,str(i),canonical(x))
-                actual=evaluate_option_pairs(c,"options",{"options_day":{"status":"OBSERVED","rows":len(data),"raw_sha256":digest(data)}},record,latest)
+                actual=evaluate_option_pairs(c,"options",{"options_day":{"status":"OBSERVED","rows":len(data),"raw_sha256":digest(data),"document_id":doc}},record,latest)
                 self.assertEqual((actual["status"],actual["pairs"],actual["sessions"]),("DIAGNOSTIC_Z3",1,{"一般":1}))
                 self.assertEqual(actual["paired_reported_volumes"],{"一般":{"call":1234,"put":1000,"call_minus_put":234}})
                 self.assertEqual(actual["counts"]["conflicting_keys"],1)
@@ -92,9 +92,9 @@ class TaifexObservations(unittest.TestCase):
             rows=[observed_row(key,Date=day,Contract="TXO",StrikePrice="20000",
                                CallPut=right,TradingHalt="",**{"ContractMonth(Week)":"202612"})
                   for day in ("20261214","20261215") for right in ("買權","賣權")]
-            doc,_=document(c,key,"snapshot",rows,digest(rows))
+            doc,_=document(c,key,"snapshot",archive_payload(key,digest(rows),rows),digest(rows))
             for i,row in enumerate(rows):section(c,doc,str(i),canonical(row))
-            report={key:{"status":"OBSERVED","rows":len(rows),"raw_sha256":digest(rows)}}
+            report={key:{"status":"OBSERVED","rows":len(rows),"raw_sha256":digest(rows),"document_id":doc}}
             at=date(2026,12,14)
             prices=evaluate(c,"prices",report,record,latest,as_of=at)
             pairs=evaluate_option_pairs(c,"pairs",report,record,latest,as_of=at)
@@ -115,10 +115,10 @@ class TaifexObservations(unittest.TestCase):
             source(c,key,URLS[key],key)
             rows=[observed_row(key,Contract="TXO",StrikePrice="20000",CallPut=side,TradingHalt="",**{"ContractMonth(Week)":"202612"})
                   for side in ("買權","賣權")]
-            doc,_=document(c,key,"snapshot",rows,digest(rows))
+            doc,_=document(c,key,"snapshot",archive_payload(key,digest(rows),rows),digest(rows))
             for i,row in enumerate(rows):
                 section(c,doc,str(i),canonical(row))
-            receipt={"status":"OBSERVED","rows":len(rows),"raw_sha256":digest(rows)}
+            receipt={"status":"OBSERVED","rows":len(rows),"raw_sha256":digest(rows),"document_id":doc}
             self.assertEqual(evaluate_option_pairs(c,"valid",{key:receipt},record,latest)["pairs"],1)
             stale={key:{**receipt,"raw_sha256":"0"*64}}
             result=evaluate_option_pairs(c,"stale",stale,record,latest)
@@ -128,3 +128,31 @@ class TaifexObservations(unittest.TestCase):
             c.execute("UPDATE document_sections SET locator='4' WHERE document_id=? AND locator='1'",(doc,))
             partial=evaluate_option_pairs(c,"partial",{key:receipt},record,latest)
             self.assertEqual((partial["reason"],partial["checks"]),("incomplete_snapshot_sections",[]))
+
+    def test_equally_shaped_rows_and_old_receipts_cannot_become_evidence(self):
+        import json
+        from datetime import date
+        from core.pipeline import index
+        from core.taifex_observations import evaluate_option_pairs,observation_snapshot
+        from core.usability import latest,record
+        key="options_day"
+        rows=[observed_row(key,Contract="TXO",StrikePrice="20000",CallPut=side,TradingHalt="",
+                           **{"ContractMonth(Week)":"202612"}) for side in ("買權","賣權")]
+        raw=json.dumps(rows).encode()
+        with TemporaryDirectory() as root, connect(Path(root)/"integrity.sqlite") as c:
+            source(c,key,URLS[key],key)
+            with self.assertRaisesRegex(ValueError,"raw or record identity"):
+                index(c,key,raw,"0"*64)
+            receipt=index(c,key,raw,digest(raw))
+            original=evaluate_option_pairs(c,"original",{key:receipt},record,latest,as_of=date(2026,12,14))
+            self.assertEqual(original["pairs"],1)
+            doc=receipt["document_id"]
+            c.execute("UPDATE document_sections SET text=? WHERE document_id=? AND locator='0'",
+                      (canonical(dict(rows[0],Close="3.75")),doc))
+            out=evaluate_option_pairs(c,"changed",{key:receipt},record,latest,as_of=date(2026,12,14))
+            self.assertEqual((out["reason"],out["checks"]),("snapshot_content_mismatch",[]))
+            new_raw=json.dumps([dict(rows[0],Close="3.75"),rows[1]]).encode()
+            updated=index(c,key,new_raw,digest(new_raw))
+            self.assertNotEqual(updated["document_id"],doc)
+            self.assertEqual(observation_snapshot(c,key,receipt,latest)[-1],"snapshot_receipt_mismatch")
+            self.assertEqual(observation_snapshot(c,key,updated,latest)[-1],None)

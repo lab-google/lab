@@ -90,3 +90,20 @@ class TaifexContractLinks(unittest.TestCase):
                                          {"expiry_month":"202612","session":"一般","published_volume":12})
                     else:
                         self.assertEqual(out["checks"],[])
+
+    def test_map_code_change_with_same_section_count_is_not_an_official_link(self):
+        import json
+        from core.db import canonical,digest
+        from core.taifex_contract_links import KEY
+        from core.taifex_observations import observation_snapshot
+        from core.usability import latest
+        with TemporaryDirectory() as tmp,connect(Path(tmp)/"codes.sqlite") as c:
+            source(c,KEY,URLS[KEY],KEY)
+            receipt=index(c,KEY,HTML,digest(HTML))
+            doc,rows,error=observation_snapshot(c,KEY,receipt,latest,table_rows=True)
+            self.assertIsNone(error)
+            sec,_,text=rows[0]
+            row=json.loads(text)
+            c.execute("UPDATE document_sections SET text=? WHERE id=?",
+                      (canonical(dict(row,code="OTHER")),sec))
+            self.assertEqual(observation_snapshot(c,KEY,receipt,latest,table_rows=True)[-1],"snapshot_content_mismatch")

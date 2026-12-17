@@ -271,13 +271,18 @@ def index(c,key,raw,h):
             from core.twse_observations import archive_payload
             if digest(raw)!=h:raise ValueError("TWSE snapshot raw identity mismatch")
             version=archive_payload(key,h,rows)
+        if key in ("futures_day","options_day"):
+            from core.taifex_observations import archive_payload
+            if digest(raw)!=h or not all(isinstance(r,dict) for r in rows):
+                raise ValueError("TAIFEX snapshot raw or record identity mismatch")
+            version=archive_payload(key,h,rows)
         doc,new=document(c,key,"snapshot",version,h,metadata)
         if new:
             for i,row in enumerate(rows):
                 label=locator(row) if key=="bank_deposit_cbc" else str(i)
                 section(c,doc,label,canonical(row))
         result={"status":"OBSERVED","rows":len(rows),"raw_sha256":h,"semantic_rules":0}
-        if key in ("bank_deposit_cbc","stock","stock_company"):result["document_id"]=doc
+        if key in ("bank_deposit_cbc","stock","stock_company","futures_day","options_day"):result["document_id"]=doc
         return result
     from bs4 import BeautifulSoup
     soup=BeautifulSoup(raw,"html.parser");t=" ".join(soup.stripped_strings)
