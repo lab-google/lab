@@ -150,3 +150,34 @@ class TWSERunReceiptTest(unittest.TestCase):
                 stale=data.put(c,"stock",[ROW,dict(ROW,Date="1151215",TradeVolume="0")])
                 out=stock_tax(c,"no-fallback",{"stock":stale,"stock_company":co},record,latest)
                 self.assertEqual((out["status"],out["trading_date"]),("FAILED","2026-12-15"))
+
+    def test_exact_turnover_query_rejects_nearby_date_corruption_and_conflicting_rows(self):
+        from core.query import readonly
+        from core.twse_observations import lookup_turnover
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d)/"historical.sqlite"
+            first={**ROW,"TradeValue":"12,000"}
+            second={**first,"Code":"1102","TradeValue":"10,500"}
+            with connect(p) as c:
+                source(c,"stock",URLS["stock"],"market")
+                raw=canonical([first,second,{**second,"TradeValue":"10,501"},
+                               {**first,"Code":"1103","TradeValue":""}]).encode()
+                archived=index(c,"stock",raw,digest(raw))
+                # Deliberately archive a newer date before reading the previous version.
+                current=canonical([{**first,"Date":"1151215"}]).encode()
+                index(c,"stock",current,digest(current))
+            sha=archived["raw_sha256"]
+            with readonly(p) as c:
+                value=lookup_turnover(c,sha,"2026-12-14","1101")
+                self.assertEqual((value["status"],value["reported_amount_per_share"],value["ratio_relative_to_reported_range"]),
+                                 ("OBSERVED","12","ABOVE"))
+                self.assertEqual(value["provenance"]["sections"][0]["locator"],"0")
+                self.assertEqual(lookup_turnover(c,sha,"2026-12-15","1101")["status"],"NOT_FOUND")
+                self.assertEqual(lookup_turnover(c,sha,"2026-12-14","1102")["status"],"CONFLICTING_OBSERVATIONS")
+                self.assertEqual(lookup_turnover(c,sha,"2026-12-14","1103")["status"],"UNVERIFIABLE_OBSERVATION")
+                self.assertEqual(c.total_changes,0)
+            with connect(p) as c:
+                doc=archived["document_id"]
+                c.execute("UPDATE document_sections SET text=? WHERE document_id=? AND locator='0'",
+                          (canonical({**first,"TradeValue":"13,000"}),doc))
+                self.assertEqual(lookup_turnover(c,sha,"2026-12-14","1101")["status"],"SOURCE_UNAVAILABLE")

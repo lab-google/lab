@@ -187,3 +187,64 @@ def evaluate_turnover(c,run,source_report,record,latest,*,as_of=None):
             "rows":len(same_day),"range_relation":dict(classes),"out_of_range":outside,
             "rejections":rejected,"checks":checks,
             "missing":"verified matching transaction coverage and currency; ratio is not an OHLC or executable price"}
+
+
+def lookup_turnover(c,raw_hash,trade_date,code):
+    """Look up one exact historical daily observation; never substitute a nearby date."""
+    from core.pipeline import URLS
+    if not isinstance(raw_hash,str) or not re.fullmatch(r"[0-9a-f]{64}",raw_hash):
+        raise ValueError("explicit raw SHA256 required")
+    if not isinstance(trade_date,str) or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}",trade_date):
+        raise ValueError("explicit trading date YYYY-MM-DD required")
+    day=date.fromisoformat(trade_date)
+    if not isinstance(code,str) or not re.fullmatch(r"[0-9A-Z]{4,10}",code):
+        raise ValueError("exact TWSE market code required")
+    base={"trading_date":day.isoformat(),"code":code}
+    candidates=c.execute("""SELECT id,sha256,metadata FROM documents WHERE
+                    source_id='stock' AND external_id='snapshot' AND raw_sha256=?
+                    ORDER BY fetched_at DESC,id""",(raw_hash,)).fetchall()
+    verified={}
+    for doc,version,meta in candidates:
+        try:
+            header=json.loads(meta)
+            if not isinstance(header,dict) or header.get("source_url")!=URLS["stock"]:continue
+        except (ValueError,TypeError):
+            continue
+        receipt={"status":"OBSERVED","document_id":doc,"raw_sha256":raw_hash,"rows":header.get("rows")}
+        if source_document(c,receipt) is not None:verified.setdefault(version,doc)
+    if len(verified)!=1:return {**base,"status":"SOURCE_UNAVAILABLE"}
+    doc=next(iter(verified.values()))
+    found=[]
+    for sec,loc,raw in c.execute("SELECT id,locator,text FROM document_sections WHERE document_id=?",(doc,)):
+        obj=json.loads(raw)
+        if not isinstance(obj,dict) or str(obj.get("Code","")).strip()!=code:continue
+        try:
+            reported=date_value(obj["Date"])
+        except (ValueError,TypeError,KeyError):
+            return {**base,"status":"UNVERIFIABLE_OBSERVATION"}
+        if reported!=day:continue
+        try:row=turnover_row(obj)
+        except (ValueError,TypeError,KeyError,ZeroDivisionError):
+            return {**base,"status":"UNVERIFIABLE_OBSERVATION"}
+        found.append((row,sec,loc))
+    if not found:return {**base,"status":"NOT_FOUND"}
+    row=found[0][0]
+    if any(x[0]!=row for x in found[1:]):
+        return {**base,"status":"CONFLICTING_OBSERVATIONS"}
+    ratio=F(row["amount"],row["volume"])
+    relation="BELOW" if ratio<row["low"] else "ABOVE" if ratio>row["high"] else "WITHIN"
+    amount,shares=z3.Ints("twse_reported_amount twse_reported_shares")
+    proxy=z3.Real("twse_historical_ratio")
+    solver=z3.Solver()
+    solver.add(amount==row["amount"],shares==row["volume"],shares>0,proxy*row["volume"]==amount)
+    if solver.check()!=z3.sat:return {**base,"status":"UNVERIFIABLE_OBSERVATION"}
+    low,high=q(row["low"]),q(row["high"])
+    wrong={"BELOW":proxy>=low,"ABOVE":proxy<=high,"WITHIN":z3.Or(proxy<low,proxy>high)}[relation]
+    solver.add(z3.Or(proxy!=q(ratio),wrong))
+    if solver.check()!=z3.unsat:return {**base,"status":"UNVERIFIABLE_OBSERVATION"}
+    return {**base,"status":"OBSERVED","published_trade_amount":row["amount"],"published_share_volume":row["volume"],
+            "reported_amount_per_share":str(ratio),"published_low":str(row["low"]),"published_high":str(row["high"]),
+            "ratio_relative_to_reported_range":relation,
+            "provenance":{"url":URLS["stock"],"raw_sha256":raw_hash,"document_id":doc,
+                          "sections":[{"section_id":sec,"locator":loc} for _,sec,loc in sorted(found,key=lambda r:int(r[2]))]},
+            "scope":"Exact published amount divided by reported share volume; not a confirmed same-scope weighted price or executable quote."}

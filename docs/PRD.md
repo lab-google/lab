@@ -1014,3 +1014,6 @@ HTTP 回應開始後若傳輸提早中斷，不把局部位元組留給入庫，
 
 ### 桃園公報條文：發文日與出刊日分開
 `python -m core.query --db state/lab.sqlite taoyuan-article-observation --inventory-snapshot SHA256 --issue-snapshot SHA256 --article 15 --as-of YYYY-MM-DD` 僅查指定清冊及 113 年第 9 期正式公報的第 15、47 條。條文的發文日是 2024-04-18；[市府下載清單](https://gazette.tycg.gov.tw/TYBulletin/Home/BulletinDownload?page=13) 對應[公報第 507 筆](https://gazette.tycg.gov.tw/TYBulletin/Home/ViewMain/507)與 PDF 的出刊日是 2024-05-14。出刊日前不出示，兩份原檔版本與每一段須完整可核對。日期不推定法律生效或期限開始；Z3 只核對兩條明示的期間數字與分組。
+
+### 證交所指定歷史日／證券的成交金額查核
+`python -m core.query --db state/lab.sqlite twse-turnover-observation --snapshot SHA256 --date YYYY-MM-DD --code 證券代號` 查原始版本的交易日期和唯一代號。保留精確的表列成交金額、股數與高低，Z3 驗證實際金額除以股數及其相對區間，不把這個比值冒稱為可成交價。資料改過、同日兩筆衝突、無成交或沒有指定日期時不代入其他日期或快照。

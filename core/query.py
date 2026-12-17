@@ -44,6 +44,8 @@ def main():
     cbc=sub.add_parser("cbc-term-observation")
     for name in ("snapshot","date","bank","kind","mode"):cbc.add_argument("--"+name,required=True)
     cbc.add_argument("--term-field",required=True,type=int)
+    twse=sub.add_parser("twse-turnover-observation")
+    for name in ("snapshot","date","code"):twse.add_argument("--"+name,required=True)
     local=sub.add_parser("taoyuan-article-observation")
     for name in ("inventory-snapshot","issue-snapshot","as-of"):local.add_argument("--"+name,required=True)
     local.add_argument("--article",required=True,type=int)
@@ -87,6 +89,11 @@ def main():
         if args.cmd=="cbc-term-observation":
             from core.cbc_term_deposits import lookup
             try:result=lookup(c,args.snapshot,args.date,args.bank,args.kind,args.mode,args.term_field)
+            except ValueError as exc:p.error(str(exc))
+            print(json.dumps(result,ensure_ascii=False,indent=2));return
+        if args.cmd=="twse-turnover-observation":
+            from core.twse_observations import lookup_turnover
+            try:result=lookup_turnover(c,args.snapshot,args.date,args.code)
             except ValueError as exc:p.error(str(exc))
             print(json.dumps(result,ensure_ascii=False,indent=2));return
         if args.cmd=="taoyuan-article-observation":
