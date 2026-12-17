@@ -158,3 +158,36 @@ class CBCTermDepositsTests(unittest.TestCase):
             index(c,"bank_deposit_cbc",data,h)
             self.assertEqual({x[0] for x in c.execute("SELECT locator FROM document_sections")},
                              {locator(r) for r in records})
+
+    def test_historical_lookup_keeps_overlaps_and_rejects_tampering(self):
+        from core.cbc_term_deposits import lookup
+        from core.query import readonly
+        d1=row(lower="00030",upper="00059",label="1月",rate="01225")
+        d2=row(lower="00059",upper="00080",label="2月",rate="01500")
+        d3=row(lower="00080",upper="00090",label="3月",rate="01500")
+        h=digest(raw:=make([d1,d2,d3]))
+        with tempfile.TemporaryDirectory() as d:
+            path=Path(d)/"archive.sqlite"
+            with connect(path) as c:
+                source(c,"bank_deposit_cbc",URL,"finance")
+                receipt=index(c,"bank_deposit_cbc",raw,h)
+                other=digest(newer:=make([row(quoted="1151216",rate="02500")]))
+                index(c,"bank_deposit_cbc",newer,other)
+            with readonly(path) as c:
+                def find(term,day="2026-12-15",bank="0040000",mode="fixed",sha=h):
+                    return lookup(c,sha,day,bank,"term",mode,term)
+                ambiguous=find(59)
+                self.assertEqual(ambiguous["status"],"AMBIGUOUS_TERM_RATE")
+                self.assertIsNone(ambiguous["annual_rate_fraction"])
+                self.assertEqual({x["annual_rate_fraction"] for x in ambiguous["matches"]},{"49/4000","3/200"})
+                self.assertEqual({x["locator"] for x in ambiguous["matches"]},{"csv:lines:2-2:fixed","csv:lines:3-3:fixed"})
+                self.assertEqual(find(80)["annual_rate_fraction"],"3/200")
+                self.assertEqual(len(find(80)["matches"]),2)
+                for void in (find(29),find(60,mode="floating"),find(35,day="2026-12-16"),find(35,bank="0030000")):
+                    self.assertEqual(void,{"status":"NO_OBSERVATION"})
+                self.assertEqual(find(35,sha="f"*64),{"status":"SNAPSHOT_UNAVAILABLE"})
+                with self.assertRaises(ValueError):find(35,day="2026-02-30")
+            with connect(path) as c:
+                c.execute("UPDATE document_sections SET text='{}' WHERE document_id=?",(receipt["document_id"],))
+            with readonly(path) as c:
+                self.assertEqual(lookup(c,h,"2026-12-15","0040000","term","fixed",35),{"status":"SNAPSHOT_UNAVAILABLE"})

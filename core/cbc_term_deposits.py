@@ -1,12 +1,13 @@
 """Source-linked ordinary time-deposit reference, not interest cash flow."""
 from collections import defaultdict
-from datetime import datetime
+from datetime import date,datetime
 from fractions import Fraction
 import json
+import re
 from zoneinfo import ZoneInfo
 import z3
 from core.db import canonical,digest,evidence
-from core.official_finance import locator,snapshot_version
+from core.official_finance import URL,locator,snapshot_version
 from core.ir import q
 
 KINDS=("term","term_savings")
@@ -159,6 +160,55 @@ def validated_snapshot(c,receipt):
     except (AttributeError,KeyError,TypeError,ValueError):
         return None
     return doc,fetched_at,indexed
+
+
+
+def lookup(c,snapshot,day,bank,kind,mode,term):
+    """Read one source-bound case; ranges stay in CBC's published numeric field."""
+    if not isinstance(snapshot,str) or not re.fullmatch(r"[0-9a-f]{64}",snapshot):
+        raise ValueError("snapshot must be a SHA-256")
+    if not isinstance(day,str) or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}",day):
+        raise ValueError("date must be YYYY-MM-DD")
+    observed=date.fromisoformat(day)
+    if not isinstance(bank,str) or not re.fullmatch(r"[0-9]{7}",bank):
+        raise ValueError("bank must be a 7-digit published CBC code")
+    if kind not in KINDS or mode not in ("fixed","floating") or type(term) is not int or not 1<=term<=99999:
+        raise ValueError("invalid product, rate mode or published numeric term field")
+    missing={"status":"SNAPSHOT_UNAVAILABLE"}
+    archived=c.execute("""SELECT id,metadata,fetched_at FROM documents WHERE source_id='bank_deposit_cbc'
+      AND external_id='snapshot' AND raw_sha256=?
+      AND CASE WHEN json_valid(metadata) THEN json_extract(metadata,'$.locator_scheme') END='csv-physical-lines-and-rate-mode-v1'
+      ORDER BY fetched_at DESC,id LIMIT 1""",(snapshot,)).fetchall()
+    if not archived:return missing
+    doc,meta,stamp=archived[0]
+    try:
+        fetched=datetime.fromisoformat(stamp)
+        if fetched.utcoffset() is None:return missing
+        count=json.loads(meta)["rows"]
+    except (KeyError,TypeError,ValueError):return missing
+    source=validated_snapshot(c,{"status":"OBSERVED","document_id":doc,"raw_sha256":snapshot,"rows":count})
+    if not source:return missing
+    if observed>fetched.astimezone(ZoneInfo("Asia/Taipei")).date():
+        return {"status":"NO_OBSERVATION"}
+    matches=[(sec,loc,row) for sec,loc,_,row in source[2]
+             if row["bank_code"]==bank and row["kind"]==kind and row["rate_mode"]==mode
+             and row["quoted_date"]==day and row["term_start_field"]<=term<=row["term_end_field"]]
+    if not matches:return {"status":"NO_OBSERVATION"}
+    rates={Fraction(row["annual_rate"]) for _,_,row in matches}
+    x=z3.Int("published_term_field"); r=z3.Real("published_nominal_annual_fraction")
+    s=z3.Solver();s.set(timeout=5000)
+    s.add(x==term,z3.Or(*[z3.And(x>=row["term_start_field"],x<=row["term_end_field"],
+                  r==q(Fraction(row["annual_rate"]))) for _,_,row in matches]))
+    if any(s.check(r==q(value))!=z3.sat for value in rates) or s.check(z3.And(*[r!=q(value) for value in rates]))!=z3.unsat:
+        return {"status":"UNVERIFIED_OBSERVATION"}
+    return {"status":"AMBIGUOUS_TERM_RATE" if len(rates)>1 else "VERIFIED_HISTORICAL_OBSERVATION",
+            "date":day,"bank_code":bank,"kind":kind,"rate_mode":mode,"term_field":term,
+            "annual_rate_fraction":str(next(iter(rates))) if len(rates)==1 else None,
+            "matches":[{"term_label":row["term_label"],"lower":row["term_start_field"],
+                        "upper":row["term_end_field"],"annual_rate_fraction":row["annual_rate"],
+                        "section_id":sec,"locator":loc} for sec,loc,row in matches],
+            "provenance":{"url":URL,"raw_sha256":snapshot,"document_id":doc},
+            "scope":"historical CBC published nominal terms only; no eligibility, payable interest or recommendation"}
 
 
 def evaluate(c,run,report,record,latest,*,as_of=None):
