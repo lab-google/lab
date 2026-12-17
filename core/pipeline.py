@@ -50,8 +50,8 @@ URLS={
  "commodity_page":"https://data.moa.gov.tw/open_search.aspx?id=037",
  "commodity_csv":"https://data.moa.gov.tw/Service/OpenData/FromM/FarmTransData.aspx?FOTT=CSV&IsTransData=1&UnitId=037",
 }
-from core.invoice_draw import KEY as INVOICE_DRAW_KEY,URL as INVOICE_DRAW_URL,store as store_invoice_draw
-URLS[INVOICE_DRAW_KEY]=INVOICE_DRAW_URL
+from core.invoice_draw import DRAW_URLS,store as store_invoice_draw
+URLS.update(DRAW_URLS)
 from core.invoice_cloud import KEY as CLOUD_MILLION_KEY,URL as CLOUD_MILLION_URL,store as store_cloud_million
 URLS[CLOUD_MILLION_KEY]=CLOUD_MILLION_URL
 URLS[AGRI_TRACE_KEY]=AGRI_TRACE_URL
@@ -201,7 +201,7 @@ def laws(c,kind,raw,h):
 
 def index(c,key,raw,h):
     if key==TAIFEX_CODE_KEY:return store_taifex_codes(c,raw,h)
-    if key==INVOICE_DRAW_KEY:return store_invoice_draw(c,raw,h)
+    if key in DRAW_URLS:return store_invoice_draw(c,raw,h,key)
     if key==CLOUD_MILLION_KEY:return store_cloud_million(c,raw,h,fetch)
     if key=="government":
         rows=list(csv.DictReader(io.StringIO(raw.decode("utf-8-sig"))))

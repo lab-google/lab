@@ -10,7 +10,7 @@ def fixture(conflict=False):
            ("頭獎","00000 001 12345 678 98765 432","8","20萬"),("二獎","","7","4萬"),
            ("三獎","","6","1萬"),("四獎","","5","4千"),("五獎","","4","1千"),("六獎","","3","2百")]
     table="<table>"+''.join(f"<tr><td>{k}</td><td>{n} 同期統一發票收執聯末{d}位數號碼相同者獎金{a}元</td></tr>" for k,n,d,a in items)+"<tr><td colspan='2'>領獎期間自115年12月06日起至116年03月05日止</td></tr></table>"
-    return ("<html><a>115年09-10月中獎號碼單</a><a>115年07-08月中獎號碼單</a>"+table+(table.replace("2百元","3百元") if conflict else table)+"</html>").encode()
+    return ("<html><a class='etw-on' href='index.html'>115年09-10月中獎號碼單</a><a>115年07-08月中獎號碼單</a>"+table+(table.replace("2百元","3百元") if conflict else table)+"</html>").encode()
 
 class InvoiceDrawTests(unittest.TestCase):
     def test_published_table_deduplication_and_reopen(self):
@@ -112,3 +112,35 @@ class InvoiceDrawTests(unittest.TestCase):
             refreshed=store(c,raw,digest(raw))
             self.assertNotEqual(refreshed["document_id"],doc)
             self.assertEqual(check_number(c,"2026-09/10","00000001")["status"],"MATCH")
+
+    def test_overlapping_redemption_periods_use_only_the_matching_source(self):
+        from core.invoice_draw import PRIOR_KEY,PRIOR_URL,check_number
+        from core.pipeline import URLS,index
+        current=fixture()
+        prior=current.replace(b"index.html",b"lastNumber.html").replace(
+            "115年09-10月".encode(),"115年07-08月".encode()).replace(
+            "115年12月06日".encode(),"115年10月06日".encode()).replace(
+            "116年03月05日".encode(),"116年01月05日".encode()).replace(b"12345678",b"01023456")
+        self.assertEqual(URLS[PRIOR_KEY],PRIOR_URL)
+        with tempfile.TemporaryDirectory() as tmp, connect(Path(tmp)/"test.sqlite") as c:
+            source(c,KEY,URL,KEY)
+            source(c,PRIOR_KEY,PRIOR_URL,PRIOR_KEY)
+            a=index(c,KEY,current,digest(current))
+            b=index(c,PRIOR_KEY,prior,digest(prior))
+            self.assertEqual((a["period"],b["period"]),("2026-09/10","2026-07/08"))
+            with self.assertRaisesRegex(ValueError,"navigation"):
+                index(c,PRIOR_KEY,current,digest(current))
+            for period,number,url,ends in ((a["period"],"12345678",URL,"2027-03-05"),
+                                            (b["period"],"01023456",PRIOR_URL,"2027-01-05")):
+                out=check_number(c,period,number,as_of="2026-12-17")
+                self.assertEqual((out["status"],out["tier"]),("MATCH","特別獎"))
+                self.assertEqual((out["provenance"]["url"],out["published_window"]["claim_end"]),(url,ends))
+                self.assertTrue(out["published_window"]["within"])
+                self.assertNotIn(number,str(out))
+            self.assertEqual(check_number(c,a["period"],"01023456")["status"],"NO_MATCH")
+            out=evaluate(c,"two",{KEY:a,PRIOR_KEY:b},record,key=PRIOR_KEY)
+            self.assertEqual(out["status"],"DIAGNOSTIC_Z3")
+            self.assertEqual(reload_solver_models(c,"two")["reloaded"],6)
+            source(c,PRIOR_KEY,PRIOR_URL,PRIOR_KEY,status="FAILED")
+            self.assertEqual(check_number(c,b["period"],"01023456")["status"],"DRAW_UNAVAILABLE")
+            self.assertEqual(check_number(c,a["period"],"12345678")["status"],"MATCH")

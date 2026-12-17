@@ -440,8 +440,9 @@ def audit(c,run,report):
     result["vat_threshold"]=vat
     for k in ("invoice","sports","lottery_eligibility"):
         if k in result:result[k]["freshness_verified"]=fresh_laws
-    from core.invoice_draw import evaluate as invoice_draw
+    from core.invoice_draw import PRIOR_KEY,evaluate as invoice_draw
     result["invoice"]["official_draw_table"]=invoice_draw(c,run,report,record)
+    result["invoice"]["official_prior_draw_table"]=invoice_draw(c,run,report,record,key=PRIOR_KEY)
     from core.invoice_cloud import evaluate as invoice_cloud
     result["invoice"]["cloud_million_prize"]=invoice_cloud(c,run,report,latest,record)
     result["lottery_draws"]=lottery(c,run,report.get("lottery",{}).get("observations",[]))

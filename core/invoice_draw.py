@@ -8,6 +8,9 @@ from core.db import canonical,digest,document,section,evidence
 
 KEY="invoice_draw"
 URL="https://invoice.etax.nat.gov.tw/index.html"
+PRIOR_KEY="invoice_draw_prior"
+PRIOR_URL="https://invoice.etax.nat.gov.tw/lastNumber.html"
+DRAW_URLS={KEY:URL,PRIOR_KEY:PRIOR_URL}
 TIERS=("特別獎","特獎","頭獎","二獎","三獎","四獎","五獎","六獎")
 DIGITS=(8,8,8,7,6,5,4,3)
 DRAW_ARCHIVE_VERSION=2
@@ -18,7 +21,8 @@ def compact(text):
 def roc(y,m,d):
     return date(int(y)+1911,int(m),int(d))
 
-def parse(raw):
+def parse(raw, source_url=URL):
+    if source_url not in DRAW_URLS.values():raise ValueError("unknown invoice draw source")
     soup=BeautifulSoup(raw,"html.parser")
     candidates=[]
     for ti,table in enumerate(soup.find_all("table")):
@@ -65,7 +69,9 @@ def parse(raw):
         raise ValueError("conflicting invoice draw tables")
     rows,start,end,ti=candidates[0]
     periods=[]
-    for a in soup.find_all("a"):
+    for a in soup.select("a.etw-on"):
+        if a.get("href")!=source_url.rsplit("/",1)[-1]:
+            raise ValueError("invoice draw navigation does not match source")
         m=re.fullmatch(r"(\d{3})年(\d{1,2})-(\d{1,2})月中獎號碼單",compact(a.get_text()))
         if m:
             y,lo,hi=map(int,m.groups())
@@ -75,14 +81,17 @@ def parse(raw):
                 month=y*12+hi-1+2
                 if month==(start.year-1911)*12+start.month-1:
                     periods.append(f"{y+1911:04d}-{lo:02d}/{hi:02d}")
+                    continue
+        raise ValueError("invoice draw navigation does not match redemption window")
     if len(set(periods))!=1:raise ValueError("ambiguous invoice draw period")
     return {"period":periods[0],"claim_start":start.isoformat(),"claim_end":end.isoformat(),
             "calendar_locator":f"table:{ti}:redemption","tiers":rows}
 
-def store(c,raw,h):
+def store(c,raw,h,key=KEY):
     if digest(raw)!=h:raise ValueError("invoice archive digest mismatch")
-    obj=parse(raw)
-    doc,new=document(c,KEY,"draw",archive_payload(h,obj),h,{"source_url":URL,"period":obj["period"]})
+    url=DRAW_URLS[key]
+    obj=parse(raw,url)
+    doc,new=document(c,key,"draw",archive_payload(h,obj),h,{"source_url":url,"period":obj["period"]})
     if new:
         for row in obj["tiers"]:section(c,doc,row["locator"],canonical(row))
         section(c,doc,obj["calendar_locator"],canonical({k:obj[k] for k in ("period","claim_start","claim_end")}))
@@ -139,12 +148,12 @@ def draw_model(rows):
         expr=z3.If(match,r["amount_twd"],expr)
     return n,conditions,expr
 
-def evaluate(c,run,report,record,as_of=None):
-    receipt=report.get(KEY,{})
+def evaluate(c,run,report,record,as_of=None,key=KEY):
+    receipt=report.get(key,{})
     if receipt.get("status")!="OBSERVED":return {"status":"SOURCE_UNAVAILABLE","checks":[]}
     row=c.execute("""SELECT id,sha256 FROM documents WHERE id=? AND source_id=? AND
         external_id='draw' AND raw_sha256=?""",
-        (receipt.get("document_id"),KEY,receipt.get("raw_sha256"))).fetchone()
+        (receipt.get("document_id"),key,receipt.get("raw_sha256"))).fetchone()
     if not row:return {"status":"SOURCE_UNAVAILABLE","checks":[]}
     doc,archive_hash=row
     loaded=load_draw(c,doc,receipt.get("raw_sha256"),archive_hash,receipt.get("period"))
@@ -170,7 +179,7 @@ def evaluate(c,run,report,record,as_of=None):
         ("end_in_window",z3.And(day==end.toordinal(),z3.Not(within)),"UNSAT"),
         ("after_window",z3.And(day>end.toordinal(),within),"UNSAT")]:
         s=z3.Solver();s.set(timeout=10000);s.add(*base,clause)
-        checks.append(record(c,run,KEY,name,s,want,refs,scope))
+        checks.append(record(c,run,key,name,s,want,refs,scope))
     return {"status":"DIAGNOSTIC_Z3" if all(x["matched"] for x in checks) else "FAILED",
         **calendar,"as_of":cut.isoformat(),"within_published_dates":start<=cut<=end,
         "tier_amounts_twd":{r["tier"]:r["amount_twd"] for r in rows},"checks":checks,"scope":scope}
@@ -183,13 +192,13 @@ def check_number(c,period,number,as_of=None):
     if not isinstance(number,str) or not re.fullmatch(r"[0-9]{8}",number):
         raise ValueError("invoice number must contain exactly eight ASCII digits")
     cut=date.fromisoformat(as_of) if as_of else datetime.now(ZoneInfo("Asia/Taipei")).date()
-    doc=c.execute("""SELECT d.id,d.raw_sha256,d.fetched_at,d.sha256
+    doc=c.execute("""SELECT d.id,d.raw_sha256,d.fetched_at,d.sha256,d.source_id
         FROM documents d JOIN sources s ON s.id=d.source_id
-        WHERE d.source_id=? AND d.external_id='draw' AND s.status='FETCHED'
-          AND d.system_to IS NULL AND json_extract(d.metadata,'$.period')=?""",(KEY,period)).fetchall()
+        WHERE d.source_id IN (?,?) AND d.external_id='draw' AND s.status='FETCHED'
+          AND d.system_to IS NULL AND json_extract(d.metadata,'$.period')=?""",(KEY,PRIOR_KEY,period)).fetchall()
     if len(doc)!=1:
         return {"status":"DRAW_UNAVAILABLE","period":period}
-    doc_id,raw_hash,fetched_at,archive_hash=doc[0]
+    doc_id,raw_hash,fetched_at,archive_hash,key=doc[0]
     loaded=load_draw(c,doc_id,raw_hash,archive_hash,period)
     if loaded is None:
         return {"status":"DRAW_UNAVAILABLE","period":period}
@@ -207,7 +216,7 @@ def check_number(c,period,number,as_of=None):
             "tier":TIERS[matches] if matches is not None else None,
             "face_value_twd":m.eval(face).as_long(),
             "published_window":{**cal,"as_of":cut.isoformat(),"within":start<=cut<=end},
-            "provenance":{"url":URL,"document_id":doc_id,"raw_sha256":raw_hash,
+            "provenance":{"url":DRAW_URLS[key],"document_id":doc_id,"raw_sha256":raw_hash,
                           "fetched_at":fetched_at,"calendar_locator":loc,
                           "tier_locator":ordered[matches]["locator"] if matches is not None else None,
                           "number_locator":ordered[min(matches,2)]["locator"] if matches is not None else None},
