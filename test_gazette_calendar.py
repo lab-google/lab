@@ -96,6 +96,23 @@ class GazetteCalendarTest(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "unknown gazette schema"):
                     index(c, g.KEY, raw, digest(raw))
 
+    def test_nested_or_qualified_evidence_fields_rejected_before_index(self):
+        a, d = "中華民國115年12月15日", "中華民國115年12月29日"
+        base = xml(("1", a, d, "14"))
+        variants = (
+            base.replace(b"</Comment_Deadline>", b"<Correction>30</Correction></Comment_Deadline>"),
+            base.replace(d.encode(), b"<Value>" + d.encode() + b"</Value>"),
+            base.replace(b"<Comment_Days>", b'<Comment_Days status="withdrawn">'),
+            base.replace(b"</Record>", b'<v:Comment_Deadline xmlns:v="urn:correction">30</v:Comment_Deadline></Record>'),
+        )
+        for number, raw in enumerate(variants):
+            with self.subTest(number=number), tempfile.TemporaryDirectory() as tmp:
+                with connect(Path(tmp)/"test.sqlite") as c:
+                    source(c, g.KEY, g.URL, g.KEY)
+                    with self.assertRaisesRegex(ValueError, "unknown gazette schema"):
+                        index(c, g.KEY, raw, digest(raw))
+                    self.assertEqual(c.execute("SELECT COUNT(*) FROM documents").fetchone()[0], 0)
+
     def test_publication_proof_does_not_require_deadline_or_include_future_row(self):
         a, b = "中華民國115年12月15日", "中華民國115年12月16日"
         raw = xml(("9", a, "", ""), ("10", b, "", ""))

@@ -36,6 +36,12 @@ def store(c, raw, sha):
         if node.tag != "Record" or any(len(node.findall(f)) != 1 for f in ("MetaId", "Date_Published", "Title")) or any(
                 len(node.findall(f)) > 1 for f in FIELDS):
             raise ValueError("unknown gazette schema")
+        # findtext() reads only the direct text prefix. A structured or
+        # qualified evidence value must not become a different scalar or blank.
+        for field in node:
+            if field.tag.rsplit("}", 1)[-1] in FIELDS and (
+                    field.tag not in FIELDS or len(field) or field.attrib):
+                raise ValueError("unknown gazette schema")
         rows.append({k: (node.findtext(k) or "").strip() for k in FIELDS})
     doc, new = document(c, KEY, "snapshot", [2, sha, rows], sha, {"catalog": CATALOG, "source_url": URL, "rows": len(rows)})
     if new:
