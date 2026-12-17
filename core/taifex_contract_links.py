@@ -62,6 +62,36 @@ def evaluate(c,run,report,costs,record,latest,*,as_of=None):
     margins=costs.get("sources",{}).get("taifex_index_margin",{})
     if not mapsrc or not quotesrc or margins.get("status")!="DIAGNOSTIC_Z3":
         return result
+    # Rebind the schedule receipt before constructing a linked financial model.
+    from core.taifex_public_costs import FIELDS,schedule_sections,parse as parse_margin
+    margin_key="taifex_index_margin"
+    receipt=report.get(margin_key,{})
+    raw_hash=receipt.get("raw_sha256")
+    if receipt.get("status")!="OBSERVED" or not isinstance(raw_hash,str) or not re.fullmatch(r"[0-9a-f]{64}",raw_hash):
+        result.setdefault("source_gaps",{})[margin_key]="missing_margin_receipt"
+        return result
+    docs=c.execute("""SELECT id FROM documents WHERE source_id=? AND external_id='snapshot'
+        AND raw_sha256=? AND system_to IS NULL""",(margin_key,raw_hash)).fetchall()
+    if len(docs)!=1 or receipt.get("document_id",docs[0][0])!=docs[0][0]:
+        result.setdefault("source_gaps",{})[margin_key]="snapshot_receipt_mismatch"
+        return result
+    margin_doc=docs[0][0]
+    sections,reason=schedule_sections(c,margin_doc,margin_key,raw_hash,receipt.get("rows"))
+    if reason:
+        result.setdefault("source_gaps",{})[margin_key]=reason
+        return result
+    allowed={}
+    for (sec,loc,raw),decoded in sections:
+        try:label,day,category,levels=parse_margin(decoded,margin_key)
+        except (TypeError,ValueError,KeyError,ZeroDivisionError):continue
+        ev_id=digest([margin_doc,loc,raw])
+        allowed[ev_id]={"contract":label,"report_date":day,"kind":category,
+                        "published":dict(zip(FIELDS[margin_key],map(str,levels))),"evidence_id":ev_id}
+    rows=margins.get("normalized_rows")
+    if not isinstance(rows,list) or any(not isinstance(row,dict) or not isinstance(row.get("evidence_id"),str)
+                                      or allowed.get(row["evidence_id"])!=row for row in rows):
+        result.setdefault("source_gaps",{})[margin_key]="margin_normalization_or_evidence_mismatch"
+        return result
     symbols={}
     for sec,loc,raw in maprows:
         row=json.loads(raw)
@@ -110,7 +140,7 @@ def evaluate(c,run,report,costs,record,latest,*,as_of=None):
         if key not in quotes or rank<quotes[key][0]:
             quotes[key]=(rank,sec,loc,raw,expiry,session,qty)
 
-    for row in margins["normalized_rows"]:
+    for row in rows:
         if row["kind"]!="published_margin_levels":
             continue
         symbol=symbols.get(row["contract"])

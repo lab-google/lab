@@ -1,3 +1,4 @@
+from datetime import date
 import hashlib
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -107,3 +108,29 @@ class TaifexContractLinks(unittest.TestCase):
             c.execute("UPDATE document_sections SET text=? WHERE id=?",
                       (canonical(dict(row,code="OTHER")),sec))
             self.assertEqual(observation_snapshot(c,KEY,receipt,latest,table_rows=True)[-1],"snapshot_content_mismatch")
+
+    def test_margin_model_refuses_normalized_value_without_matching_official_evidence(self):
+        import json
+        from copy import deepcopy
+        from core import taifex_contract_links as links
+        from core.db import digest
+        from core.taifex_public_costs import evaluate as costs
+        from core.usability import latest,record
+        margin={"Contract":"臺股期貨","Date":"20261214","ClearingMargin":"10","MaintenanceMargin":"20","InitialMargin":"30"}
+        quote={"Contract":"TX","ContractMonth(Week)":"202612","Date":"20261214","TradingSession":"一般",
+               "Volume":"12","Open":"3","Last":"3","Low":"2","High":"4"}
+        with connect(":memory:") as c:
+            report={}
+            for key,raw in {"taifex_index_contract_codes":HTML,
+                            "futures_day":json.dumps([quote]).encode(),
+                            "taifex_index_margin":json.dumps([margin]).encode()}.items():
+                source(c,key,URLS[key],key)
+                report[key]=index(c,key,raw,digest(raw))
+            paid=costs(c,"source",report,record,latest)
+            self.assertEqual(links.evaluate(c,"good",report,paid,record,latest,as_of=date(2026,12,14))["status"],
+                             "DIAGNOSTIC_Z3")
+            bad=deepcopy(paid)
+            bad["sources"]["taifex_index_margin"]["normalized_rows"][0]["published"]["InitialMargin"]="300"
+            result=links.evaluate(c,"forged",report,bad,record,latest,as_of=date(2026,12,14))
+            self.assertEqual(result["checks"],[])
+            self.assertEqual(result["source_gaps"]["taifex_index_margin"],"margin_normalization_or_evidence_mismatch")
