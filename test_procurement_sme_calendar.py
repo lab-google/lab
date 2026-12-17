@@ -73,3 +73,18 @@ class SMEHistoricalLookupTest(unittest.TestCase):
                 c.execute("UPDATE document_sections SET text=? WHERE document_id=?",
                           (canonical(dict(json.loads(old),source_locator="Data[0]")),document_id))
                 self.assertEqual(lookup_notice(c,digest(raw),"T-1",115,"2026-01-03")["status"],"SOURCE_UNAVAILABLE")
+
+    def test_ambiguous_budget_and_date_cannot_enter_official_snapshot(self):
+        from core.official_procurement import rows_from
+        base={"計畫年度":"115","案號":"T-1","計畫名稱":"官方公告","公告日期-起":"20251231",
+              "公告日期-迄":"20260103","本年度預計金額":"10,000"}
+        for field,bad in (("公告日期-起","20251231Tgarbage"),("本年度預計金額","1,00,0"),
+                          ("本年度預計金額","1e5"),("案號",["T-1"])):
+            with self.subTest(field=field,bad=bad),self.assertRaises(ValueError):
+                rows_from([dict(base,**{field:bad})])
+        raw=('['+json.dumps(base,ensure_ascii=False)[:-1]+',"本年度預計金額":"99000"}]').encode()
+        with connect(":memory:") as c:
+            source(c,"procurement_sme",URL,"procurement")
+            with self.assertRaisesRegex(ValueError,"duplicate SME JSON key"):
+                index(c,"procurement_sme",raw,digest(raw))
+            self.assertEqual(c.execute("SELECT count(*) FROM documents").fetchone(),(0,))

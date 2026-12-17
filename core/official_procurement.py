@@ -2,7 +2,6 @@
 from datetime import date,datetime
 from zoneinfo import ZoneInfo
 from core.official_finance import date_value
-from research.mvp import amount
 from core.db import digest,evidence
 from core.decision import V,N,O,C,analyze,profit_ir
 import json,re
@@ -11,6 +10,24 @@ import z3
 
 URL="https://pms.sme.gov.tw/PMSApi/v2/ODT/OPN"
 CATALOG="https://data.gov.tw/dataset/16370"
+ARCHIVE_VERSION=3
+
+
+def parse(raw):
+    def unique(pairs):
+        out={}
+        for key,value in pairs:
+            if key in out:raise ValueError("duplicate SME JSON key")
+            out[key]=value
+        return out
+    return rows_from(json.loads(raw.decode("utf-8-sig"),object_pairs_hook=unique))
+
+
+def official_date(value):
+    if not isinstance(value,str) or not re.fullmatch(r"(?:[0-9]{7,8}|[0-9]{2,4}[-/.][0-9]{1,2}[-/.][0-9]{1,2})",value):
+        raise ValueError("invalid SME notice date")
+    return date_value(value)
+
 def rows_from(obj):
     prefix="root"
     if isinstance(obj,dict):
@@ -24,13 +41,18 @@ def rows_from(obj):
         if not isinstance(r,dict):raise ValueError("SME row")
         # Published schema, not inferred from arbitrary numeric fields.
         if not all(k in r for k in ("案號","計畫名稱","公告日期-起","公告日期-迄","本年度預計金額")):continue
-        budget=amount(r["本年度預計金額"])
+        case,title=r["案號"],r["計畫名稱"]
+        if not all(isinstance(v,str) and v and v==v.strip() for v in (case,title)):continue
+        raw_budget=r["本年度預計金額"]
+        if not isinstance(raw_budget,str) or not re.fullmatch(r"(?:[0-9]{1,15}|[1-9][0-9]{0,2}(?:,[0-9]{3}){1,4})",raw_budget):
+            continue
+        budget=int(raw_budget.replace(",",""))
         try:
-            start=date_value(str(r["公告日期-起"]).split("T")[0].split(" ")[0])
-            end=date_value(str(r["公告日期-迄"]).split("T")[0].split(" ")[0])
+            start=official_date(r["公告日期-起"])
+            end=official_date(r["公告日期-迄"])
         except ValueError:continue
-        if not budget or end<start or not r["案號"] or not r["計畫名稱"]:continue
-        rows.append({"case":str(r["案號"]),"title":str(r["計畫名稱"]),"start":str(start),"end":str(end),"planned_amount_twd":budget,"source_locator":f"{prefix}[{i}]","original":r})
+        if budget<=0 or end<start:continue
+        rows.append({"case":case,"title":title,"start":str(start),"end":str(end),"planned_amount_twd":budget,"source_locator":f"{prefix}[{i}]","original":r})
     if not rows:raise ValueError("unknown SME notice schema or no usable budgets")
     return rows
 
@@ -46,7 +68,8 @@ def verified_snapshot(c,key,receipt,doc,*,historical=False):
             return None
         indexed={loc:(sec,raw) for sec,loc,raw in sections}
         ordered=[(indexed[str(i)][0],str(i),indexed[str(i)][1]) for i in range(count)]
-        if digest([2,receipt["raw_sha256"],[json.loads(raw) for _,_,raw in ordered]])!=meta[0]:
+        archive_version={"procurement_sme":ARCHIVE_VERSION,"procurement_sme_award":2}.get(key)
+        if archive_version is None or digest([archive_version,receipt["raw_sha256"],[json.loads(raw) for _,_,raw in ordered]])!=meta[0]:
             return None
         return ordered
     except (KeyError,TypeError,ValueError):

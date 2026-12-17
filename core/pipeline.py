@@ -248,8 +248,8 @@ def index(c,key,raw,h):
             rows=parse(raw,include_terms=True)
         elif key=="procurement_sme":
             if digest(raw)!=h:raise ValueError("SME raw snapshot identity mismatch")
-            from core.official_procurement import rows_from
-            rows=rows_from(decode_json(raw))
+            from core.official_procurement import ARCHIVE_VERSION,parse as parse_sme_notices
+            rows=parse_sme_notices(raw)
         elif key=="commodity_page":
             rows=crop_parse(raw)
         elif key=="commodity_csv":
@@ -267,7 +267,7 @@ def index(c,key,raw,h):
             from core.official_finance import locator,snapshot_version
             metadata["locator_scheme"]="csv-physical-lines-and-rate-mode-v1"
         version=snapshot_version(h,rows) if key=="bank_deposit_cbc" else h
-        if key=="procurement_sme":version=[2,h,rows]
+        if key=="procurement_sme":version=[ARCHIVE_VERSION,h,rows]
         if key in ("stock","stock_company"):
             from core.twse_observations import archive_payload
             if digest(raw)!=h:raise ValueError("TWSE snapshot raw identity mismatch")
