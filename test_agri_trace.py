@@ -204,3 +204,16 @@ class AgriTraceTest(unittest.TestCase):
             self.assertEqual({(r["crop"],r["market"]) for r in weighted["reports"]},
                              {("complete","104"),("complete","105"),("partial","105")})
             self.assertEqual(weighted["incomplete_cohorts"],2)
+
+    def test_report_requires_raw_archive_hash_and_matching_source_header(self):
+        raw=json.dumps([row("crop")],ensure_ascii=False).encode()
+        valid=digest(raw)
+        with connect(":memory:") as c:
+            source(c,KEY,URL,KEY)
+            with self.assertRaisesRegex(ValueError,"agriculture trace raw identity"):
+                index(c,KEY,raw+b" ",valid)
+            self.assertEqual(c.execute("SELECT COUNT(*) FROM documents").fetchone()[0],0)
+            info=index(c,KEY,raw,valid)
+            c.execute("UPDATE documents SET metadata=json_set(metadata,'$.source_url','incorrect')")
+            result=evaluate(c,"invalid-header",{KEY:info},latest,record,as_of="2026-12-16")
+            self.assertEqual((result["status"],result["checks"]),("SOURCE_UNAVAILABLE",[]))

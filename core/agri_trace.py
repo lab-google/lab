@@ -14,7 +14,8 @@ CATALOG="https://data.gov.tw/dataset/126472"
 FIELDS=("交易日期","作物代號","市場代號","溯源代號","交易金額_元","交易量_公斤")
 SCOPE="Observed source amount per kilogram by date, crop, market and source trace code; not available inventory or executable price"
 
-def archive_payload(h,rows):return [3,h,rows]
+# Old archives did not require the supplied digest to match the input bytes.
+def archive_payload(h,rows):return [4,h,rows]
 
 def store(c,rows,h):
     if not isinstance(rows,list) or not rows or not any(isinstance(x,dict) and all(k in x for k in FIELDS) for x in rows):
@@ -43,7 +44,8 @@ def verified_rows(c,doc,raw_hash):
     if not bound:return None
     try:
         meta=json.loads(bound[1]);count=meta.get("rows")
-        if type(count) is not int or not 1<=count<=100_000:return None
+        if (meta.get("source_url")!=URL or meta.get("catalog")!=CATALOG
+                or type(count) is not int or not 1<=count<=100_000):return None
         rows=c.execute("SELECT locator,id,text FROM document_sections WHERE document_id=? LIMIT ?",(doc,count+1)).fetchall()
         if count!=len(rows):return None
         archive={entry[0]:entry for entry in rows}

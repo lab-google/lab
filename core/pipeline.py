@@ -227,7 +227,9 @@ def index(c,key,raw,h):
     if key in LOCAL_ORDINANCE_URLS:return store_local_ordinance(c,key,raw,h)
     if key in VAT_THRESHOLD_URLS:return store_vat_threshold(c,key,raw,h)
     if key==GAZETTE_KEY:return store_gazette(c,raw,h)
-    if key==AGRI_TRACE_KEY:return store_agri_trace(c,decode_json(raw),h)
+    if key==AGRI_TRACE_KEY:
+        if digest(raw)!=h:raise ValueError("agriculture trace raw identity mismatch")
+        return store_agri_trace(c,decode_json(raw),h)
     if key==SME_AWARD_KEY:return store_sme_awards(c,decode_json(raw),h)
     if key in PROCUREMENT_HISTORY_URLS:
         from core.procurement_history import parse,CATALOG,archive_version
