@@ -145,3 +145,29 @@ class GazetteCalendarTest(unittest.TestCase):
                           (receipt["document_id"],))
             with readonly(path) as c:
                 self.assertEqual(g.lookup(c,h,"1","2026-12-29"),{"status":"SNAPSHOT_UNAVAILABLE"})
+
+    def test_deadline_window_does_not_approximate_days_or_publish_future_notice(self):
+        from unittest.mock import patch
+        a,d,f="中華民國115年12月15日","中華民國115年12月29日","中華民國115年12月16日"
+        raw=xml(("2",a,d,"14"),("1",a,d,"14"),("3",f,d,"13"),("4",a,d,"15"),
+                ("5",a,"",""),("9",a,d,"14"),("9",a,d,"14"))
+        h=digest(raw)
+        with connect(":memory:") as c:
+            source(c,g.KEY,g.URL,g.KEY)
+            receipt=index(c,g.KEY,raw,h)
+            index(c,g.KEY,xml(("100",a,d,"14")),digest(xml(("100",a,d,"14"))))
+            n=c.total_changes
+            lookup=lambda start,end:g.deadline_window(c,h,start,end)
+            out=lookup("2026-12-15","2026-12-29")
+            self.assertEqual([r["meta_id"] for r in out["notices"]],["1","2"])
+            self.assertEqual([r["provenance"]["locator"] for r in out["notices"]],["Record[2]:1","Record[1]:2"])
+            self.assertEqual(out["excluded"],{"invalid_publication_or_deadline":1,"invalid_or_ambiguous_notice":2})
+            self.assertEqual(lookup("2026-12-15","2026-12-28")["notices"],[])
+            self.assertEqual(len(lookup("2026-12-29","2026-12-29")["notices"]),3)
+            self.assertEqual(lookup("2026-12-30","2026-12-31")["notices"],[])
+            self.assertEqual(c.total_changes,n)
+            with self.assertRaises(ValueError):lookup("2026-12-30","2026-12-29")
+            with patch.object(g,"verify_calendar",return_value=None):
+                self.assertEqual(lookup("2026-12-29","2026-12-29"),{"status":"UNVERIFIED_WINDOW","notices":[]})
+            c.execute("DELETE FROM document_sections WHERE document_id=? AND locator='Record[2]:1'",(receipt["document_id"],))
+            self.assertEqual(lookup("2026-12-29","2026-12-29"),{"status":"SNAPSHOT_UNAVAILABLE"})

@@ -145,21 +145,30 @@ def deadline_calendar(published,end,cutoff):
             "calendar_days_since_publication":elapsed_days},terms,claim
 
 
-def lookup(c,snapshot,meta_id,as_of):
+def exact_archive(c,snapshot):
     if not isinstance(snapshot,str) or not re.fullmatch(r"[0-9a-f]{64}",snapshot):
         raise ValueError("snapshot must be a SHA-256")
-    if not isinstance(meta_id,str) or not re.fullmatch(r"[1-9][0-9]{0,12}",meta_id):
-        raise ValueError("invalid gazette MetaId")
-    if not isinstance(as_of,str) or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}",as_of):
-        raise ValueError("as-of must be YYYY-MM-DD")
-    cutoff=date.fromisoformat(as_of)
     found=c.execute("""SELECT id FROM documents WHERE source_id=? AND external_id='snapshot'
         AND raw_sha256=? ORDER BY fetched_at DESC,id LIMIT 1""",(KEY,snapshot)).fetchone()
-    if not found:return {"status":"SNAPSHOT_UNAVAILABLE"}
-    try:
-        doc,items=archived_snapshot(c,{"status":"OBSERVED","document_id":found[0],"raw_sha256":snapshot})
-    except (LookupError,ValueError):
-        return {"status":"SNAPSHOT_UNAVAILABLE"}
+    if found:
+        try:return archived_snapshot(c,{"status":"OBSERVED","document_id":found[0],"raw_sha256":snapshot})
+        except (LookupError,ValueError):pass
+    return None
+
+
+def iso_day(value):
+    if not isinstance(value,str) or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}",value):
+        raise ValueError("calendar dates must be YYYY-MM-DD")
+    return date.fromisoformat(value)
+
+
+def lookup(c,snapshot,meta_id,as_of):
+    if not isinstance(meta_id,str) or not re.fullmatch(r"[1-9][0-9]{0,12}",meta_id):
+        raise ValueError("invalid gazette MetaId")
+    cutoff=iso_day(as_of)
+    archive=exact_archive(c,snapshot)
+    if archive is None:return {"status":"SNAPSHOT_UNAVAILABLE"}
+    doc,items=archive
     matches=[item for item in items if item[3]["MetaId"]==meta_id]
     if len(matches)!=1:return {"status":"AMBIGUOUS_NOTICE" if matches else "NO_NOTICE"}
     sec,loc,_,row=matches[0]
@@ -172,11 +181,50 @@ def lookup(c,snapshot,meta_id,as_of):
     try:end=deadline(row,published)
     except ValueError:return {**result,"status":"UNVERIFIED_DEADLINE"}
     if end is None:return {**result,"status":"NO_DEADLINE_LISTED"}
+    calendar=verify_calendar(published,end,cutoff)
+    if calendar is None:return {**result,"status":"UNVERIFIED_DEADLINE"}
+    return {**result,**calendar,"status":"VERIFIED_ARCHIVED_DEADLINE"}
+
+
+def verify_calendar(published,end,cutoff):
     calendar,terms,claim=deadline_calendar(published,end,cutoff)
     solver=z3.Solver();solver.set(timeout=5000);solver.add(*terms)
-    if solver.check(claim)!=z3.sat or solver.check(z3.Not(claim))!=z3.unsat:
-        return {**result,"status":"UNVERIFIED_DEADLINE"}
-    return {**result,**calendar,"status":"VERIFIED_ARCHIVED_DEADLINE"}
+    if solver.check(claim)==z3.sat and solver.check(z3.Not(claim))==z3.unsat:
+        return calendar
+    return None
+
+
+def deadline_window(c,snapshot,as_of,through):
+    """Read the stated deadlines from one exact archive, inclusive of both dates."""
+    cutoff,end_day=iso_day(as_of),iso_day(through)
+    if not 0<=(end_day-cutoff).days<=366:raise ValueError("deadline window must span 0 to 366 days")
+    archive=exact_archive(c,snapshot)
+    if archive is None:return {"status":"SNAPSHOT_UNAVAILABLE"}
+    doc,items=archive
+    ids=Counter(item[3]["MetaId"] for item in items)
+    notices=[];excluded=Counter()
+    for sec,loc,_,row in items:
+        meta_id=row["MetaId"]
+        if not re.fullmatch(r"[1-9][0-9]{0,12}",meta_id) or ids[meta_id]!=1 or not row["Title"]:
+            excluded["invalid_or_ambiguous_notice"]+=1
+            continue
+        try:
+            published=roc(row["Date_Published"])
+            if published>cutoff:continue
+            end=deadline(row,published)
+        except ValueError:
+            excluded["invalid_publication_or_deadline"]+=1
+            continue
+        if end is None or not cutoff<=end<=end_day:continue
+        calendar=verify_calendar(published,end,cutoff)
+        if calendar is None:
+            return {"status":"UNVERIFIED_WINDOW","notices":[]}
+        notices.append({"meta_id":meta_id,"title":row["Title"],**calendar,
+                        "provenance":{"document_id":doc,"section_id":sec,"locator":loc,
+                                      "url":URL,"raw_sha256":snapshot}})
+    notices.sort(key=lambda item:(item["listed_deadline"],int(item["meta_id"])))
+    return {"status":"ARCHIVED_DEADLINE_WINDOW","raw_sha256":snapshot,"as_of_date":as_of,"through_date":through,
+            "archived_rows":len(items),"notices":notices,"excluded":dict(excluded),"scope":SCOPE}
 
 
 def evaluate(c,run,report,record,*,as_of=None):

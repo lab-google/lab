@@ -39,6 +39,8 @@ def main():
     cloud=sub.add_parser("cloud-million-check");cloud.add_argument("--period",required=True)
     gazette=sub.add_parser("gazette-notice")
     for name in ("snapshot","meta-id","as-of"):gazette.add_argument("--"+name,required=True)
+    gzwin=sub.add_parser("gazette-deadline-window")
+    for name in ("snapshot","as-of","through"):gzwin.add_argument("--"+name,required=True)
     award=sub.add_parser("mof-award-observation")
     for name in ("snapshot","agency","case","sequence","as-of"):award.add_argument("--"+name,required=True)
     cbc=sub.add_parser("cbc-term-observation")
@@ -82,6 +84,11 @@ def main():
         if args.cmd=="gazette-notice":
             from core.gazette_calendar import lookup
             try:result=lookup(c,args.snapshot,args.meta_id,args.as_of)
+            except ValueError as exc:p.error(str(exc))
+            print(json.dumps(result,ensure_ascii=False,indent=2));return
+        if args.cmd=="gazette-deadline-window":
+            from core.gazette_calendar import deadline_window
+            try:result=deadline_window(c,args.snapshot,args.as_of,args.through)
             except ValueError as exc:p.error(str(exc))
             print(json.dumps(result,ensure_ascii=False,indent=2));return
         if args.cmd=="mof-award-observation":
