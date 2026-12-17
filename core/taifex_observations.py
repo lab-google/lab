@@ -13,6 +13,9 @@ from core.db import canonical,digest
 FIELDS = {"futures_day": "Last", "options_day": "Close"}
 SESSIONS = {"一般", "盤後"}
 MAX_CHECKS_PER_SOURCE = 20
+# Pairs that must be ordered whenever both printed values are available.
+PRICE_BOUNDS = ((3,0),(0,2),(3,1),(1,2),(3,2))
+
 
 
 def optional_price(value):
@@ -111,25 +114,23 @@ def evaluate(c, run, report, record, latest, *, as_of=None):
             complete=all(p is not None for p in prices)
             counts["complete_price_rows" if complete else "incomplete_price_rows"]+=1
             counts["traded_rows" if qty else "zero_volume_rows"]+=1
-            if complete:
-                opening,closing,high,low=prices
-                if not (low<=opening<=high and low<=closing<=high):
-                    counts["out_of_range_rows"]+=1
+            if any(prices[lo] is not None and prices[hi] is not None and prices[lo]>prices[hi]
+                   for lo,hi in PRICE_BOUNDS):
+                counts["out_of_range_rows"]+=1
             # Sample both trading sessions and both kinds of published price row;
             # no first-feed bias, no replacement with invented missing prices.
             group=samples.setdefault((session,complete),[])
-            if len(group)<MAX_CHECKS_PER_SOURCE//4:group.append((sec,loc,raw,qty,prices if complete else None))
+            if len(group)<MAX_CHECKS_PER_SOURCE//4:group.append((sec,loc,raw,qty,prices))
         from core.db import evidence
         for group in samples.values():
             for sec,loc,raw,qty,prices in group:
                 ev=evidence(c,doc,loc,raw,sec)
                 volume=z3.Int("taifex_volume")
                 s=z3.Solver();s.add(volume==qty);invalid=[volume<0]
-                if prices is not None:
-                    opening,closing,high,low=z3.Reals("opening closing high low")
-                    numeric=(opening,closing,high,low)
-                    s.add(*(v==z3.RealVal(str(value)) for v,value in zip(numeric,prices)))
-                    invalid.extend([opening<low,opening>high,closing<low,closing>high])
+                numeric=z3.Reals("opening closing high low")
+                s.add(*(v==z3.RealVal(str(value)) for v,value in zip(numeric,prices) if value is not None))
+                invalid.extend(numeric[lo]>numeric[hi] for lo,hi in PRICE_BOUNDS
+                               if prices[lo] is not None and prices[hi] is not None)
                 s.add(z3.Or(*invalid))
                 checks.append(record(c,run,"futures",key+":"+loc,s,"UNSAT",[ev],
                                     "TAIFEX published daily volume and available OHLC consistency only"))

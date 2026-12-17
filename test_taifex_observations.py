@@ -156,3 +156,21 @@ class TaifexObservations(unittest.TestCase):
             self.assertNotEqual(updated["document_id"],doc)
             self.assertEqual(observation_snapshot(c,key,receipt,latest)[-1],"snapshot_receipt_mismatch")
             self.assertEqual(observation_snapshot(c,key,updated,latest)[-1],None)
+
+    def test_partial_ohlc_checks_every_published_bound(self):
+        from core.pipeline import index
+        from core.usability import latest, record
+        from core.taifex_observations import evaluate
+        from datetime import date
+        import json
+        for case in ({"Open":"-","Close":"5","High":"4"},
+                     {"Open":"-","Close":"-","High":"2","Low":"3"},
+                     {"Open":"1","Close":"-","Low":"2","High":"-"}):
+            with self.subTest(case=case),connect(":memory:") as c:
+                key="options_day"
+                source(c,key,URLS[key],key)
+                raw=json.dumps([observed_row(key,**case)],ensure_ascii=False).encode()
+                r=evaluate(c,"partial",{key:index(c,key,raw,digest(raw))},record,latest,as_of=date(2026,12,14))
+                self.assertEqual(r["status"],"FAILED")
+                self.assertEqual(r["sources"][key]["out_of_range_rows"],1)
+                self.assertFalse(r["checks"][0]["matched"])
