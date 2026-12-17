@@ -15,6 +15,9 @@ URLS={
 CATALOG={"procurement_gpa_tender":"https://data.gov.tw/dataset/172020","procurement_gpa_award":"https://data.gov.tw/dataset/172023","procurement_mof_award":"https://data.gov.tw/dataset/8345"}
 
 ARCHIVE_VERSION=6
+MOF_ARCHIVE_VERSION=7
+
+def archive_version(key):return MOF_ARCHIVE_VERSION if key=="procurement_mof_award" else ARCHIVE_VERSION
 
 def clean(value):return unicodedata.normalize("NFKC",str(value or "")).strip()
 def money(value):
@@ -102,10 +105,13 @@ def parse(raw,key):
         else:
             award=award_amount(r)
             dt=day(r.get("決標日期"))
-            if award is not None and dt:
+            sequence=clean(r.get("決標/無法決標序號"))
+            # An identifiable MOF revision with incomplete fields still bears
+            # on which value was publicly supported for this case and sequence.
+            if (award is not None and dt) or (key=="procurement_mof_award" and sequence):
                 rows.append({**base,"award_twd":award,"award_date":dt,
                     "budget_twd":money(r.get("預算金額")),"kind":"award",
-                    "award_sequence":clean(r.get("決標/無法決標序號")),
+                    "award_sequence":sequence,
                     "publication_date":day(r.get("決標公告日期")),
                     "reserve_price_twd":money(r.get("底價金額"))})
     if not rows:raise ValueError("no recognized procurement rows")
@@ -148,7 +154,7 @@ def verified_archive(c,key,doc,sha,count=None,*,current=False):
         positions=[position(item) for item in ordered]
         if positions!=sorted(set(positions)):raise ValueError("ambiguous archive location")
         parsed=[(sid,loc,raw,json.loads(raw)) for sid,loc,raw in ordered]
-        if any(row["source_locator"]!=loc for _,loc,_,row in parsed) or digest([ARCHIVE_VERSION,sha,[item[3] for item in parsed]])!=meta[0]:
+        if any(row["source_locator"]!=loc for _,loc,_,row in parsed) or digest([archive_version(key),sha,[item[3] for item in parsed]])!=meta[0]:
             raise ValueError("unverified archive content")
         return parsed
     except (AttributeError,KeyError,TypeError,ValueError) as exc:
@@ -170,7 +176,7 @@ def lookup_mof_award(c,snapshot,agency,case,sequence,as_of):
     version=c.execute("""SELECT id,fetched_at FROM documents WHERE source_id=?
         AND external_id='snapshot' AND raw_sha256=? AND json_valid(metadata)
         AND CASE WHEN json_valid(metadata) THEN json_extract(metadata,'$.locator_version') END=?
-        ORDER BY fetched_at DESC,id LIMIT 1""",(key,snapshot,ARCHIVE_VERSION)).fetchone()
+        ORDER BY fetched_at DESC,id LIMIT 1""",(key,snapshot,archive_version(key))).fetchone()
     if version is None:return {"status":"SNAPSHOT_UNAVAILABLE"}
     doc,fetched_at=version
     try:

@@ -230,11 +230,12 @@ def index(c,key,raw,h):
     if key==AGRI_TRACE_KEY:return store_agri_trace(c,decode_json(raw),h)
     if key==SME_AWARD_KEY:return store_sme_awards(c,decode_json(raw),h)
     if key in PROCUREMENT_HISTORY_URLS:
-        from core.procurement_history import parse,CATALOG,ARCHIVE_VERSION
+        from core.procurement_history import parse,CATALOG,archive_version
         rows=parse(raw,key)
-        version=[ARCHIVE_VERSION,h,rows]
+        schema=archive_version(key)
+        version=[schema,h,rows]
         if digest(raw)!=h:raise ValueError("procurement snapshot raw identity mismatch")
-        doc,new=document(c,key,"snapshot",version,h,{"rows":len(rows),"catalog":CATALOG[key],"source_url":URLS[key],"locator_version":ARCHIVE_VERSION})
+        doc,new=document(c,key,"snapshot",version,h,{"rows":len(rows),"catalog":CATALOG[key],"source_url":URLS[key],"locator_version":schema})
         if new:
             for row in rows:section(c,doc,row["source_locator"],canonical(row))
         return {"status":"OBSERVED","rows":len(rows),"raw_sha256":h,"semantic_rules":0}

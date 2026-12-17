@@ -216,3 +216,20 @@ class ProcurementAwardTimelineTests(unittest.TestCase):
             receipt=index(c,key,raw,h)
             archive=verified_archive(c,key,latest(c,key),h,receipt["rows"],current=True)
             self.assertEqual([(loc,item["case"]) for _,loc,_,item in archive],[("json:index:1","A01"),("json:index:3","A02")])
+
+    def test_incomplete_mof_revision_is_not_discarded_before_ambiguity_check(self):
+        from core.procurement_history import lookup_mof_award, evaluate as full_history
+        header,entry=RAW.decode("utf-8-sig").splitlines()
+        for date_text,amount in (("2025/01/07","未公開"),("2025/01/99","1300")):
+            with self.subTest(date=date_text,amount=amount), connect(":memory:") as c:
+                source(c,KEY,URLS[KEY],"procurement")
+                later=entry.replace("2025/01/09","2025/01/10").replace("2025/01/07",date_text).replace(",1200,",f",{amount},")
+                raw=(header+"\n"+entry+"\n"+later+"\n").encode("utf-8-sig");h=digest(raw)
+                report={KEY:index(c,KEY,raw,h)}
+                def find(day):return lookup_mof_award(c,h,"測試機關","A01","001",day)
+                self.assertEqual(find("2025-01-09")["published_award_twd"],1200)
+                self.assertEqual(find("2025-01-10"),{"status":"AMBIGUOUS_OBSERVATION"})
+                self.assertEqual(report[KEY]["rows"],2)
+                out=full_history(c,"withheld",report,latest,record,as_of="2025-01-10")
+                self.assertEqual((out["historical_awards_modeled"],out["checks"]), (0,[]))
+                self.assertEqual(out["historical_awards_excluded"],{"ambiguous":2})

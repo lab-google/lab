@@ -985,7 +985,7 @@ HTTP 回應開始後若傳輸提早中斷，不把局部位元組留給入庫，
 
 ### 財政部歷史決標明細唯讀查詢
 
-`python -m core.query --db state/lab.sqlite mof-award-observation --snapshot SHA256 --agency 機關 --case 標案案號 --sequence 序號 --as-of YYYY-MM-DD` 以決標公告日為界，原公告日之前不顯示金額，同案同序號並存衝突版本時不替使用者挑一筆。回傳決標與公告日期、公告延遲、表列金額及原 CSV 實體行位置；未公布的底價或預算仍是未知。財政部 CSV 與 GPA JSON 的索引保留原始位置並驗證整份歸檔，格式更新重讀相同原始檔，不搬移既有資料。結果不代表已付款、獲利或仍可投標。
+`python -m core.query --db state/lab.sqlite mof-award-observation --snapshot SHA256 --agency 機關 --case 標案案號 --sequence 序號 --as-of YYYY-MM-DD` 以決標公告日為界，原公告日之前不顯示金額，同案同序號並存衝突版本時不替使用者挑一筆；已能辨識的修訂即使金額或決標日期缺漏，也保留原行並參與判定，不會因資料缺漏而沿用舊值。回傳決標與公告日期、公告延遲、表列金額及原 CSV 實體行位置；未公布的底價或預算仍是未知。財政部 CSV 與 GPA JSON 的索引保留原始位置並驗證整份歸檔，格式更新重讀相同原始檔，不搬移既有資料。結果不代表已付款、獲利或仍可投標。
 
 ### 同一法規的「前條」「次條」明示引用
 
