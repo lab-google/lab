@@ -45,6 +45,53 @@ def groups(sections,*,tender):
         found[key].append((row,sec,loc,raw))
     return found,rejected
 
+def exact_archived_snapshot(c,key,raw_hash):
+    if not isinstance(raw_hash,str) or not re.fullmatch(r"[a-f0-9]{64}",raw_hash):
+        raise ValueError("explicit snapshot SHA-256 required")
+    candidates=c.execute("""SELECT id,sha256,metadata FROM documents
+        WHERE source_id=? AND external_id='snapshot' AND raw_sha256=?
+        ORDER BY fetched_at DESC,id""",(key,raw_hash)).fetchall()
+    by_version={}
+    for doc,h,meta in candidates:
+        try:rows=json.loads(meta)["rows"]
+        except (ValueError,TypeError,KeyError):continue
+        secs=verified_snapshot(c,key,{"raw_sha256":raw_hash,"rows":rows},doc,historical=True)
+        if secs is not None:by_version.setdefault(h,(doc,secs))
+    return next(iter(by_version.values())) if len(by_version)==1 else None
+
+
+def lookup_pair(c,tender_sha,award_sha,year,case,title):
+    """Read one explicit versioned pair without treating award rows as payments."""
+    if type(year) is not int or not 1<=year<=999 or any(
+        not isinstance(v,str) or not 1<=len(v)<=512 or v.strip()!=v for v in (case,title)):
+        raise ValueError("exact ROC plan year, case number and title required")
+    left=exact_archived_snapshot(c,"procurement_sme",tender_sha)
+    right=exact_archived_snapshot(c,KEY,award_sha)
+    if left is None or right is None:return {"status":"SNAPSHOTS_UNAVAILABLE"}
+    key=(year,case,title)
+    t=groups(left[1],tender=True)[0].get(key,[])
+    w=groups(right[1],tender=False)[0].get(key,[])
+    if len(t)>1 or len(w)>1:return {"status":"AMBIGUOUS_PAIR"}
+    if not t or not w:return {"status":"NO_EXACT_PAIR"}
+    trow,ts,tl,_=t[0];wrow,ws,wl,_=w[0]
+    try:
+        p=trow["planned_amount_twd"];a=award_value(wrow)
+        if type(p) is not int or p<=0:raise ValueError("invalid planned amount")
+    except (ValueError,KeyError,TypeError):return {"status":"AMOUNTS_UNAVAILABLE"}
+    planned,award,gap=z3.Ints("archived_planned archived_award archived_gap")
+    ratio=z3.Real("archived_award_ratio")
+    solver=z3.Solver();solver.set(timeout=5000)
+    solver.add(planned==p,award==a,gap==award-planned,ratio*p==award)
+    d=a-p;f=Fraction(a,p);asserted=z3.And(gap==d,ratio==z3.RealVal(str(f)))
+    if solver.check(asserted)!=z3.sat or solver.check(z3.Not(asserted))!=z3.unsat:
+        return {"status":"UNVERIFIED_PAIR"}
+    return {"status":"VERIFIED_ARCHIVED_SME_PAIR","plan_year_roc":year,"case_number":case,"case_title":title,
+            "planned_twd":p,"listed_award_twd":a,"difference_twd":d,"listed_award_over_planned":str(f),
+            "provenance":{"planned":{"document_id":left[0],"raw_sha256":tender_sha,"section_id":ts,"locator":tl},
+                          "listed_award":{"document_id":right[0],"raw_sha256":award_sha,"section_id":ws,"locator":wl}},
+            "scope":SCOPE,"publication_date_verified":False}
+
+
 def evaluate(c,run,report,latest,record):
     tender_key="procurement_sme"
     if any(report.get(k,{}).get("status")!="OBSERVED" for k in (KEY,tender_key)):

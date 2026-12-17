@@ -68,3 +68,26 @@ class SMEPairTest(unittest.TestCase):
                 if key=="procurement_sme":
                     self.assertEqual(evaluate_notices(c,"changed-notices",report,latest)["status"],"FAILED")
                 c.execute("UPDATE document_sections SET text=? WHERE document_id=?",(old,doc))
+
+    def test_exact_archived_pair_has_no_fallback_and_rejects_duplicates(self):
+        from core.sme_award_pairs import lookup_pair
+        with connect(":memory:") as c:
+            hashes={}
+            for key,rows in (("procurement_sme",[t("one"),t("dup")]),(KEY,[a("one"),a("dup"),a("dup")])):
+                source(c,key,URLS[key],key)
+                raw=json.dumps(rows,ensure_ascii=False).encode()
+                hashes[key]=digest(raw)
+                index(c,key,raw,hashes[key])
+            left,right=hashes["procurement_sme"],hashes[KEY]
+            out=lookup_pair(c,left,right,115,"one","one")
+            self.assertEqual((out["status"],out["difference_twd"],out["listed_award_over_planned"]),
+                             ("VERIFIED_ARCHIVED_SME_PAIR",-20,"4/5"))
+            self.assertFalse(out["publication_date_verified"])
+            self.assertEqual(lookup_pair(c,left,right,115,"dup","dup")["status"],"AMBIGUOUS_PAIR")
+            self.assertEqual(lookup_pair(c,left,right,115,"one","changed")["status"],"NO_EXACT_PAIR")
+            self.assertEqual(lookup_pair(c,left,"0"*64,115,"one","one")["status"],"SNAPSHOTS_UNAVAILABLE")
+            raw=json.dumps([a("one","96")],ensure_ascii=False).encode()
+            index(c,KEY,raw,digest(raw))
+            self.assertEqual(lookup_pair(c,left,right,115,"one","one")["difference_twd"],-20)
+            c.execute("DELETE FROM document_sections WHERE document_id=?",(out["provenance"]["listed_award"]["document_id"],))
+            self.assertEqual(lookup_pair(c,left,right,115,"one","one")["status"],"SNAPSHOTS_UNAVAILABLE")
