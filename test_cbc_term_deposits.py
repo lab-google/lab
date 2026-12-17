@@ -201,3 +201,20 @@ class CBCTermDepositsTests(unittest.TestCase):
                 c.execute("UPDATE document_sections SET text='{}' WHERE document_id=?",(receipt["document_id"],))
             with readonly(path) as c:
                 self.assertEqual(lookup(c,h,"2026-12-15","0040000","term","fixed",35),{"status":"SNAPSHOT_UNAVAILABLE"})
+
+    def test_solver_never_models_rate_dated_after_snapshot_capture(self):
+        key="bank_deposit_cbc"
+        data=make([row(),row(quoted="1151216",effective="1151216",rate="09900")])
+        with connect(":memory:") as c:
+            source(c,key,URL,"finance"); receipt=index(c,key,data,digest(data))
+            doc=receipt["document_id"]
+            # UTC 16:00 on the 14th is midnight on the 15th in Taiwan.
+            c.execute("UPDATE documents SET fetched_at=? WHERE id=?",("2026-12-14T16:00:00+00:00",doc))
+            out=evaluate(c,"bounded",{key:receipt},record,latest,as_of=date(2026,12,17))
+            self.assertEqual((out["status"],out["observation_date"],out["freshness"]),
+                             ("DIAGNOSTIC_Z3","2026-12-15","HISTORICAL"))
+            self.assertEqual(out["post_capture_rows_excluded"],1)
+            self.assertEqual(reload_solver_models(c,"bounded")["reloaded"],3)
+            c.execute("UPDATE documents SET fetched_at=? WHERE id=?",("2026-12-14T16:00:00",doc))
+            self.assertEqual(evaluate(c,"bad",{key:receipt},record,latest,as_of=date(2026,12,17))["status"],"FAILED")
+            self.assertEqual(c.execute("SELECT COUNT(*) FROM solver_results WHERE run_id='bad'").fetchone()[0],0)

@@ -8,7 +8,7 @@ from zoneinfo import ZoneInfo
 import z3
 
 from core.db import evidence
-from core.cbc_term_deposits import KINDS,validated_snapshot
+from core.cbc_term_deposits import KINDS,capture_day_iso,validated_snapshot
 from core.ir import q
 from core.official_finance import URL,locator
 
@@ -87,7 +87,8 @@ def compare_with_archive(c, run, report, record, *, as_of=None):
         return next(iter(days)) if len(days)==1 else None
     rows=terms(rows)
     now=single_day(rows)
-    if not now or now>today:
+    capture=capture_day_iso(fetched)
+    if not capture or not now or now>min(today,capture):
         return {"status":"NO_MODEL","reason":"current_publication_day_missing_ambiguous_or_future"}
     earlier={}
     ignored=0
@@ -108,7 +109,8 @@ def compare_with_archive(c, run, report, record, *, as_of=None):
             continue
         oldrows=terms(old[2])
         day=single_day(oldrows)
-        if day and day<now:
+        old_capture=capture_day_iso(old[1])
+        if day and old_capture and day<=old_capture and day<now:
             earlier.setdefault(day,{}).setdefault(old_sha,(old_id,oldrows))
     if not earlier:
         return {"status":"NO_MODEL","reason":"no_valid_earlier_archive_in_last_eight","ignored_archives":ignored}

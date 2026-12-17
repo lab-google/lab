@@ -163,6 +163,16 @@ def validated_snapshot(c,receipt):
 
 
 
+def capture_day_iso(stamp):
+    try:
+        instant=datetime.fromisoformat(stamp)
+        if instant.utcoffset() is not None:
+            return instant.astimezone(ZoneInfo("Asia/Taipei")).date().isoformat()
+    except (TypeError,ValueError,OverflowError):
+        pass
+    return None
+
+
 def lookup(c,snapshot,day,bank,kind,mode,term):
     """Read one source-bound case; ranges stay in CBC's published numeric field."""
     if not isinstance(snapshot,str) or not re.fullmatch(r"[0-9a-f]{64}",snapshot):
@@ -215,10 +225,16 @@ def evaluate(c,run,report,record,latest,*,as_of=None):
     if as_of is None:as_of=datetime.now(ZoneInfo("Asia/Taipei")).date()
     snap=validated_snapshot(c,report.get("bank_deposit_cbc",{}))
     if snap is None:return {"status":"FAILED","missing":"complete official CBC snapshot matching the source receipt"}
-    doc,_,indexed=snap
-    rows=[]
+    doc,fetched_at,indexed=snap
+    captured=capture_day_iso(fetched_at)
+    if captured is None:return {"status":"FAILED","missing":"timezone-bound CBC snapshot capture date"}
+    reference=as_of.isoformat()
+    rows=[];post_capture=0
     for sec,loc,raw,item in indexed:
-        if item.get("kind") not in KINDS or item["quoted_date"]>as_of.isoformat():continue
+        if item.get("kind") not in KINDS:continue
+        if item["quoted_date"]>captured:
+            post_capture+=1;continue
+        if item["quoted_date"]>reference:continue
         rows.append((sec,loc,raw,item))
     if not rows:return {"status":"FAILED","missing":"valid dated ordinary term-deposit rows"}
     day=max(r[3]["quoted_date"] for r in rows)
@@ -255,7 +271,8 @@ def evaluate(c,run,report,record,latest,*,as_of=None):
     pairs=inspect_published_pairs(c,run,day,groups,record)
     institutions=compare_institutions(c,run,day,groups,record)
     return {"status":"DIAGNOSTIC_Z3" if checked and all(x["matched"] for x in checked+overlaps["checks"]+pairs["checks"]+institutions["checks"]) else "FAILED",
-      "observation_date":day,"freshness":"TODAY" if day==as_of.isoformat() else "HISTORICAL",
+      "observation_date":day,"freshness":"TODAY" if day==reference else "HISTORICAL",
+      "snapshot_capture_date_taipei":captured,"post_capture_rows_excluded":post_capture,
       "rows_by_kind_and_mode":{":".join(k):len(v) for k,v in sorted(groups.items())},
       "institutions":len({row["bank_code"] for group in groups.values() for row,_ in group}),
       "checks":checked,"term_overlap":overlaps,"published_mode_comparison":pairs,"institution_comparison":institutions,"missing":"actual account eligibility, exact interest accrual, payout schedule, early withdrawal penalties, fees and tax"}
