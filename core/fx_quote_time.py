@@ -173,3 +173,33 @@ def lookup(c, raw_hash, bank, currency, kind, published_at):
             "published_at_taipei":expected_time.isoformat(),"bid":str(bid),"ask":str(ask),"quoted_gap":str(ask-bid),
             "provenance":{"source_url":SOURCES[bank][1],"raw_sha256":raw_hash,"document_id":doc,"section_id":sec,"locator":loc},
             "scope":"Historical published quote and exact indicative gap, not an executable rate; no fees or eligibility inferred."}
+
+
+def compare_quote_kinds(c,raw_hash,bank,currency,published_at):
+    """Compare the bank's indicative spreads, never compose executable trades."""
+    from fractions import Fraction
+    import z3
+    from core.ir import q
+    cash=lookup(c,raw_hash,bank,currency,"cash",published_at)
+    spot=lookup(c,raw_hash,bank,currency,"spot",published_at)
+    if cash["status"]!="OBSERVED" or spot["status"]!="OBSERVED":
+        return {"status":"OBSERVATION_UNAVAILABLE"}
+    cp,sp=cash["provenance"],spot["provenance"]
+    if cp["document_id"]!=sp["document_id"] or cp["section_id"]==sp["section_id"]:
+        return {"status":"OBSERVATION_UNAVAILABLE"}
+    cb,ca,sb,sa=map(Fraction,(cash["bid"],cash["ask"],spot["bid"],spot["ask"]))
+    cash_gap,spot_gap=ca-cb,sa-sb
+    cash_bid,cash_ask,spot_bid,spot_ask,delta=z3.Reals("cash_bid cash_ask spot_bid spot_ask cash_minus_spot_gap")
+    solver=z3.Solver();solver.set(timeout=5000)
+    solver.add(cash_bid==q(cb),cash_ask==q(ca),spot_bid==q(sb),spot_ask==q(sa),
+               delta==cash_ask-cash_bid-(spot_ask-spot_bid))
+    invalid=z3.Or(cash_ask<cash_bid,spot_ask<spot_bid,delta!=q(cash_gap-spot_gap))
+    if solver.check()!=z3.sat or solver.check(invalid)!=z3.unsat:
+        return {"status":"UNDETERMINED"}
+    return {"status":"VERIFIED_HISTORICAL_COMPARISON","bank":bank,"currency":currency,
+            "published_at_taipei":cash["published_at_taipei"],"cash_gap":str(cash_gap),
+            "spot_gap":str(spot_gap),"cash_minus_spot_gap":str(cash_gap-spot_gap),
+            "provenance":{"source_url":cp["source_url"],"raw_sha256":raw_hash,"document_id":cp["document_id"],
+                          "quote_sections":{"cash":{"section_id":cp["section_id"],"locator":cp["locator"]},
+                                            "spot":{"section_id":sp["section_id"],"locator":sp["locator"]}}},
+            "scope":"Same bank and publication instant, historical quoted TWD spreads per unit; excludes fees and execution."}

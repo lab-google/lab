@@ -1006,6 +1006,8 @@ HTTP 回應開始後若傳輸提早中斷，不把局部位元組留給入庫，
 `python -m core.query --db state/lab.sqlite fx-quote-observation --snapshot SHA256 --bank s01 --currency USD --kind spot --published-at 2026-12-16T00:43:00+08:00`
 須同時符合原始 HTML 雜湊、指定銀行、幣別、即期／現鈔及官方頁面的台灣掛牌時刻。解析時重新核對原頁正式時刻，不能以下載時間或匯入參數改標。查詢重建完整 SQLite 行集雜湊並用 Z3 核對精確價差。缺資料不代用其他時點；只呈現歷史牌價，不是可成交匯率或含費用收益。
 
+`python -m core.query --db state/lab.sqlite fx-kind-comparison --snapshot SHA256 --bank s01 --currency USD --published-at 2026-12-16T00:43:00+08:00` 可重現同一銀行、同一原始掛牌檔的現金與即期買賣差：必須有兩筆同文件、同幣別、同掛牌時刻的有效紀錄，並附兩個 SQLite 原始定位。差額是歷史表列的每單位台幣差，不代表扣除費用後的收付、可執行報價或利潤。
+
 ### 已封存的混合業別算式可做邊界重播
 `python -m core.query --db state/lab.sqlite vat-mixed-formula --ministry-snapshot SHA256 --gazette-snapshot SHA256 --as-of YYYY-MM-DD --group-2 NTD --group-3 NTD` 指定同版財政部令與正式公報，重驗段落及版本，算到同版公式兩項比例和，並以 Z3 檢查與原刊含等號不等式是否一致。版本缺漏、兩份正式來源不符或日期早於該版生效日不給計算結果。只重播指定歷史版本的數值，不判斷當期適用法規、個人資格或實際稅額。
 

@@ -120,3 +120,26 @@ class FXQuoteTimeTests(unittest.TestCase):
             with connect(path) as c:
                 c.execute("INSERT INTO document_sections VALUES(?,?,?,?)",("damaged",doc,"unbound",canonical({})))
                 self.assertEqual(lookup(c,*args)["status"],"OBSERVATION_UNAVAILABLE")
+
+    def test_exact_same_snapshot_fx_kind_gap_comparison(self):
+        from core.fx_quote_time import archive_quotes, compare_quote_kinds
+        raw=('<p>更新時間：2026/12/16 00:43</p><table>'
+             '<tr><td>美元(USD)</td><td>即期</td><td>31.25</td><td>31.75</td></tr>'
+             '<tr><td>美元(USD)</td><td>現金</td><td>30.25</td><td>32.00</td></tr></table>').encode()
+        sha=digest(raw)
+        url="https://www.firstbank.com.tw/sites/fcb/ForexInquiry"
+        meta={"id":"s04","source_time":"2026/12/16 00:43","layout":"separate","sha256":sha,"url":url}
+        when="2026-12-16T00:43:00+08:00"
+        with connect(":memory:") as c:
+            source(c,"bank:s04",url,"bank")
+            document_id,rows=archive_quotes(c,"bank:s04",meta,raw)
+            self.assertEqual(len(rows),2)
+            found=compare_quote_kinds(c,sha,"s04","USD",when)
+            self.assertEqual((found["status"],found["cash_gap"],found["spot_gap"],found["cash_minus_spot_gap"]),
+                             ("VERIFIED_HISTORICAL_COMPARISON","7/4","1/2","5/4"))
+            self.assertEqual(found["provenance"]["document_id"],document_id)
+            self.assertEqual(set(found["provenance"]["quote_sections"]),{"cash","spot"})
+            for bad_args in [(sha,"s04","USD",when.replace("43","44")),("1"*64,"s04","USD",when),(sha,"s04","EUR",when)]:
+                self.assertEqual(compare_quote_kinds(c,*bad_args),{"status":"OBSERVATION_UNAVAILABLE"})
+            c.execute("UPDATE document_sections SET text='{}' WHERE document_id=? AND locator='USD:cash'",(document_id,))
+            self.assertEqual(compare_quote_kinds(c,sha,"s04","USD",when),{"status":"OBSERVATION_UNAVAILABLE"})
