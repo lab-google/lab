@@ -196,3 +196,24 @@ class GazetteCalendarTest(unittest.TestCase):
             self.assertEqual(g.agency_inventory(c,"f"*64,"交通部","2026-12-15"),{"status":"SNAPSHOT_UNAVAILABLE"})
             c.execute("UPDATE document_sections SET text='{}' WHERE document_id=? AND locator='Record[2]:2'",(r["document_id"],))
             self.assertEqual(g.agency_inventory(c,sha,"交通部","2026-12-15"),{"status":"SNAPSHOT_UNAVAILABLE"})
+
+    def test_filtered_deadline_window_requires_exact_agency_and_respects_cutoff(self):
+        a,d="中華民國115年12月15日","中華民國115年12月29日"
+        root=E.fromstring(xml(("1",a,d,"14"),("2",a,d,"14"),
+                              ("3","中華民國115年12月16日",d,"13")))
+        for node,name in zip(root,("行政院；經濟部","經濟部產業發展署","經濟部")):
+            E.SubElement(node,"PubGovName").text=name
+        raw=E.tostring(root,encoding="utf-8"); h=digest(raw)
+        with connect(":memory:") as c:
+            source(c,g.KEY,g.URL,g.KEY)
+            r=index(c,g.KEY,raw,h)
+            def check(agency,as_of="2026-12-15"):
+                return g.deadline_window(c,h,as_of,"2026-12-29",agency=agency)
+            self.assertEqual([x["meta_id"] for x in check("經濟部")["notices"]],["1"])
+            self.assertEqual([x["meta_id"] for x in check("經濟部","2026-12-16")["notices"]],["1","3"])
+            self.assertEqual(check("經濟")["notices"],[])
+            self.assertEqual([x["meta_id"] for x in check("經濟部產業發展署")["notices"]],["2"])
+            with self.assertRaises(ValueError):check("經濟部；行政院")
+            c.execute("DELETE FROM document_sections WHERE document_id=? AND locator LIKE 'Record[2]%'",
+                      (r["document_id"],))
+            self.assertEqual(check("經濟部")["status"],"SNAPSHOT_UNAVAILABLE")
