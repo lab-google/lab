@@ -72,10 +72,32 @@ class InvoiceCloud(unittest.TestCase):
             doc=report["document_id"]
             self.assertEqual(len(read_entries(c,doc)[1]),2)
             record=lambda *_: {"matched":True}
-            self.assertEqual(evaluate(c,"baseline",{KEY:report},lambda *_:doc,record)["status"],"DIAGNOSTIC_Z3")
-            self.assertEqual(evaluate(c,"wrong",{KEY:{**report,"document_id":"different"}},lambda *_:doc,record)["status"],"FAILED")
+            self.assertEqual(evaluate(c,"baseline",{KEY:report},record)["status"],"DIAGNOSTIC_Z3")
+            self.assertEqual(evaluate(c,"wrong",{KEY:{**report,"document_id":"different"}},record)["status"],"FAILED")
             for sid,text in c.execute("SELECT id,text FROM document_sections WHERE locator LIKE 'sorted:%'").fetchall():
                 row=json.loads(text);row["draw_ordinal"]=3-row["draw_ordinal"]
                 c.execute("UPDATE document_sections SET text=? WHERE id=?",(canonical(row),sid))
             with self.assertRaises(ValueError):read_entries(c,doc)
-            self.assertEqual(evaluate(c,"forged",{KEY:report},lambda *_:doc,record),{"status":"FAILED","checks":[]})
+            self.assertEqual(evaluate(c,"forged",{KEY:report},record),{"status":"FAILED","checks":[]})
+
+    def test_models_read_exact_receipt_after_newer_list_is_archived(self):
+        from core.invoice_cloud import evaluate
+        from core.usability import latest, record
+        from core.rehydrate import reload_solver_models
+        old_pdf=b"%PDF-earlier"
+        new_pdf=b"%PDF-newer"
+        new_page=PAGE.replace(b"20260910",b"20261112").replace(
+            "09-10期".encode(),"11-12期".encode())
+        with connect(":memory:") as c:
+            source(c,KEY,URL,KEY)
+            with patch("core.invoice_cloud.PdfReader",return_value=reader(TITLE+"第1~1筆\nAB00000001")):
+                first=store(c,PAGE,digest(PAGE),lambda _: (old_pdf,digest(old_pdf)))
+            with patch("core.invoice_cloud.PdfReader",return_value=reader(TITLE.replace("20260910","20261112")+"第1~2筆\nBC00000011 BC00000012")):
+                second=store(c,new_page,digest(new_page),lambda _: (new_pdf,digest(new_pdf)))
+            self.assertEqual(latest(c,KEY),second["document_id"])
+            result=evaluate(c,"exact-old",{KEY:first},record)
+            self.assertEqual((result["status"],result.get("entries")),("DIAGNOSTIC_Z3",1))
+            self.assertEqual(reload_solver_models(c,"exact-old")["reloaded"],3)
+            for field in ("period","listing_sha256","entries"):
+                other={**first,field:second[field]}
+                self.assertEqual(evaluate(c,"wrong",{KEY:other},record)["status"],"FAILED")

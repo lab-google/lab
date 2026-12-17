@@ -462,7 +462,7 @@ def audit(c,run,report):
     result["invoice"]["official_draw_table"]=invoice_draw(c,run,report,record)
     result["invoice"]["official_prior_draw_table"]=invoice_draw(c,run,report,record,key=PRIOR_KEY)
     from core.invoice_cloud import evaluate as invoice_cloud
-    result["invoice"]["cloud_million_prize"]=invoice_cloud(c,run,report,latest,record)
+    result["invoice"]["cloud_million_prize"]=invoice_cloud(c,run,report,record)
     result["lottery_draws"]=lottery(c,run,report.get("lottery",{}).get("observations",[]))
     result["commodity"]=commodity(c,run,report)
     from core.agri_trace import evaluate as agri_trace

@@ -132,13 +132,19 @@ def check_number(c,period,number,as_of=None):
                           "draw_ordinal":match[2] if match else None},
             "scope":"published cloud million-prize list only; no determination of other awards, carrier, eligibility or payment"}
 
-def evaluate(c,run,report,latest,record):
-    if report.get(KEY,{}).get("status")!="OBSERVED":return {"status":"SOURCE_UNAVAILABLE","checks":[]}
-    doc=latest(c,KEY)
+def evaluate(c,run,report,record):
+    expected=report.get(KEY,{})
+    if expected.get("status")!="OBSERVED":return {"status":"SOURCE_UNAVAILABLE","checks":[]}
+    # The observed input may have been superseded before this run reads SQLite.
+    # Verify the exact receipt instead of substituting the newest draw.
+    doc=expected.get("document_id")
     try:
+        if not isinstance(doc,str) or not re.fullmatch(r"[a-f0-9]{64}",doc):
+            raise ValueError("invalid cloud document receipt")
         meta,verified,evidence_rows=read_entries(c,doc)
-        expected=report[KEY]
-        if doc!=expected.get("document_id") or meta["listing_sha256"]!=expected.get("listing_sha256") or len(verified)!=expected.get("entries"):
+        count=expected.get("entries")
+        if (meta["listing_sha256"]!=expected.get("listing_sha256") or meta["period"]!=expected.get("period")
+                or type(count) is not int or len(verified)!=count):
             raise ValueError("cloud run receipt mismatch")
     except (ValueError,TypeError,KeyError):
         return {"status":"FAILED","checks":[]}
@@ -157,4 +163,4 @@ def evaluate(c,run,report,latest,record):
         checks.append(record(c,run,KEY,name,s,expected,refs,
             "Million-prize published serial identity only; no eligibility, assertion of a claim or other award tiers"))
     return {"status":"DIAGNOSTIC_Z3" if all(x["matched"] for x in checks) else "FAILED",
-            "entries":len(rows),"checks":checks}
+            "period":meta["period"],"entries":len(rows),"checks":checks}
