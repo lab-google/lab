@@ -134,3 +134,33 @@ class TaifexContractLinks(unittest.TestCase):
             result=links.evaluate(c,"forged",report,bad,record,latest,as_of=date(2026,12,14))
             self.assertEqual(result["checks"],[])
             self.assertEqual(result["source_gaps"]["taifex_index_margin"],"margin_normalization_or_evidence_mismatch")
+
+    def test_margin_links_require_complete_projection_once_per_archived_row(self):
+        import json
+        from copy import deepcopy
+        from core import taifex_contract_links as links
+        from core.db import digest
+        from core.taifex_public_costs import evaluate as costs
+        from core.usability import latest,record
+        margin={"Contract":"臺股期貨","Date":"20261214","ClearingMargin":"10","MaintenanceMargin":"20","InitialMargin":"30"}
+        quote={"Contract":"TX","ContractMonth(Week)":"202612","Date":"20261214","TradingSession":"一般",
+               "Volume":"12","Open":"3","Last":"3","Low":"2","High":"4"}
+        with connect(":memory:") as c:
+            report={}
+            for key,raw in {"taifex_index_contract_codes":HTML,
+                            "futures_day":json.dumps([quote]).encode(),
+                            "taifex_index_margin":json.dumps([margin,dict(margin,Contract="另一商品")]).encode()}.items():
+                source(c,key,URLS[key],key)
+                report[key]=index(c,key,raw,digest(raw))
+            paid=costs(c,"schedule",report,record,latest)
+            for change in (lambda rows: rows[:-1], lambda rows: rows+[rows[0]], lambda rows: []):
+                bad=deepcopy(paid)
+                schedule=bad["sources"]["taifex_index_margin"]
+                schedule["normalized_rows"]=change(schedule["normalized_rows"])
+                out=links.evaluate(c,"bad",report,bad,record,latest,as_of=date(2026,12,14))
+                self.assertEqual(out["source_gaps"]["taifex_index_margin"],"margin_normalization_or_evidence_mismatch")
+                self.assertEqual(out["checks"],[])
+                self.assertEqual(out["linked_contract_dates"],[])
+            out=links.evaluate(c,"good",report,paid,record,latest,as_of=date(2026,12,14))
+            self.assertEqual(out["status"],"DIAGNOSTIC_Z3")
+            self.assertEqual(reload_solver_models(c,"good")["reloaded"],3)

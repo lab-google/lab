@@ -80,16 +80,26 @@ def evaluate(c,run,report,costs,record,latest,*,as_of=None):
     if reason:
         result.setdefault("source_gaps",{})[margin_key]=reason
         return result
-    allowed={}
+    expected={}
+    projection_error=False
     for (sec,loc,raw),decoded in sections:
         try:label,day,category,levels=parse_margin(decoded,margin_key)
-        except (TypeError,ValueError,KeyError,ZeroDivisionError):continue
+        except (TypeError,ValueError,KeyError,ZeroDivisionError):
+            projection_error=True;break
         ev_id=digest([margin_doc,loc,raw])
-        allowed[ev_id]={"contract":label,"report_date":day,"kind":category,
-                        "published":dict(zip(FIELDS[margin_key],map(str,levels))),"evidence_id":ev_id}
+        normalized={"contract":label,"report_date":day,"kind":category,
+                    "published":dict(zip(FIELDS[margin_key],map(str,levels))),"evidence_id":ev_id}
+        # Identical repetitions use the first official position, the same as the
+        # schedule evaluator. Conflicting repetitions cannot form a projection.
+        first=expected.setdefault((label,day),normalized)
+        if first["published"]!=normalized["published"]:
+            projection_error=True;break
+    allowed={row["evidence_id"]:row for row in expected.values()}
     rows=margins.get("normalized_rows")
-    if not isinstance(rows,list) or any(not isinstance(row,dict) or not isinstance(row.get("evidence_id"),str)
-                                      or allowed.get(row["evidence_id"])!=row for row in rows):
+    if (projection_error or not allowed or not isinstance(rows,list) or len(rows)!=len(allowed)
+            or any(not isinstance(row,dict) or not isinstance(row.get("evidence_id"),str)
+                   or allowed.get(row["evidence_id"])!=row for row in rows)
+            or len({row["evidence_id"] for row in rows})!=len(allowed)):
         result.setdefault("source_gaps",{})[margin_key]="margin_normalization_or_evidence_mismatch"
         return result
     symbols={}
