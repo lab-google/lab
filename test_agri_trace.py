@@ -119,3 +119,32 @@ class AgriTraceTest(unittest.TestCase):
                 [combined]=[r for r in weighted["reports"] if r["rows"]==2]
                 self.assertEqual((combined["amount"],combined["kilograms"],combined["amount_per_kg"]),("16","5","16/5"))
                 self.assertTrue(all(x["matched"] and not x["executable_profit"] for x in weighted["checks"]))
+
+    def test_explicit_historical_lookup_never_substitutes_scope_or_unverified_rows(self):
+        from core.agri_trace import lookup
+        from core.query import readonly
+        from core.db import canonical
+        rows=[row("ok"),row("dup"),row("dup"),row("invalid",交易量_公斤="0")]
+        raw=canonical(rows).encode()
+        h=digest(raw)
+        with tempfile.TemporaryDirectory() as tmp:
+            db=Path(tmp)/"test.sqlite"
+            with connect(db) as c:
+                source(c,KEY,URL,KEY)
+                index(c,KEY,raw,h)
+            with readonly(db) as c:
+                result=lookup(c,h,"2026-12-15","ok","104","X")
+                self.assertEqual(result["status"],"VERIFIED_HISTORICAL_OBSERVATION")
+                self.assertEqual(result["observed_twd_per_kg"],"57/10")
+                self.assertEqual(result["provenance"]["locator"],"0")
+                self.assertEqual(lookup(c,h,"2026-12-14","ok","104","X")["status"],"NO_OBSERVATION")
+                self.assertEqual(lookup(c,h,"2026-12-15","ok","105","X")["status"],"NO_OBSERVATION")
+                self.assertEqual(lookup(c,h,"2026-12-15","dup","104","X")["status"],"AMBIGUOUS_OBSERVATION")
+                self.assertEqual(lookup(c,h,"2026-12-15","invalid","104","X")["status"],"INVALID_OBSERVATION")
+                self.assertEqual(lookup(c,"0"*64,"2026-12-15","ok","104","X")["status"],"SNAPSHOT_UNAVAILABLE")
+                self.assertEqual(c.total_changes,0)
+            with connect(db) as c:
+                forged=[row("ok",交易金額_元="999"),*rows[1:]]
+                c.execute("UPDATE document_sections SET text=? WHERE locator='0'",(canonical(forged[0]),))
+                c.execute("UPDATE documents SET metadata=json_set(metadata,'$.section_digest',?)",(digest(forged),))
+                self.assertEqual(lookup(c,h,"2026-12-15","ok","104","X")["status"],"SNAPSHOT_UNAVAILABLE")

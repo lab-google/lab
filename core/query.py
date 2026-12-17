@@ -37,6 +37,8 @@ def main():
     dd=sub.add_parser("decision");dd.add_argument("decision_id");dd.add_argument("--evidence-limit",type=int,default=20);dd.add_argument("--evidence-offset",type=int,default=0)
     inv=sub.add_parser("invoice-check");inv.add_argument("--period",required=True)
     cloud=sub.add_parser("cloud-million-check");cloud.add_argument("--period",required=True)
+    ag=sub.add_parser("agri-observation")
+    for name in ("snapshot","date","crop","market","trace"):ag.add_argument("--"+name,required=True)
     q=sub.add_parser("query");q.add_argument("--run");q.add_argument("--cash",required=True);q.add_argument("--capital",required=True)
     q.add_argument("--steps",type=int,default=4);q.add_argument("--horizon",type=int,default=0)
     q.add_argument("--facts-json");q.add_argument("--conditional",action="store_true");q.add_argument("--minimize-capital",action="store_true");q.add_argument("--minimum-gain",default="0.01");q.add_argument("--maximize-gain",action="store_true");q.add_argument("--minimum-domains",type=int,default=1);q.add_argument("--minimum-source-hosts",type=int,default=0)
@@ -56,6 +58,11 @@ def main():
             else:number=sys.stdin.readline(64).rstrip("\r\n")
             try:result=check_number(c,args.period,number)
             except ValueError as exc:p.error(str(exc))
+            print(json.dumps(result,ensure_ascii=False,indent=2));return
+        if args.cmd=="agri-observation":
+            from core.agri_trace import lookup
+            try: result=lookup(c,args.snapshot,args.date,args.crop,args.market,args.trace)
+            except ValueError as exc: p.error(str(exc))
             print(json.dumps(result,ensure_ascii=False,indent=2));return
         if args.cmd=="evidence":
             from core.evidence_search import search

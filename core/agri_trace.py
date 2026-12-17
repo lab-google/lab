@@ -14,10 +14,12 @@ CATALOG="https://data.gov.tw/dataset/126472"
 FIELDS=("交易日期","作物代號","市場代號","溯源代號","交易金額_元","交易量_公斤")
 SCOPE="Observed source amount per kilogram by date, crop, market and source trace code; not available inventory or executable price"
 
+def archive_payload(h,rows):return [3,h,rows]
+
 def store(c,rows,h):
     if not isinstance(rows,list) or not rows or not any(isinstance(x,dict) and all(k in x for k in FIELDS) for x in rows):
         raise ValueError("unknown agriculture trace schema")
-    doc,new=document(c,KEY,"snapshot",[2,h],h,{"catalog":CATALOG,"source_url":URL,"rows":len(rows),"section_digest":digest(rows)})
+    doc,new=document(c,KEY,"snapshot",archive_payload(h,rows),h,{"catalog":CATALOG,"source_url":URL,"rows":len(rows),"section_digest":digest(rows)})
     if new:
         for i,row in enumerate(rows):
             section(c,doc,str(i),canonical(row))
@@ -35,27 +37,78 @@ def numeric(v):
     if not re.fullmatch(r"[0-9]{1,14}(?:\.[0-9]{1,6})?",str(v)):raise ValueError("decimal amount")
     return Fraction(str(v))
 
+def verified_rows(c,doc,raw_hash):
+    bound=c.execute("SELECT sha256,metadata FROM documents WHERE id=? AND source_id=? AND external_id='snapshot' AND raw_sha256=?",
+                    (doc,KEY,raw_hash)).fetchone()
+    if not bound:return None
+    try:
+        meta=json.loads(bound[1]);count=meta.get("rows")
+        if type(count) is not int or not 1<=count<=100_000:return None
+        rows=c.execute("SELECT locator,id,text FROM document_sections WHERE document_id=? LIMIT ?",(doc,count+1)).fetchall()
+        if count!=len(rows):return None
+        archive={entry[0]:entry for entry in rows}
+        indexed=[archive[str(i)] for i in range(count)]
+        parsed=[json.loads(text) for _,_,text in indexed]
+        if digest(parsed)!=meta.get("section_digest") or digest(archive_payload(raw_hash,parsed))!=bound[0]:
+            return None
+        return list(zip(indexed,parsed))
+    except (ValueError,TypeError,KeyError,AttributeError):
+        return None
+
+
+def lookup(c,snapshot,day,crop,market,trace):
+    """Query one exact archived official observation without altering SQLite."""
+    if not re.fullmatch(r"[0-9a-f]{64}",snapshot):raise ValueError("snapshot must be a SHA-256")
+    if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}",day):raise ValueError("date must be YYYY-MM-DD")
+    if any(not v.strip() or len(v)>32 for v in (crop,market,trace)):raise ValueError("invalid observation code")
+    key=(date.fromisoformat(day),crop,market,trace)
+    unavailable={"status":"SNAPSHOT_UNAVAILABLE"}
+    # Identical file may be ingested again after a reversion. Each valid archive
+    # has identical section values, but does not claim a current market price.
+    docs=c.execute("SELECT id,fetched_at FROM documents WHERE source_id=? AND external_id='snapshot' AND raw_sha256=? ORDER BY fetched_at DESC,id",
+                   (KEY,snapshot)).fetchall()
+    if not docs:return unavailable
+    try:
+        fetched=min(datetime.fromisoformat(stamp) for _,stamp in docs)
+        if fetched.utcoffset() is None:return unavailable
+    except (TypeError,ValueError):return unavailable
+    if key[0]>fetched.astimezone(ZoneInfo("Asia/Taipei")).date():
+        return {"status":"NO_OBSERVATION"}
+    doc=docs[0][0];archive=verified_rows(c,doc,snapshot)
+    if archive is None:return unavailable
+    matches=[]
+    for loc,row in archive:
+        try: candidate=identity(row)
+        except (AttributeError,ValueError,TypeError):continue
+        if candidate==key:matches.append((loc,row))
+    if len(matches)!=1 or trace=="休市":
+        return {"status":"NO_OBSERVATION" if len(matches)<2 else "AMBIGUOUS_OBSERVATION"}
+    (loc,sec,_),row=matches[0]
+    try:
+        amount=numeric(row.get(FIELDS[-2]));weight=numeric(row.get(FIELDS[-1]))
+        if not amount or not weight:raise ValueError("nonpositive observation")
+    except ValueError:return {"status":"INVALID_OBSERVATION"}
+    unit=z3.Real("observed_twd_per_kg")
+    price=amount/weight
+    solver=z3.Solver();solver.set(timeout=5000)
+    solver.add(unit*q(weight)==q(amount),unit!=q(price))
+    if solver.check()!=z3.unsat:return {"status":"UNVERIFIED_OBSERVATION"}
+    return {"status":"VERIFIED_HISTORICAL_OBSERVATION","date":day,"crop":crop,"market":market,"trace_code":trace,
+            "source_amount_twd":str(amount),"source_weight_kg":str(weight),"observed_twd_per_kg":str(price),
+            "provenance":{"url":URL,"raw_sha256":snapshot,"document_id":doc,"section_id":sec,"locator":loc},
+            "scope":SCOPE}
+
+
 def evaluate(c,run,report,latest,record,*,as_of=None):
     if report.get(KEY,{}).get("status")!="OBSERVED":return {"status":"SOURCE_UNAVAILABLE","checks":[]}
     doc=latest(c,KEY)
     if not doc:return {"status":"SOURCE_UNAVAILABLE","checks":[]}
     cutoff=date.fromisoformat(as_of) if as_of else datetime.now(ZoneInfo("Asia/Taipei")).date()
-    bound=c.execute("SELECT metadata FROM documents WHERE id=? AND source_id=? AND raw_sha256=? AND system_to IS NULL",
-                    (doc,KEY,report[KEY].get("raw_sha256"))).fetchone()
-    unavailable={"status":"SOURCE_UNAVAILABLE","reason":"unverified_archive_sections","checks":[]}
-    if not bound:return unavailable
-    try:
-        meta=json.loads(bound[0])
-        count=report[KEY].get("rows")
-        archive={loc:(sec,text) for sec,loc,text in c.execute(
-            "SELECT id,locator,text FROM document_sections WHERE document_id=?",(doc,))}
-        if type(count) is not int or count<=0 or count!=meta.get("rows") or count!=len(archive):
-            return unavailable
-        indexed=[(str(i),*archive[str(i)]) for i in range(count)]
-        parsed=[json.loads(text) for _,_,text in indexed]
-        if digest(parsed)!=meta.get("section_digest"):return unavailable
-    except (ValueError,TypeError,KeyError,AttributeError):
-        return unavailable
+    raw_hash=report[KEY].get("raw_sha256")
+    archive=verified_rows(c,doc,raw_hash)
+    if archive is None or len(archive)!=report[KEY].get("rows"):
+        return {"status":"SOURCE_UNAVAILABLE","reason":"unverified_archive_sections","checks":[]}
+    indexed,parsed=zip(*archive)
     groups=defaultdict(list);excluded=Counter();inventory=Counter()
     for (loc,sec,text),row in zip(indexed,parsed):
         try:k=identity(row)
