@@ -1,10 +1,14 @@
 """Compare date-stamped CBC term-rate publications without predicting payouts."""
 from collections import Counter
 from fractions import Fraction
+from datetime import datetime
+import json
+from zoneinfo import ZoneInfo
 
 import z3
 
 from core.db import evidence
+from core.cbc_term_deposits import KINDS,validated_snapshot
 from core.ir import q
 from core.official_finance import locator
 
@@ -67,3 +71,55 @@ def compare(c, run, older, newer, record):
             "directions":{k:changes[k] for k in ("increased","decreased","unchanged")} if ok else {},
             "changed_rows":changed[:100],"additional_changed_rows":max(0,len(changed)-100),
             "checks":checks,"scope":"historical published ordinary term-rate changes; no payout or recommendation"}
+
+def compare_with_archive(c, run, report, record, *, as_of=None):
+    """Compare this run's CBC receipt with the latest validated earlier feed date."""
+    today=(as_of or datetime.now(ZoneInfo("Asia/Taipei")).date()).isoformat()
+    receipt=report.get("bank_deposit_cbc",{})
+    current=validated_snapshot(c,receipt)
+    if not current:
+        return {"status":"SOURCE_UNAVAILABLE","reason":"current_snapshot_receipt_mismatch"}
+    doc, fetched, rows=current
+    def terms(indexed):
+        return [item for item in indexed if item[3].get("kind") in KINDS]
+    def single_day(items):
+        days={row["quoted_date"] for _,_,_,row in items}
+        return next(iter(days)) if len(days)==1 else None
+    rows=terms(rows)
+    now=single_day(rows)
+    if not now or now>today:
+        return {"status":"NO_MODEL","reason":"current_publication_day_missing_ambiguous_or_future"}
+    earlier={}
+    ignored=0
+    candidates=c.execute("""
+        SELECT id,raw_sha256,metadata FROM documents WHERE source_id='bank_deposit_cbc'
+          AND external_id='snapshot' AND id<>? AND fetched_at<=?
+        ORDER BY fetched_at DESC,id DESC LIMIT 8
+        """,(doc,fetched)).fetchall()
+    for old_id,old_sha,metadata in candidates:
+        try:
+            count=json.loads(metadata).get("rows")
+        except (AttributeError,ValueError,TypeError):
+            ignored+=1
+            continue
+        old=validated_snapshot(c,{"status":"OBSERVED","document_id":old_id,"raw_sha256":old_sha,"rows":count})
+        if not old:
+            ignored+=1
+            continue
+        oldrows=terms(old[2])
+        day=single_day(oldrows)
+        if day and day<now:
+            earlier.setdefault(day,{}).setdefault(old_sha,(old_id,oldrows))
+    if not earlier:
+        return {"status":"NO_MODEL","reason":"no_valid_earlier_archive_in_last_eight","ignored_archives":ignored}
+    past=earlier[max(earlier)]
+    if len(past)!=1:
+        return {"status":"NO_MODEL","reason":"competing_archives_for_prior_day","older_date":max(earlier)}
+    old_sha,(old_doc,old_rows)=next(iter(past.items()))
+    def bound(d, items):
+        return [(row,evidence(c,d,loc,raw,sec)) for sec,loc,raw,row in items]
+    try:
+        return {**compare(c,run,bound(old_doc,old_rows),bound(doc,rows),record),
+                "older_sha256":old_sha,"newer_sha256":receipt["raw_sha256"],"ignored_archives":ignored}
+    except ValueError:
+        return {"status":"NO_MODEL","reason":"ambiguous_term_rows"}

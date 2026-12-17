@@ -487,6 +487,8 @@ def audit(c,run,report):
     result["bank_deposit"]=deposit(c,run,report)
     from core.cbc_term_deposits import evaluate as cbc_term_deposits
     result["bank_deposit"]["cbc_term_reference"]=cbc_term_deposits(c,run,report,record,latest)
+    from core.cbc_term_changes import compare_with_archive as cbc_term_changes
+    result["bank_deposit"]["cbc_term_changes"]=cbc_term_changes(c,run,report,record)
     from core.campaign import compute as campaign
     alternative=campaign(c,run,report,record,latest,partial_rule)
     result["bank_alternative"]=alternative

@@ -5,9 +5,9 @@ import json
 from pathlib import Path
 
 from core.cbc_term_changes import compare
-from core.cbc_term_deposits import KINDS
+from core.cbc_term_deposits import KINDS,validated_snapshot
 from core.db import check,connect,digest,evidence,source
-from core.official_finance import URL,locator,snapshot_version
+from core.official_finance import URL
 from core.pipeline import index
 from core.rehydrate import reload_solver_models
 from core.usability import record
@@ -23,14 +23,10 @@ def replay(older,newer,older_sha256,newer_sha256):
             if not 0<len(raw)<=MAX_BYTES or digest(raw)!=expected:
                 raise ValueError("CBC archive checksum or size mismatch")
             receipt=index(c,KEY,raw,expected)
-            doc=receipt["document_id"]
-            rows=c.execute("SELECT id,locator,text FROM document_sections WHERE document_id=?",(doc,)).fetchall()
-            stored=c.execute("SELECT sha256 FROM documents WHERE id=? AND source_id=? AND raw_sha256=?",
-                             (doc,KEY,expected)).fetchone()
-            parsed=[(sid,loc,text,json.loads(text)) for sid,loc,text in rows]
-            if (not stored or len(parsed)!=receipt["rows"] or any(loc!=locator(row) for _,loc,_,row in parsed)
-                    or stored[0]!=digest(snapshot_version(expected,[row for *_,row in parsed]))):
+            archived=validated_snapshot(c,receipt)
+            if archived is None:
                 raise ValueError("CBC snapshot readback mismatch")
+            doc,_,parsed=archived
             return [(row,evidence(c,doc,loc,text,sid)) for sid,loc,text,row in parsed if row["kind"] in KINDS]
 
         older_rows=read(older,older_sha256)

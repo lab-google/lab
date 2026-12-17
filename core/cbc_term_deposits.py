@@ -137,29 +137,35 @@ def compare_institutions(c,run,day,groups,record):
     return {"status":status,"comparable_bands":len(facts),"single_institution_bands":len(buckets)-len(facts),
         "top_rate_gaps":ranked,"checks":checks,"scope":scope}
 
-def evaluate(c,run,report,record,latest,*,as_of=None):
-    if as_of is None:as_of=datetime.now(ZoneInfo("Asia/Taipei")).date()
-    receipt=report.get("bank_deposit_cbc",{})
+def validated_snapshot(c,receipt):
+    """Read exactly the receipt-bound, normalized set of source rows."""
     sha=receipt.get("raw_sha256"); count=receipt.get("rows")
-    missing={"status":"FAILED","missing":"complete official CBC snapshot matching the source receipt"}
     if receipt.get("status")!="OBSERVED" or not isinstance(sha,str) or type(count) is not int or count<1:
-        return missing
+        return None
     wanted_doc=receipt.get("document_id")
-    if not isinstance(wanted_doc,str) or not wanted_doc:return missing
-    entry=c.execute("""SELECT id,metadata,sha256 FROM documents WHERE source_id='bank_deposit_cbc'
+    if not isinstance(wanted_doc,str) or not wanted_doc:return None
+    entry=c.execute("""SELECT id,metadata,sha256,fetched_at FROM documents WHERE source_id='bank_deposit_cbc'
       AND external_id='snapshot' AND raw_sha256=? AND id=?""",
       (sha,wanted_doc)).fetchone()
-    if not entry:return missing
-    doc,metadata,version=entry
+    if not entry:return None
+    doc,metadata,version,fetched_at=entry
     archived=c.execute("SELECT id,locator,text FROM document_sections WHERE document_id=? ORDER BY locator",(doc,)).fetchall()
     try:
         meta=json.loads(metadata)
-        if meta.get("rows")!=count or len(archived)!=count:return missing
+        if meta.get("rows")!=count or len(archived)!=count:return None
         indexed=[(sec,loc,raw,json.loads(raw)) for sec,loc,raw in archived]
-        if any(loc!=locator(item) for _,loc,_,item in indexed):return missing
-        if digest(snapshot_version(sha,[item for _,_,_,item in indexed]))!=version:return missing
+        if any(loc!=locator(item) for _,loc,_,item in indexed):return None
+        if digest(snapshot_version(sha,[item for _,_,_,item in indexed]))!=version:return None
     except (AttributeError,KeyError,TypeError,ValueError):
-        return missing
+        return None
+    return doc,fetched_at,indexed
+
+
+def evaluate(c,run,report,record,latest,*,as_of=None):
+    if as_of is None:as_of=datetime.now(ZoneInfo("Asia/Taipei")).date()
+    snap=validated_snapshot(c,report.get("bank_deposit_cbc",{}))
+    if snap is None:return {"status":"FAILED","missing":"complete official CBC snapshot matching the source receipt"}
+    doc,_,indexed=snap
     rows=[]
     for sec,loc,raw,item in indexed:
         if item.get("kind") not in KINDS or item["quoted_date"]>as_of.isoformat():continue
