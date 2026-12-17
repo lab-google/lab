@@ -127,3 +127,40 @@ class VatThresholdTest(TestCase):
             "<tr><th>發文字號：</th><td>"+ORDER+"令</td></tr></table>")
         with self.assertRaisesRegex(ValueError,"duplicate header"):
             parse((header+"<div class='law-content-render'>"+BODY+"</div>").encode(),LAW)
+
+    def test_exact_authorities_required_for_read_only_historical_arithmetic(self):
+        from unittest.mock import patch
+        from core.query import readonly
+        from core.vat_threshold import GAZETTE,calculate
+        law=("<table class='tab-edit'><tr><th>法規名稱：</th><td>小規模營業人營業稅起徵點</td></tr>"
+             "<tr><th>修正日期：</th><td>民國113年12月12日</td></tr>"
+             "<tr><th>發文字號：</th><td>"+ORDER+"令</td></tr></table>"
+             "<div class='law-content-render'>"+BODY+"</div>").encode()
+        gaz="行政院公報第030卷第233期20241212財政經濟篇財政部令中華民國113年12月12日"+ORDER+"小規模營業人營業稅起徵點修正規定"+BODY+"≧"
+        raw_conflict,raw=b"%PDF-conflict",b"%PDF-matching"
+        hashes=(digest(law),digest(raw))
+        with TemporaryDirectory() as tmp:
+            path=Path(tmp)/"vat.sqlite"
+            with connect(path) as c:
+                source(c,LAW,URLS[LAW],LAW)
+                source(c,GAZETTE,URLS[GAZETTE],GAZETTE)
+                store(c,LAW,law,hashes[0])
+                with patch("core.vat_threshold._gazette_text",return_value=gaz):
+                    good=store(c,GAZETTE,raw,hashes[1])
+                with patch("core.vat_threshold._gazette_text",return_value=gaz.replace("裝潢業等","裝潢業及廣告業等")):
+                    store(c,GAZETTE,raw_conflict,digest(raw_conflict))
+            with readonly(path) as c:
+                result=calculate(c,*hashes,"2025-01-01",50000,25000)
+                self.assertEqual((result["status"],result["comparison"],result["published_formula_ratio"]),
+                                 ("OBSERVED_FORMULA","AT_OR_ABOVE","1"))
+                self.assertEqual(result["provenance"][GAZETTE]["raw_sha256"],hashes[1])
+                lower=calculate(c,*hashes,"2025-01-01",49999,25000)
+                self.assertEqual((lower["comparison"],lower["published_formula_ratio"]),("BELOW","99999/100000"))
+                self.assertEqual(calculate(c,*hashes,"2024-12-31",50000,25000)["status"],"BEFORE_EFFECTIVE_DATE")
+                self.assertEqual(calculate(c,hashes[0],digest(raw_conflict),"2025-01-01",50000,25000)["status"],"SOURCE_CONFLICT")
+                self.assertEqual(calculate(c,hashes[0],"0"*64,"2025-01-01",0,0)["status"],"SOURCE_UNAVAILABLE")
+                with self.assertRaises(ValueError):calculate(c,*hashes,"2025-01-01",-1,0)
+                self.assertEqual(c.total_changes,0)
+            with connect(path) as c:
+                c.execute("UPDATE documents SET metadata='{}' WHERE id=?",(good["document_id"],))
+                self.assertEqual(calculate(c,*hashes,"2025-01-01",50000,25000)["status"],"SOURCE_INCOMPLETE")

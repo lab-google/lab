@@ -1,5 +1,6 @@
 """Cross-check the published small-business VAT threshold arithmetic only."""
 from datetime import date, datetime
+from fractions import Fraction
 import json
 from io import BytesIO
 import re
@@ -18,6 +19,8 @@ URLS = {LAW: "https://law-out.mof.gov.tw/LawContent.aspx?id=FL006090&media=print
         GAZETTE: "https://gazette.nat.gov.tw/EG_FileManager/eguploadpub/eg030233/ch04/type1/gov30/num8/Eg.pdf"}
 ORDER = "台財稅字第11304677940號"
 PARSER_VERSION = 4
+FIELDS = ("order","order_date","effective_from","group_2_ntd","group_3_ntd",
+          "mixed_inclusive","group_2_industries","group_3_industries")
 SCOPE = ("Historical MOF order and exact monthly threshold arithmetic for its two specified categories; "
          "not individual tax liability, registration advice, effective amendments, or a profit model")
 
@@ -105,8 +108,75 @@ def store(c, key, raw, sha):
     return {"status":"OBSERVED","document_id":doc,"raw_sha256":sha,"rows":1,"semantic_rules":0}
 
 
+def _archived(c,key,sha,doc=None):
+    """Read one exact compiled version; never reinterpret an altered section."""
+    query="""SELECT id,sha256,metadata FROM documents
+             WHERE source_id=? AND external_id=? AND raw_sha256=?"""
+    args=(key,ORDER,sha)
+    if doc is not None:
+        query+=" AND id=?"
+        args+=(doc,)
+    candidates=c.execute(query+" ORDER BY fetched_at DESC,id",args).fetchall()
+    loc="order:"+ORDER+":points-2-5"
+    verified={}
+    for did,h,header in candidates:
+        expected_header=canonical({"source_url":URLS[key],"order_date":"2024-12-12","parser_version":PARSER_VERSION})
+        if header!=expected_header:continue
+        sections=c.execute("SELECT id,locator,text FROM document_sections WHERE document_id=?",(did,)).fetchall()
+        if len(sections)!=1 or sections[0][1]!=loc:continue
+        sec,_,text=sections[0]
+        try:
+            data=json.loads(text)
+            if (not isinstance(data,dict) or canonical(data)!=text or any(k not in data for k in FIELDS)
+                or digest([PARSER_VERSION,sha,data])!=h):
+                continue
+        except (TypeError,ValueError):
+            continue
+        verified.setdefault(h,(did,sec,loc,text,data))
+    return ("OBSERVED",next(iter(verified.values()))) if len(verified)==1 else (
+        "SOURCE_INCOMPLETE" if candidates else "SOURCE_UNAVAILABLE",None)
+
+
+def _threshold_model(data):
+    a,b=z3.Reals("monthly_group_two_ntd monthly_group_three_ntd")
+    x,y=data["group_2_ntd"],data["group_3_ntd"]
+    return a,b,a/x+b/y,a*y+b*x>=x*y
+
+
+def calculate(c,law_sha,gazette_sha,as_of,group_2,group_3):
+    """Replay one explicitly named historical edition, without deciding tax liability."""
+    from core.ir import q
+    if any(not isinstance(h,str) or not re.fullmatch(r"[0-9a-f]{64}",h) for h in (law_sha,gazette_sha)):
+        raise ValueError("two exact authority SHA256 hashes required")
+    day=date.fromisoformat(as_of)
+    if any(type(v) is not int or not 0<=v<=10**15 for v in (group_2,group_3)):
+        raise ValueError("nonnegative whole TWD amounts from 0 to 10^15 required")
+    refs={}
+    data={}
+    for key,sha in ((LAW,law_sha),(GAZETTE,gazette_sha)):
+        status,row=_archived(c,key,sha)
+        if row is None:return {"status":status,"source":key,"scope":SCOPE}
+        doc,sec,loc,_,data[key]=row
+        refs[key]={"url":URLS[key],"raw_sha256":sha,"document_id":doc,"section_id":sec,"locator":loc}
+    policy=data[LAW]
+    conflicts=[k for k in FIELDS if policy[k]!=data[GAZETTE][k]]
+    if conflicts:return {"status":"SOURCE_CONFLICT","conflicting_fields":conflicts,"scope":SCOPE}
+    if day<date.fromisoformat(policy["effective_from"]):
+        return {"status":"BEFORE_EFFECTIVE_DATE","effective_from":policy["effective_from"],"scope":SCOPE}
+    a,b,expression,threshold=_threshold_model(policy)
+    ratio=Fraction(group_2,policy["group_2_ntd"])+Fraction(group_3,policy["group_3_ntd"])
+    sol=z3.Solver()
+    sol.add(a>=0,b>=0,a==group_2,b==group_3)
+    if sol.check()!=z3.sat:return {"status":"UNDETERMINED","scope":SCOPE}
+    sol.add(z3.Or(expression!=q(ratio),z3.Xor(threshold,z3.BoolVal(ratio>=1))))
+    if sol.check()!=z3.unsat:return {"status":"UNDETERMINED","scope":SCOPE}
+    return {"status":"OBSERVED_FORMULA","order":ORDER,"as_of":day.isoformat(),
+            "effective_from":policy["effective_from"],"published_formula_ratio":str(ratio),
+            "comparison":"AT_OR_ABOVE" if ratio>=1 else "BELOW","provenance":refs,"scope":SCOPE}
+
+
 def evaluate(c, run, report, record, *, as_of=None):
-    fields = ("order","order_date","effective_from","group_2_ntd","group_3_ntd","mixed_inclusive","group_2_industries","group_3_industries")
+    fields=FIELDS
     rows={}
     gazette_available=report.get(GAZETTE,{}).get("status")=="OBSERVED"
     copy_available=report.get(COPY,{}).get("status")=="OBSERVED"
@@ -115,22 +185,11 @@ def evaluate(c, run, report, record, *, as_of=None):
         item=report.get(key,{})
         if item.get("status") != "OBSERVED":
             return {"status":"SOURCE_UNAVAILABLE","checks":[]}
-        row=c.execute("""SELECT d.id,s.id,s.locator,s.text,d.sha256 FROM documents d
-            JOIN document_sections s ON s.document_id=d.id
-            WHERE d.id=? AND d.source_id=? AND d.raw_sha256=? AND s.locator=?""",
-            (item.get("document_id"),key,item.get("raw_sha256"),"order:"+ORDER+":points-2-5")).fetchone()
-        if not row:
-            return {"status":"SOURCE_UNAVAILABLE","checks":[]}
-        doc,sec,loc,text,archive_digest=row
-        try:
-            parsed=json.loads(text)
-            raw_sha=item.get("raw_sha256")
-            if (type(item.get("rows")) is not int or item["rows"] != 1 or
-                not isinstance(parsed,dict) or digest([PARSER_VERSION,raw_sha,parsed])!=archive_digest):
-                raise ValueError("invalid receipt or archive")
-        except (TypeError,ValueError):
+        if type(item.get("rows")) is not int or item["rows"]!=1 or not item.get("document_id"):
             return {"status":"SOURCE_INCOMPLETE","checks":[]}
-        rows[key]=(doc,sec,loc,text,parsed)
+        status,row=_archived(c,key,item.get("raw_sha256"),item["document_id"])
+        if row is None:return {"status":status,"checks":[]}
+        rows[key]=row
     one=rows[LAW][-1]
     secondary=rows[COPY][-1] if COPY in rows else None
     if any(k not in one for k in fields):
@@ -157,10 +216,8 @@ def evaluate(c, run, report, record, *, as_of=None):
     references={key:evidence(c,doc,loc,text,sec) for key,(doc,sec,loc,text,_) in rows.items()}
     refs=list(references.values())
     proof_refs=[references[LAW],references[GAZETTE]] if gazette_available else refs
-    a,b=z3.Reals("monthly_group_two_ntd monthly_group_three_ntd")
+    a,b,ratio,integer_inequality=_threshold_model(one)
     x,y=one["group_2_ntd"],one["group_3_ntd"]
-    ratio=a/x+b/y
-    integer_inequality=(a*y+b*x>=x*y)
     checks=[]
     # Exact proof over nonnegative monthly sales, not cases with real taxpayers.
     for label, conditions, expected in (

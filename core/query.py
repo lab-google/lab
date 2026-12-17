@@ -44,6 +44,9 @@ def main():
     cbc=sub.add_parser("cbc-term-observation")
     for name in ("snapshot","date","bank","kind","mode"):cbc.add_argument("--"+name,required=True)
     cbc.add_argument("--term-field",required=True,type=int)
+    vat=sub.add_parser("vat-mixed-formula")
+    for name in ("ministry-snapshot","gazette-snapshot","as-of"):vat.add_argument("--"+name,required=True)
+    for name in ("group-2","group-3"):vat.add_argument("--"+name,required=True,type=int)
     fx=sub.add_parser("fx-quote-observation")
     for name in ("snapshot","bank","currency","kind","published-at"):fx.add_argument("--"+name,required=True)
     ag=sub.add_parser("agri-observation")
@@ -81,6 +84,11 @@ def main():
         if args.cmd=="cbc-term-observation":
             from core.cbc_term_deposits import lookup
             try:result=lookup(c,args.snapshot,args.date,args.bank,args.kind,args.mode,args.term_field)
+            except ValueError as exc:p.error(str(exc))
+            print(json.dumps(result,ensure_ascii=False,indent=2));return
+        if args.cmd=="vat-mixed-formula":
+            from core.vat_threshold import calculate
+            try:result=calculate(c,args.ministry_snapshot,args.gazette_snapshot,args.as_of,args.group_2,args.group_3)
             except ValueError as exc:p.error(str(exc))
             print(json.dumps(result,ensure_ascii=False,indent=2));return
         if args.cmd=="fx-quote-observation":
