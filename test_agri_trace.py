@@ -188,3 +188,19 @@ class AgriTraceTest(unittest.TestCase):
             with self.assertRaises(ValueError):compare("104","104")
             c.execute("DELETE FROM document_sections WHERE document_id IN (SELECT id FROM documents WHERE source_id=?) AND locator='2'",(KEY,))
             self.assertEqual(compare("104","105")["status"],"COMPARISON_UNAVAILABLE")
+
+    def test_incomplete_cohorts_are_not_reported_as_aggregate_prices(self):
+        raw=json.dumps([row("partial"),row("partial",市場代號="105"),
+                        row("partial",市場代號="106"),row("partial",市場代號="106",交易量_公斤="0"),
+                        row("partial",市場代號="104",溯源代號="Y",交易量_公斤="0"),
+                        row("complete"),row("complete",市場代號="105")],ensure_ascii=False).encode()
+        with connect(":memory:") as c:
+            source(c,KEY,URL,KEY); info=index(c,KEY,raw,digest(raw))
+            out=evaluate(c,"coverage",{KEY:info},latest,record,as_of="2026-12-16")
+            self.assertEqual(out["rows_modeled"],4)
+            self.assertEqual({r["crop"] for r in out["market_comparison"]["reports"]},{"complete"})
+            self.assertEqual(out["market_comparison"]["incomplete_cohorts"],2)
+            weighted=out["weighted_market_observations"]
+            self.assertEqual({(r["crop"],r["market"]) for r in weighted["reports"]},
+                             {("complete","104"),("complete","105"),("partial","105")})
+            self.assertEqual(weighted["incomplete_cohorts"],2)

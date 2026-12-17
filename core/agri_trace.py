@@ -186,21 +186,36 @@ def evaluate(c,run,report,latest,record,*,as_of=None):
         return {"status":"SOURCE_UNAVAILABLE","reason":"unverified_archive_sections","checks":[]}
     indexed,parsed=zip(*archive)
     groups=defaultdict(list);excluded=Counter();inventory=Counter()
+    incomplete_weighted=set();incomplete_range=set()
+    def exclude_cohorts(k):
+        day,crop,market,trace=k
+        incomplete_weighted.add((day,crop,market))
+        if trace!="休市":incomplete_range.add((day,crop,trace))
     for (loc,sec,text),row in zip(indexed,parsed):
         try:k=identity(row)
-        except (AttributeError,ValueError,TypeError):excluded["invalid_identity"]+=1;continue
+        except (AttributeError,ValueError,TypeError):
+            excluded["invalid_identity"]+=1
+            # A malformed trace code can still belong to a known market/day.
+            if isinstance(row,dict):
+                try:day,crop,market,_=identity({**row,FIELDS[3]:"unknown"})
+                except (ValueError,TypeError):pass
+                else:
+                    if day<=cutoff:incomplete_weighted.add((day,crop,market))
+            continue
         inventory[k[0].isoformat()]+=1
         if k[0]>cutoff:excluded["future_observation"]+=1;continue
-        if k[-1]=="休市":excluded["market_closed"]+=1;continue
+        if k[-1]=="休市":excluded["market_closed"]+=1;exclude_cohorts(k);continue
         groups[k].append((row,sec,loc,text))
     ready=[];dates=Counter()
     for k,items in sorted(groups.items()):
-        if len(items)!=1:excluded["non_unique_key"]+=len(items);continue
+        if len(items)!=1:
+            excluded["non_unique_key"]+=len(items);exclude_cohorts(k);continue
         row,sec,loc,text=items[0]
         try:
             total=numeric(row.get(FIELDS[-2]));kg=numeric(row.get(FIELDS[-1]))
             if not total or not kg:raise ValueError("nonpositive")
-        except (ValueError,OverflowError):excluded["invalid_or_zero_amount_weight"]+=1;continue
+        except (ValueError,OverflowError):
+            excluded["invalid_or_zero_amount_weight"]+=1;exclude_cohorts(k);continue
         ready.append((k,total,kg,evidence(c,doc,loc,text,sec)))
         dates[k[0].isoformat()]+=1
     checks=[]
@@ -214,8 +229,12 @@ def evaluate(c,run,report,latest,record,*,as_of=None):
         for tag,clause,want in (("evidenced_ratio",z3.BoolVal(True),"SAT"),("incorrect_ratio",wrong,"UNSAT")):
             s=z3.Solver();s.set(timeout=10000);s.add(*terms,clause)
             checks.append(record(c,run,KEY,f"{cutoff}:{start}:{tag}",s,want,[x[-1] for x in batch],SCOPE))
-    comparison=compare_markets(c,run,ready,record)
-    weighted=weighted_markets(c,run,ready,record)
+    range_rows=[r for r in ready if (r[0][0],r[0][1],r[0][3]) not in incomplete_range]
+    weighted_rows=[r for r in ready if r[0][:3] not in incomplete_weighted]
+    comparison=compare_markets(c,run,range_rows,record)
+    weighted=weighted_markets(c,run,weighted_rows,record)
+    comparison["incomplete_cohorts"]=len(incomplete_range)
+    weighted["incomplete_cohorts"]=len(incomplete_weighted)
     ratio_verified=bool(checks) and all(x["matched"] for x in checks)
     # Each report section is supported by a separate proof. The enclosing
     # diagnostic cannot pass when the derived cross-market proof fails.
