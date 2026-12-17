@@ -146,6 +146,7 @@ def evaluate(c,run,report,latest,record,*,as_of=None):
     status=("NO_MODEL" if not checks else
             "DIAGNOSTIC_Z3" if ratio_verified and comparison["status"]!="FAILED" and weighted["status"]!="FAILED" else "FAILED")
     if status=="FAILED":
+        comparison["reports"]=[]
         comparison["top_historical_spreads"]=[]
         weighted["reports"]=[]
     return {"status":status,

@@ -64,6 +64,7 @@ class AgriTraceTest(unittest.TestCase):
                     self.assertEqual(p["market_comparison"]["status"],expected_range)
                     self.assertEqual(p["status"],"FAILED")
                     self.assertEqual(p["market_comparison"]["top_historical_spreads"],[])
+                    self.assertEqual(p["market_comparison"]["reports"],[])
                     self.assertEqual(p["weighted_market_observations"]["reports"],[])
 
     def test_altered_archived_row_cannot_be_used_as_official_evidence(self):
