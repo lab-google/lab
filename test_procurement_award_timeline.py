@@ -233,3 +233,16 @@ class ProcurementAwardTimelineTests(unittest.TestCase):
                 out=full_history(c,"withheld",report,latest,record,as_of="2025-01-10")
                 self.assertEqual((out["historical_awards_modeled"],out["checks"]), (0,[]))
                 self.assertEqual(out["historical_awards_excluded"],{"ambiguous":2})
+
+
+    def test_failed_amount_proof_withholds_comparison_buckets(self):
+        r={**parse(RAW,KEY)[0],"evidence_id":"fixture"}
+        with connect(":memory:") as c:
+            def refuse_amount_proof(*args):
+                return {"matched":not args[3].endswith(":mixed_budget_and_award")}
+            out=evaluate(c,"failed",[r],"2025-01-09",refuse_amount_proof)
+            self.assertEqual(out["status"],"FAILED")
+            self.assertEqual(out["records"],1)
+            self.assertIsNone(out["award_vs_budget"])
+            self.assertIsNone(out["award_to_budget_ratio"])
+            self.assertIsNone(out["publication_lag_days"])

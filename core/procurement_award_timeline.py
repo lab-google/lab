@@ -34,7 +34,7 @@ def eligible_award_observations(rows,as_of,*,require_budget=True):
             continue
         _,award_date,publication,budget,award,reserve=next(iter(versions))
         try:notice_date=date.fromisoformat(publication or "")
-        except ValueError:
+        except (TypeError,ValueError):
             withheld["missing_publication_date"]+=len(observations);continue
         try:awarded=date.fromisoformat(award_date)
         except (ValueError,TypeError):
@@ -53,12 +53,21 @@ def evaluate(c,run,rows,as_of,record):
     if not eligible:
         return {"status":"NO_MODEL","as_of":as_of,"records":0,"excluded":excluded}
     checks=[]
+    bucket_counts=Counter()
     for start in range(0,len(eligible),128):
         batch=eligible[start:start+128]
         selected,known_day,award_day,budget,award,gap,publication_day,lag=z3.Ints(
             "award_row known_day award_day published_budget published_award budget_minus_award publication_day publication_lag_days")
         ratio=z3.Real("published_award_divided_by_budget")
         choices=[];ev=[]
+        row_gaps=[z3.Int(f"award_budget_gap_{i}") for i in range(len(batch))]
+        totals={"below":sum(r["award"]<r["budget"] for r in batch),
+                "equal":sum(r["award"]==r["budget"] for r in batch),
+                "above":sum(r["award"]>r["budget"] for r in batch)}
+        bucket_counts.update(totals)
+        predicates={"below":lambda g:g>0,"equal":lambda g:g==0,"above":lambda g:g<0}
+        wrong_total=[z3.Sum([z3.If(pred(g),1,0) for g in row_gaps])!=totals[k]
+                     for k,pred in predicates.items()]
         for i,observed in enumerate(batch):
             ev.extend(observed["refs"])
             choices.append(z3.And(selected==i,
@@ -66,12 +75,14 @@ def evaluate(c,run,rows,as_of,record):
                 budget==observed["budget"],award==observed["award"],
                 ratio==z3.RealVal(Fraction(observed["award"],observed["budget"]))))
         terms=[z3.Or(*choices),known_day>=publication_day,known_day<=date.fromisoformat(as_of).toordinal(),
-               gap==budget-award,lag==publication_day-award_day]
+               gap==budget-award,lag==publication_day-award_day,
+               *[g==r["budget"]-r["award"] for g,r in zip(row_gaps,batch)],
+               z3.Or(*[z3.And(selected==i,gap==g) for i,g in enumerate(row_gaps)])]
         scope="historical published amounts and notice dates only; not cash received, savings, live bidding or profit"
         for k,query,want in (
           ("published_to_cutoff",z3.BoolVal(True),"SAT"),
           ("before_publication",known_day<publication_day,"UNSAT"),
-          ("mixed_budget_and_award",z3.Or(*[z3.And(selected==i,z3.Or(gap!=r["budget"]-r["award"],
+          ("mixed_budget_and_award",z3.Or(*wrong_total,*[z3.And(selected==i,z3.Or(gap!=r["budget"]-r["award"],
                 ratio*r["budget"]!=r["award"],lag!=r["notice"]-r["award_date"],lag<0))
                 for i,r in enumerate(batch)]),"UNSAT")):
             s=z3.Solver();s.set(timeout=10000);s.add(*terms,query)
@@ -83,8 +94,6 @@ def evaluate(c,run,rows,as_of,record):
         "award_to_budget_ratio":{"min":str(min(ratios)),"median":str(median(ratios)),"max":str(max(ratios))} if matched else None,
         "records":len(eligible),"excluded":excluded,"publication_lag_days":{"min":min(lags),"max":max(lags)} if matched else None,
         "publication_lag_median_days":str(median([Fraction(x) for x in lags])) if matched else None,
-        "award_vs_budget":{"below":sum(r["award"]<r["budget"] for r in eligible),
-                           "equal":sum(r["award"]==r["budget"] for r in eligible),
-                           "above":sum(r["award"]>r["budget"] for r in eligible)},
+        "award_vs_budget":dict(bucket_counts) if matched else None,
         "unknown_reserve_price":sum(r["reserve"] is None for r in eligible),"checks":checks,
         "missing":"effective contract changes, qualification, actual payment timing and delivery costs"}
