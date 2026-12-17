@@ -53,3 +53,40 @@ class TaifexContractLinks(unittest.TestCase):
                         self.assertEqual(link["status"],"NO_MODEL")
                         self.assertEqual(link["checks"],[])
                     c.close()
+
+    def test_dated_quote_rejects_conflicts_halts_and_impossible_expiry(self):
+        import json
+        from datetime import date
+        from core import taifex_contract_links as links
+        from core.usability import latest,record
+        margin={"Contract":"臺股期貨","Date":"20261214","ClearingMargin":"10","MaintenanceMargin":"20","InitialMargin":"30"}
+        valid={"Contract":"TX","ContractMonth(Week)":"202612","Date":"20261214","TradingSession":"一般",
+               "Volume":"12","Open":"3","Last":"3","Low":"2","High":"4","TradingHalt":""}
+        ignored=[dict(valid,**{"ContractMonth(Week)":"202699","Volume":"99"}),
+                 dict(valid,**{"ContractMonth(Week)":"202611","Volume":"99"}),
+                 dict(valid,**{"TradingSession":"盤後","TradingHalt":"*","Volume":"99"})]
+        equal_volume=[dict(valid,TradingSession="盤後"),dict(valid,**{"ContractMonth(Week)":"202701"})]
+        cases=(("valid-with-unusable",[valid,*ignored],0,True),
+               ("regular-deterministic",[*reversed(equal_volume),valid],0,True),
+               ("identical",[valid,valid],0,True),
+               ("conflicting-volume",[valid,dict(valid,Volume="20"),*equal_volume],1,False),
+               ("conflicting-halt",[dict(valid,TradingHalt="*"),valid,*equal_volume],1,False))
+        with TemporaryDirectory() as root:
+            for name,quotes,conflicts,linked in cases:
+                with self.subTest(name=name),connect(Path(root)/(name+".sqlite")) as c:
+                    report={}
+                    for key,raw in {"taifex_index_contract_codes":HTML,
+                                    "futures_day":json.dumps(quotes).encode(),
+                                    "taifex_index_margin":json.dumps([margin]).encode()}.items():
+                        source(c,key,URLS[key],key)
+                        report[key]=index(c,key,raw,hashlib.sha256(raw).hexdigest())
+                    from core.taifex_public_costs import evaluate as costs
+                    out=links.evaluate(c,name,report,costs(c,name,report,record,latest),record,latest,
+                                       as_of=date(2026,12,14))
+                    self.assertEqual(out["ambiguous_quote_identities"],conflicts)
+                    self.assertEqual(bool(out["linked_contract_dates"]),linked)
+                    if linked:
+                        self.assertEqual(out["linked_contract_dates"][0]["quote_observation"],
+                                         {"expiry_month":"202612","session":"一般","published_volume":12})
+                    else:
+                        self.assertEqual(out["checks"],[])

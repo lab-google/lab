@@ -52,7 +52,8 @@ def evaluate(c,run,report,costs,record,latest,*,as_of=None):
     cutoff=as_of_day(as_of)
     result={"status":"NO_MODEL","linked_contract_dates":[],"checks":[],
             "scope":"same report date; posted exchange collateral benchmark only",
-            "unmatched_name":0,"unmatched_quote":0,"future_dated_quotes":0}
+            "unmatched_name":0,"unmatched_quote":0,"future_dated_quotes":0,
+            "ambiguous_quote_identities":0}
     mapsrc,maprows,map_reason=observation_snapshot(c,KEY,report.get(KEY,{}),latest,table_rows=True)
     quotesrc,quoterows,quote_reason=observation_snapshot(c,"futures_day",report.get("futures_day",{}),latest)
     if map_reason or quote_reason:
@@ -65,28 +66,48 @@ def evaluate(c,run,report,costs,record,latest,*,as_of=None):
         row=json.loads(raw)
         symbols[row["name"]]=(row["code"],sec,loc,raw)
 
-    quotes={}
+    identities={}
+    conflicting=set()
     for sec,loc,raw in quoterows:
         row=json.loads(raw)
         code=row.get("Contract")
-        if not isinstance(code,str) or not re.fullmatch(r"[0-9]{6}",str(row.get("ContractMonth(Week)",""))):
+        expiry=row.get("ContractMonth(Week)")
+        if (not isinstance(code,str) or not re.fullmatch(r"[A-Z0-9]{2,16}",code)
+                or not isinstance(expiry,str) or not re.fullmatch(r"[0-9]{4}(0[1-9]|1[0-2])",expiry)):
             continue
         try:
-            dt,_,qty,prices=parse_quote(row,"futures_day")
+            dt,session,qty,prices=parse_quote(row,"futures_day")
         except (ValueError,KeyError,TypeError,ZeroDivisionError):
             continue
         if dt>cutoff:
             result["future_dated_quotes"]+=1;continue
-        if not qty or not all(p is not None for p in prices):
+        if expiry<dt.strftime("%Y%m"):
+            continue
+        day=dt.isoformat()
+        key=(code,day,expiry,session)
+        # Treat a halt as part of the identity's evidence, not a filter before
+        # conflict detection: a second row must not override a reported halt.
+        halt=row.get("TradingHalt","")
+        signature=(qty,prices,halt)
+        prior=identities.setdefault(key,(signature,sec,loc,raw))
+        if prior[0]!=signature:
+            conflicting.add(key)
+
+    result["ambiguous_quote_identities"]=len(conflicting)
+    tainted_days={key[:2] for key in conflicting}
+    quotes={}
+    for (code,day,expiry,session),((qty,prices,halt),sec,loc,raw) in identities.items():
+        key=(code,day)
+        if key in tainted_days or halt not in ("","-","--") or not qty or any(p is None for p in prices):
             continue
         opening,closing,high,low=prices
         if not low<=opening<=high or not low<=closing<=high:
             continue
-        key=(code,dt.isoformat())
-        # Keep the most active evidence row on the exact date, not a
-        # synthetic merged price or a quote chosen to optimize profit.
-        if key not in quotes or quotes[key][0]<qty:
-            quotes[key]=(qty,sec,loc,raw)
+        # Highest volume, then nearer expiry and regular trading session.
+        # Published source order should not choose which product row to cite.
+        rank=(-qty,expiry,session!="一般")
+        if key not in quotes or rank<quotes[key][0]:
+            quotes[key]=(rank,sec,loc,raw,expiry,session,qty)
 
     for row in margins["normalized_rows"]:
         if row["kind"]!="published_margin_levels":
@@ -100,7 +121,7 @@ def evaluate(c,run,report,costs,record,latest,*,as_of=None):
         best=quotes.get((code,day))
         if not best:
             result["unmatched_quote"]+=1;continue
-        _,qs,ql,qraw=best
+        _,qs,ql,qraw,expiry,session,qty=best
         init,maintenance,clearing=(Fraction(row["published"][key]) for key in
                                    ("InitialMargin","MaintenanceMargin","ClearingMargin"))
         if init<=0 or not 0<=clearing<=maintenance<=init:continue
@@ -129,7 +150,8 @@ def evaluate(c,run,report,costs,record,latest,*,as_of=None):
                           gap,"UNSAT",ev,"historical differences between exchange-posted collateral tiers only")
         checks.append(tier_check)
         result["checks"].extend(checks)
-        linked={"contract":code,"reported_on":day,"evidence_ids":ev}
+        linked={"contract":code,"reported_on":day,"evidence_ids":ev,
+                "quote_observation":{"expiry_month":expiry,"session":session,"published_volume":qty}}
         if tier_check["matched"]:
             linked["historical_published_tier_differences"]={
                 "initial_minus_maintenance":str(initial_maintenance_gap),
