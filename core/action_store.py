@@ -193,6 +193,35 @@ def save_opportunity(c,run,rid,cash,result,actions,horizon,policies,proofs,query
     result["diagnostics"]=verification["diagnostics"]
     c.execute("UPDATE opportunities SET details=? WHERE id=?",(canonical(result),oid))
 
+def persist_temporal_query(c,run,context,versions,actions,policies,*,kind,cash,
+                           steps,horizon,strict,groups=None,min_domains=1,
+                           min_source_hosts=0,target=None,max_spend=None):
+    """Record the exact solver inputs, including deliberately bounded goals."""
+    initial_cash=10000
+    min_gain=F(1,100)
+    timeout_ms=8000
+    result=plan(actions,{cash:initial_cash},cash,steps=steps,horizon=horizon,
+                strict=strict,policies=policies,min_gain=min_gain,timeout=timeout_ms,
+                min_domains=min_domains,min_sources=min_source_hosts,
+                target=target,max_spend=max_spend,**(groups or {}))
+    model=result.pop("model","")
+    keys={"temporal_planner":[cash,strict],"cross_domain":[cash],"consumption_goal":[]}
+    rid=digest([run,kind,*keys[kind]])
+    params={"cash":cash,"capital":str(initial_cash),"steps":steps,"horizon":horizon,
+            "strict":strict,"min_domains":min_domains,"min_source_hosts":min_source_hosts,
+            "solver_timeout_ms":timeout_ms}
+    if target is None:
+        params["min_gain"]=str(min_gain)
+    else:
+        params.update(target=target[0],amount=str(target[1]),max_spend=str(max_spend))
+    c.execute("INSERT OR REPLACE INTO solver_results VALUES(?,?,?,?,?)",
+              (rid,run,result["status"],model,canonical(result)))
+    c.execute("INSERT OR REPLACE INTO query_context VALUES(?,?,?)",(rid,context,canonical(params)))
+    for aid,version in versions.items():
+        c.execute("INSERT OR IGNORE INTO plan_dependencies VALUES(?,?,?)",(rid,aid,version))
+    return rid,result
+
+
 def plan_action_ids(c,run,ids,import_review=True,*,_as_of=None):
     from core.review import resolve,context_hash,import_manifest
     import os
@@ -215,38 +244,26 @@ def plan_action_ids(c,run,ids,import_review=True,*,_as_of=None):
     cash_assets=all_cash_assets[:cash_limit]
     requested_horizon=max([a.closes+a.duration for a in actions]+[0])
     horizon=min(366,requested_horizon)
+    versions={aid:c.execute("SELECT version_hash FROM action_ir WHERE id=?",(aid,)).fetchone()[0]
+              for aid in fresh}
     for cash in cash_assets:
         for strict in (True,False):
-            result=plan(actions,{cash:10000},cash,horizon=horizon,steps=6,strict=strict,policies=policies,**groups)
-            model=result.pop("model","")
-            rid=digest([run,"temporal_planner",cash,strict])
-            c.execute("INSERT OR REPLACE INTO solver_results VALUES(?,?,?,?,?)",(rid,run,result["status"],model,canonical(result)))
-            c.execute("INSERT OR REPLACE INTO query_context VALUES(?,?,?)",(rid,ctx,canonical({"cash":cash,"capital":"10000","steps":6,"horizon":horizon,"strict":strict})))
-            for id in fresh:
-                h=c.execute("SELECT version_hash FROM action_ir WHERE id=?",(id,)).fetchone()[0]
-                c.execute("INSERT OR IGNORE INTO plan_dependencies VALUES(?,?,?)",(rid,id,h))
+            rid,result=persist_temporal_query(c,run,ctx,versions,actions,policies,
+                kind="temporal_planner",cash=cash,steps=6,horizon=horizon,strict=strict,groups=groups)
             if result["status"]=="SAT":
                 save_opportunity(c,run,rid,cash,result,actions,horizon,policies,proofs,"CASH_CLOSURE")
             results.append({"cash":cash,"query_type":"CASH_CLOSURE",**result})
         # Explicit cross-domain objective, separate from ordinary cash closure.
-        r=plan(actions,{cash:10000},cash,horizon=horizon,steps=6,strict=False,policies=policies,min_domains=2,min_sources=3,**groups)
-        model=r.pop("model","");rid=digest([run,"cross_domain",cash])
-        c.execute("INSERT OR REPLACE INTO solver_results VALUES(?,?,?,?,?)",(rid,run,r["status"],model,canonical(r)))
-        c.execute("INSERT OR REPLACE INTO query_context VALUES(?,?,?)",(rid,ctx,canonical({"cash":cash,"capital":"10000","steps":6,"horizon":horizon,"strict":False,"min_domains":2,"min_source_hosts":3})))
-        for aid in fresh:
-            h=c.execute("SELECT version_hash FROM action_ir WHERE id=?",(aid,)).fetchone()[0]
-            c.execute("INSERT OR IGNORE INTO plan_dependencies VALUES(?,?,?)",(rid,aid,h))
+        rid,r=persist_temporal_query(c,run,ctx,versions,actions,policies,
+            kind="cross_domain",cash=cash,steps=6,horizon=horizon,strict=False,groups=groups,
+            min_domains=2,min_source_hosts=3)
         if r["status"]=="SAT":save_opportunity(c,run,rid,cash,r,actions,horizon,policies,proofs,"CROSS_DOMAIN")
         results.append({"cash":cash,"query_type":"CROSS_DOMAIN",**r})
     # Consumption is a separately labelled objective; it can never become a profit opportunity.
     if any(a.domain=="bank_consumption" for a in actions):
-        r=plan(actions,{"scenario:TWD":10000},"scenario:TWD",steps=2,horizon=horizon,strict=False,target=("consumption:TWD",1000),max_spend=1000,policies=policies)
-        model=r.pop("model","");rid=digest([run,"consumption_goal"])
-        c.execute("INSERT OR REPLACE INTO solver_results VALUES(?,?,?,?,?)",(rid,run,r["status"],model,canonical(r)))
-        c.execute("INSERT OR REPLACE INTO query_context VALUES(?,?,?)",(rid,ctx,canonical({"cash":"scenario:TWD","capital":"10000","target":"consumption:TWD","amount":"1000"})))
-        for aid in fresh:
-            h=c.execute("SELECT version_hash FROM action_ir WHERE id=?",(aid,)).fetchone()[0]
-            c.execute("INSERT OR IGNORE INTO plan_dependencies VALUES(?,?,?)",(rid,aid,h))
+        _,r=persist_temporal_query(c,run,ctx,versions,actions,policies,
+            kind="consumption_goal",cash="scenario:TWD",steps=2,horizon=horizon,strict=False,
+            target=("consumption:TWD",1000),max_spend=1000)
         results.append({"cash":"scenario:TWD","query_type":"NONCASH_GOAL",**r})
     from core.opportunity_verifier import summary as opportunity_summary
     outcomes={}
