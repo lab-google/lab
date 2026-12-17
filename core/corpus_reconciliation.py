@@ -15,6 +15,10 @@ CREATE TABLE IF NOT EXISTS corpus_observations(
  observed_at TEXT NOT NULL,listed_status TEXT NOT NULL,
  PRIMARY KEY(run_id,law_id));
 CREATE INDEX IF NOT EXISTS corpus_observation_law ON corpus_observations(law_id,observed_at);
+CREATE TABLE IF NOT EXISTS corpus_article_receipts(
+ document_id TEXT PRIMARY KEY REFERENCES documents(id),
+ article_digest TEXT NOT NULL);
+
 CREATE TABLE IF NOT EXISTS corpus_reconciliation_issues(
  run_id TEXT NOT NULL,kind TEXT NOT NULL,object_id TEXT NOT NULL,reason TEXT NOT NULL,
  PRIMARY KEY(run_id,kind,object_id,reason));
@@ -41,6 +45,10 @@ def source_rows(raw):
 def setup(c):
     for sql in DDL.strip().split(";"):
         if sql.strip():c.execute(sql)
+
+def _article_digest(document_id,document_sha,rows):
+    return digest(["corpus_articles_v1",document_id,document_sha,sorted(rows)])
+
 
 def reconcile(c,run,kind,raw,expected_sha):
     setup(c)
@@ -96,6 +104,8 @@ def reconcile(c,run,kind,raw,expected_sha):
         if ok:
             matched_laws+=1
             c.execute("INSERT OR REPLACE INTO corpus_observations VALUES(?,?,?,?,?,?)",(run,lid,doc,expected_sha,stamp,status))
+            c.execute("INSERT OR IGNORE INTO corpus_article_receipts VALUES(?,?)",
+                      (doc,_article_digest(doc,h,expected)))
     missing=sorted(set(db_laws)-seen)
     for lid in missing:
         if db_laws[lid][3]!="NOT_SEEN":issue(lid,"missing_from_snapshot_not_flagged")
@@ -146,6 +156,8 @@ def history(c, law_id, *, known_at=None, article=None):
             raise ValueError("article requires an exact nonempty source label of at most 100 characters")
         article = article.strip()
     by_document = {}
+    receipts_exist = article is not None and c.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='corpus_article_receipts'").fetchone() is not None
     result = []
     for run, doc, h, stamp, status, dh, start, end, meta in c.execute("""
         SELECT o.run_id,o.document_id,o.raw_sha256,o.observed_at,o.listed_status,
@@ -163,19 +175,25 @@ def history(c, law_id, *, known_at=None, article=None):
                        "system_to":end,"metadata":json.loads(meta)}
         if article is not None:
             if doc not in by_document:
-                # Never substitute text from the current edition or a different law.
-                by_document[doc] = [
-                    {"section_id": sid, "locator": locator, "text": text}
-                    for sid, locator, text in c.execute("""
-                        SELECT s.id,s.locator,s.text
+                receipt = c.execute("SELECT article_digest FROM corpus_article_receipts WHERE document_id=?",
+                                    (doc,)).fetchone() if receipts_exist else None
+                integrity,sections="MISSING_RECEIPT",[]
+                if receipt:
+                    stored=c.execute("""
+                        SELECT a.article_no,s.locator,s.text,s.id
                         FROM law_articles a
-                        JOIN document_sections s ON s.id=a.section_id
-                                                AND s.document_id=a.document_id
-                        WHERE a.law_id=? AND a.document_id=? AND a.article_no=?
+                        JOIN document_sections s ON s.id=a.section_id AND s.document_id=a.document_id
+                        WHERE a.law_id=? AND a.document_id=?
                         ORDER BY s.locator,s.id
-                        """, (law_id, doc, article))
-                ]
-            row["article"] = {"label": article, "sections": by_document[doc]}
+                        """, (law_id,doc)).fetchall()
+                    integrity="UNVERIFIED"
+                    if (all(sid==digest([doc,loc]) for _,loc,_,sid in stored)
+                            and _article_digest(doc,dh,[item[:3] for item in stored])==receipt[0]):
+                        integrity="VERIFIED"
+                        sections=[{"section_id":sid,"locator":loc,"text":txt}
+                                  for label,loc,txt,sid in stored if label==article]
+                by_document[doc]={"label":article,"sections":sections,"integrity":integrity}
+            row["article"]=by_document[doc]
         result.append(row)
     if cutoff is not None:
         result.sort(key=lambda r: (_instant(r["observed_at"]), r["run"]))

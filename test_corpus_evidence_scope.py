@@ -77,3 +77,25 @@ class CorpusEvidenceScope(unittest.TestCase):
             self.assertEqual(history(c,key,known_at=at,article="第 1 條")[0]["article"]["sections"],[])
             with self.assertRaisesRegex(ValueError,"explicit UTC offset"):
                 history(c,key,known_at="2026-12-02")
+
+    def test_history_withholds_text_when_reconciled_edition_drifts(self):
+        data={"LawName":"來源測試","LawPCode":"B","LawURL":"https://example.org/law",
+              "LawArticles":[{"ArticleNo":"第 1 條","ArticleContent":"原證據"},
+                             {"ArticleNo":"第 2 條","ArticleContent":"原年度上限"}]}
+        raw=json.dumps([data],ensure_ascii=False).encode()
+        key=digest(["law","B"])
+        with connect(":memory:") as c:
+            source(c,"law","https://example.org","law")
+            laws(c,"law",raw,digest(raw))
+            self.assertEqual(reconcile(c,"proof","law",raw,digest(raw))["status"],"MATCH")
+            def find(label="第 1 條"):return history(c,key,article=label)[0]["article"]
+            a=find()
+            self.assertEqual([x["text"] for x in a["sections"]],["原證據"])
+            self.assertEqual(find("第 3 條")["sections"],[])
+            c.execute("UPDATE document_sections SET text='錯用金額' WHERE locator='1:第 2 條'")
+            self.assertEqual(find()["sections"],[])
+            self.assertEqual(find()["integrity"],"UNVERIFIED")
+            c.execute("UPDATE document_sections SET text='原年度上限' WHERE locator='1:第 2 條'")
+            self.assertEqual(find()["integrity"],"VERIFIED")
+            c.execute("DROP TABLE corpus_article_receipts")
+            self.assertEqual(find(),{"label":"第 1 條","sections":[],"integrity":"MISSING_RECEIPT"})
