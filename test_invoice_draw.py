@@ -144,3 +144,21 @@ class InvoiceDrawTests(unittest.TestCase):
             source(c,PRIOR_KEY,PRIOR_URL,PRIOR_KEY,status="FAILED")
             self.assertEqual(check_number(c,b["period"],"01023456")["status"],"DRAW_UNAVAILABLE")
             self.assertEqual(check_number(c,a["period"],"12345678")["status"],"MATCH")
+
+    def test_archived_window_uses_only_requested_period_and_intact_archive(self):
+        from core.invoice_draw import archived_window
+        raw=fixture(); h=digest(raw)
+        with connect(":memory:") as c:
+            source(c,KEY,URL,KEY)
+            r=store(c,raw,h)
+            source(c,KEY,URL,KEY,status="FAILED")  # Explicit historical lookup, not live freshness.
+            start=c.total_changes
+            for day,status,remaining in (("2026-12-05","BEFORE_WINDOW",90),("2026-12-06","WITHIN_WINDOW",89),
+                  ("2027-03-05","WITHIN_WINDOW",0),("2027-03-06","AFTER_WINDOW",-1)):
+                result=archived_window(c,h,"2026-09/10",day)
+                self.assertEqual((result["status"],result["signed_calendar_days_to_end"]),(status,remaining))
+                self.assertEqual(result["provenance"]["raw_sha256"],h)
+            self.assertEqual(archived_window(c,h,"2026-07/08","2026-12-17")["status"],"DRAW_UNAVAILABLE")
+            self.assertEqual(c.total_changes,start)
+            c.execute("DELETE FROM document_sections WHERE document_id=? AND locator LIKE '%:redemption'",(r["document_id"],))
+            self.assertEqual(archived_window(c,h,"2026-09/10","2026-12-17")["status"],"DRAW_UNAVAILABLE")

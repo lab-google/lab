@@ -185,6 +185,45 @@ def evaluate(c,run,report,record,as_of=None,key=KEY):
         "tier_amounts_twd":{r["tier"]:r["amount_twd"] for r in rows},"checks":checks,"scope":scope}
 
 
+def archived_window(c, snapshot, period, as_of):
+    """Read the published calendar without accepting/transmitting an invoice number."""
+    if not isinstance(snapshot,str) or not re.fullmatch(r"[0-9a-f]{64}",snapshot):
+        raise ValueError("explicit draw SHA-256 required")
+    if not isinstance(period,str) or not re.fullmatch(r"[0-9]{4}-[0-9]{2}/[0-9]{2}",period):
+        raise ValueError("explicit draw period required (YYYY-MM/MM)")
+    if not isinstance(as_of,str) or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}",as_of):
+        raise ValueError("as-of must be YYYY-MM-DD")
+    cut=date.fromisoformat(as_of)
+    docs=c.execute("""SELECT id,sha256,source_id,metadata FROM documents
+        WHERE source_id IN (?,?) AND external_id='draw' AND raw_sha256=?
+        ORDER BY fetched_at DESC,id""",(KEY,PRIOR_KEY,snapshot)).fetchall()
+    matches={}
+    for doc,h,key,meta in docs:
+        try:
+            header=json.loads(meta)
+            if header.get("source_url")!=DRAW_URLS[key] or header.get("period")!=period:continue
+        except (ValueError,TypeError,AttributeError):continue
+        loaded=load_draw(c,doc,snapshot,h,period)
+        if loaded is not None:matches.setdefault(h,(doc,key,loaded[0]))
+    if len(matches)!=1:return {"status":"DRAW_UNAVAILABLE","period":period}
+    doc,key,draw=next(iter(matches.values()))
+    start,end=(date.fromisoformat(draw[k]) for k in ("claim_start","claim_end"))
+    days_remaining=(end-cut).days
+    classification="BEFORE_WINDOW" if cut<start else "AFTER_WINDOW" if cut>end else "WITHIN_WINDOW"
+    a,b,t,remain=z3.Ints("published_claim_start published_claim_end query_day remaining_calendar_days")
+    state=z3.Int("window_state")
+    solver=z3.Solver();solver.set(timeout=5000)
+    solver.add(a==start.toordinal(),b==end.toordinal(),a<=b,t==cut.toordinal(),remain==b-t,
+               state==z3.If(t<a,0,z3.If(t>b,2,1)))
+    claim=z3.And(remain==days_remaining,state=={"BEFORE_WINDOW":0,"WITHIN_WINDOW":1,"AFTER_WINDOW":2}[classification])
+    if solver.check(claim)!=z3.sat or solver.check(z3.Not(claim))!=z3.unsat:
+        return {"status":"UNVERIFIED_WINDOW","period":period}
+    return {"status":classification,"period":period,"as_of":as_of,"claim_start":str(start),"claim_end":str(end),
+            "signed_calendar_days_to_end":days_remaining,"provenance":{"url":DRAW_URLS[key],"document_id":doc,
+            "raw_sha256":snapshot,"calendar_locator":draw["calendar_locator"]},
+            "scope":"Archived published calendar in Taiwan; no invoice number, eligibility, cutoff hour or payment determination"}
+
+
 def check_number(c,period,number,as_of=None):
     """Read a single published draw; never retain/echo the input or assert eligibility."""
     if not isinstance(period,str) or not re.fullmatch(r"[0-9]{4}-[0-9]{2}/[0-9]{2}",period):

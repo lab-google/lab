@@ -36,6 +36,8 @@ def main():
     dl=sub.add_parser("decisions");dl.add_argument("--run");dl.add_argument("--domain");dl.add_argument("--limit",type=int,default=50);dl.add_argument("--offset",type=int,default=0)
     dd=sub.add_parser("decision");dd.add_argument("decision_id");dd.add_argument("--evidence-limit",type=int,default=20);dd.add_argument("--evidence-offset",type=int,default=0)
     inv=sub.add_parser("invoice-check");inv.add_argument("--period",required=True)
+    invwin=sub.add_parser("invoice-archived-window")
+    for name in ("snapshot","period","as-of"):invwin.add_argument("--"+name,required=True)
     cloud=sub.add_parser("cloud-million-check");cloud.add_argument("--period",required=True)
     gazette=sub.add_parser("gazette-notice")
     for name in ("snapshot","meta-id","as-of"):gazette.add_argument("--"+name,required=True)
@@ -86,6 +88,11 @@ def main():
                 number=getpass(prompt)
             else:number=sys.stdin.readline(64).rstrip("\r\n")
             try:result=check_number(c,args.period,number)
+            except ValueError as exc:p.error(str(exc))
+            print(json.dumps(result,ensure_ascii=False,indent=2));return
+        if args.cmd=="invoice-archived-window":
+            from core.invoice_draw import archived_window
+            try:result=archived_window(c,args.snapshot,args.period,args.as_of)
             except ValueError as exc:p.error(str(exc))
             print(json.dumps(result,ensure_ascii=False,indent=2));return
         if args.cmd=="gazette-notice":
