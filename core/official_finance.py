@@ -35,12 +35,18 @@ def parse(raw,*,include_terms=False):
     header=next(reader,None)
     def name(k):return re.sub(r"^\d+\s*[.、:]?\s*","",unicodedata.normalize("NFKC",k).strip())
     if not header or len(set(header))!=len(header):raise ValueError("invalid CBC header")
-    fields={name(k):k for k in header}
+    names=[name(k) for k in header]
+    if len(set(names))!=len(names):raise ValueError("ambiguous CBC column names")
+    fields=dict(zip(names,header))
     required=("資料日期","金融機構代號","金融機構名稱","牌告利率名稱","額度代碼","生效日期")
     if include_terms:required+=("牌告利率項目","存期起日","存期迄日","存期中文","額度代碼中文","生效時間")
     if not all(k in fields for k in required):raise ValueError("unknown CBC header")
-    rates={kind:next((original for key,original in fields.items() if key.startswith(label)),None) for kind,label in (("fixed","固定利率"),("floating","機動利率"))}
-    if not all(rates.values()):raise ValueError("missing rate fields")
+    rates={}
+    for kind,label in (("fixed","固定利率"),("floating","機動利率")):
+        matches=[original for key,original in fields.items() if key.startswith(label)]
+        if len(matches)>1:raise ValueError("ambiguous CBC rate columns")
+        if not matches:raise ValueError("missing rate fields")
+        rates[kind]=matches[0]
     rows=[];seen={}
     while True:
         first_line=reader.line_num+1

@@ -36,6 +36,16 @@ class CBCTermDepositsTests(unittest.TestCase):
         self.assertEqual((term["term_start_field"],term["term_end_field"],term["term_label"]),(30,59,"1月"))
         self.assertEqual((term["annual_rate"],term["effective_date"],term["quoted_date"]),("49/4000","2024-03-25","2026-12-15"))
         self.assertEqual([x["kind"] for x in new].count("term_savings"),2)
+    def test_ambiguous_header_columns_do_not_supply_a_rate_or_term_identity(self):
+        for label in ("14資料日期", "14固定利率(備用)", "14機動利率(備用)"):
+            with self.subTest(label=label):
+                f=io.StringIO()
+                writer=csv.writer(f)
+                writer.writerow([*HEADER,label])
+                writer.writerow([*row(), "1151214" if label.endswith("資料日期") else "05500"])
+                with self.assertRaisesRegex(ValueError,"ambiguous CBC"):
+                    parse(f.getvalue().encode("utf-8-sig"),include_terms=True)
+
     def test_term_conflicts_fail_closed(self):
         with self.assertRaisesRegex(ValueError,"conflicting CBC rates"):
             parse(make([row(),row(rate="09900")]),include_terms=True)
