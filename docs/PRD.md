@@ -1017,3 +1017,6 @@ HTTP 回應開始後若傳輸提早中斷，不把局部位元組留給入庫，
 
 ### 證交所指定歷史日／證券的成交金額查核
 `python -m core.query --db state/lab.sqlite twse-turnover-observation --snapshot SHA256 --date YYYY-MM-DD --code 證券代號` 查原始版本的交易日期和唯一代號。保留精確的表列成交金額、股數與高低，Z3 驗證實際金額除以股數及其相對區間，不把這個比值冒稱為可成交價。資料改過、同日兩筆衝突、無成交或沒有指定日期時不代入其他日期或快照。
+
+### 中企署公告原列與計畫年度查核
+`python -m core.query --db state/lab.sqlite sme-notice-calendar --snapshot SHA256 --case 案號 --roc-plan-year 民國計畫年度 --as-of YYYY-MM-DD` 綁定中企署原始 JSON、案號及計畫年度，保留原始列位置（例如 `Data[3]`），不拿正規化後的列序冒充原檔。查詢日早於表列起日不出示預算；日期區間、計畫年度與是否決標分開，同案多筆不任選。輸出不保證當時實際可取得資料、仍可投標、得標或已支付。

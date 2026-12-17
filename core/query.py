@@ -44,6 +44,9 @@ def main():
     cbc=sub.add_parser("cbc-term-observation")
     for name in ("snapshot","date","bank","kind","mode"):cbc.add_argument("--"+name,required=True)
     cbc.add_argument("--term-field",required=True,type=int)
+    sme=sub.add_parser("sme-notice-calendar")
+    for name in ("snapshot","case","as-of"):sme.add_argument("--"+name,required=True)
+    sme.add_argument("--roc-plan-year",required=True,type=int)
     twse=sub.add_parser("twse-turnover-observation")
     for name in ("snapshot","date","code"):twse.add_argument("--"+name,required=True)
     local=sub.add_parser("taoyuan-article-observation")
@@ -89,6 +92,11 @@ def main():
         if args.cmd=="cbc-term-observation":
             from core.cbc_term_deposits import lookup
             try:result=lookup(c,args.snapshot,args.date,args.bank,args.kind,args.mode,args.term_field)
+            except ValueError as exc:p.error(str(exc))
+            print(json.dumps(result,ensure_ascii=False,indent=2));return
+        if args.cmd=="sme-notice-calendar":
+            from core.official_procurement import lookup_notice
+            try:result=lookup_notice(c,args.snapshot,args.case,args.roc_plan_year,args.as_of)
             except ValueError as exc:p.error(str(exc))
             print(json.dumps(result,ensure_ascii=False,indent=2));return
         if args.cmd=="twse-turnover-observation":

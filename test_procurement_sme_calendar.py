@@ -31,3 +31,45 @@ class SMECalendarTest(unittest.TestCase):
                 self.assertTrue(all(x["matched"] and not x["executable_profit"] and len(x["evidence"])==3 for x in cal["checks"]))
             with connect(db) as c:
                 self.assertEqual(reload_solver_models(c,"example")["status"],"PASS")
+
+
+class SMEHistoricalLookupTest(unittest.TestCase):
+    def test_exact_version_raw_position_period_and_ambiguous_case(self):
+        import json
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+        from core.db import canonical,connect,digest,source
+        from core.official_procurement import URL,lookup_notice
+        from core.pipeline import index
+        from core.query import readonly
+        name="procurement_sme"
+        row={"計畫年度":"115","案號":"T-1","計畫名稱":"官方公告","公告日期-起":"20251231",
+             "公告日期-迄":"20260103","本年度預計金額":"10000"}
+        raw=json.dumps({"Data":[{},row]},ensure_ascii=False).encode()
+        with TemporaryDirectory() as t:
+            db=Path(t)/"case.sqlite"
+            with connect(db) as c:
+                source(c,name,URL,name)
+                index(c,name,raw,digest(raw))
+                conflict=json.dumps([row,dict(row,本年度預計金額="15000")],ensure_ascii=False).encode()
+                index(c,name,conflict,digest(conflict))
+                with self.assertRaisesRegex(ValueError,"raw snapshot"):
+                    index(c,name,raw,"0"*64)
+            with readonly(db) as c:
+                before=lookup_notice(c,digest(raw),"T-1",115,"2025-12-30")
+                self.assertEqual(before["status"],"BEFORE_ANNOUNCEMENT_WINDOW")
+                self.assertNotIn("planned_amount_twd",before)
+                for day,status in (("2025-12-31","WITHIN_LISTED_DATES"),("2026-01-03","WITHIN_LISTED_DATES"),
+                                   ("2026-01-04","AFTER_LISTED_DATES")):
+                    got=lookup_notice(c,digest(raw),"T-1",115,day)
+                    self.assertEqual((got["status"],got["plan_year_gregorian"],got["planned_amount_twd"]),(status,2026,10000))
+                    self.assertEqual(got["provenance"]["original_json_location"],"Data[1]")
+                self.assertEqual(lookup_notice(c,digest(raw),"T-1",114,"2026-01-03")["status"],"NOT_FOUND")
+                self.assertEqual(lookup_notice(c,digest(conflict),"T-1",115,"2026-01-03")["status"],"AMBIGUOUS_CASE")
+                self.assertEqual(c.total_changes,0)
+            with connect(db) as c:
+                document_id=c.execute("SELECT id FROM documents WHERE raw_sha256=?",(digest(raw),)).fetchone()[0]
+                old=c.execute("SELECT text FROM document_sections WHERE document_id=?",(document_id,)).fetchone()[0]
+                c.execute("UPDATE document_sections SET text=? WHERE document_id=?",
+                          (canonical(dict(json.loads(old),source_locator="Data[0]")),document_id))
+                self.assertEqual(lookup_notice(c,digest(raw),"T-1",115,"2026-01-03")["status"],"SOURCE_UNAVAILABLE")

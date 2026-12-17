@@ -12,13 +12,15 @@ import z3
 URL="https://pms.sme.gov.tw/PMSApi/v2/ODT/OPN"
 CATALOG="https://data.gov.tw/dataset/16370"
 def rows_from(obj):
+    prefix="root"
     if isinstance(obj,dict):
-        candidates=[obj[k] for k in ("data","Data","records","Records","result","Result") if isinstance(obj.get(k),list)]
+        candidates=[k for k in ("data","Data","records","Records","result","Result") if isinstance(obj.get(k),list)]
         if len(candidates)!=1:raise ValueError("unknown SME response wrapper")
-        obj=candidates[0]
+        prefix=candidates[0]
+        obj=obj[prefix]
     if not isinstance(obj,list) or not obj:raise ValueError("no SME notices")
     rows=[]
-    for r in obj:
+    for i,r in enumerate(obj):
         if not isinstance(r,dict):raise ValueError("SME row")
         # Published schema, not inferred from arbitrary numeric fields.
         if not all(k in r for k in ("案號","計畫名稱","公告日期-起","公告日期-迄","本年度預計金額")):continue
@@ -28,15 +30,16 @@ def rows_from(obj):
             end=date_value(str(r["公告日期-迄"]).split("T")[0].split(" ")[0])
         except ValueError:continue
         if not budget or end<start or not r["案號"] or not r["計畫名稱"]:continue
-        rows.append({"case":str(r["案號"]),"title":str(r["計畫名稱"]),"start":str(start),"end":str(end),"planned_amount_twd":budget,"original":r})
+        rows.append({"case":str(r["案號"]),"title":str(r["計畫名稱"]),"start":str(start),"end":str(end),"planned_amount_twd":budget,"source_locator":f"{prefix}[{i}]","original":r})
     if not rows:raise ValueError("unknown SME notice schema or no usable budgets")
     return rows
 
-def verified_snapshot(c,key,receipt,doc):
+def verified_snapshot(c,key,receipt,doc,*,historical=False):
     """Return sections only if the current receipt matches all indexed rows."""
     try:
-        meta=c.execute("SELECT sha256,metadata FROM documents WHERE id=? AND source_id=? AND raw_sha256=? AND system_to IS NULL",
-                       (doc,key,receipt["raw_sha256"])).fetchone()
+        sql="SELECT sha256,metadata FROM documents WHERE id=? AND source_id=? AND raw_sha256=? AND external_id='snapshot'"
+        if not historical:sql+=" AND system_to IS NULL"
+        meta=c.execute(sql,(doc,key,receipt["raw_sha256"])).fetchone()
         count=receipt["rows"]
         sections=list(c.execute("SELECT id,locator,text FROM document_sections WHERE document_id=?",(doc,)))
         if not meta or type(count) is not int or count<=0 or len(sections)!=count or json.loads(meta[1])["rows"]!=count:
@@ -49,6 +52,14 @@ def verified_snapshot(c,key,receipt,doc):
     except (KeyError,TypeError,ValueError):
         return None
 
+def notice_calendar_values(row):
+    lower,upper=(date.fromisoformat(row[k]) for k in ("start","end"))
+    fiscal=row["original"]["計畫年度"]
+    if not re.fullmatch(r"[1-9][0-9]{0,2}",str(fiscal)) or upper<lower:
+        raise ValueError("unusable SME calendar")
+    return lower,upper,int(fiscal)
+
+
 def publication_calendar(c,run,snapshot,as_of,record):
     """Separate the official ROC plan year from the announcement calendar."""
     cut=date.fromisoformat(as_of).toordinal()
@@ -56,10 +67,8 @@ def publication_calendar(c,run,snapshot,as_of,record):
     states=Counter();year_relation=Counter()
     for row,ref in snapshot:
         try:
-            lower,upper=(date.fromisoformat(row[k]) for k in ("start","end"))
-            fiscal=row["original"]["計畫年度"]
-            if not re.fullmatch(r"[1-9][0-9]{0,2}",str(fiscal)) or upper<lower:raise ValueError("unusable SME calendar")
-            fiscal=int(fiscal)+1911
+            lower,upper,year_roc=notice_calendar_values(row)
+            fiscal=year_roc+1911
         except (ValueError,TypeError,KeyError):
             invalid+=1;continue
         start,end=lower.toordinal(),upper.toordinal()
@@ -125,3 +134,62 @@ def evaluate(c,run,report,latest,*,as_of=None):
     return {"publication_calendar":calendar,"status":"PARTIAL_Z3" if checks and all(x["matched"] for x in checks) else ("INVENTORY_ONLY" if not active else "FAILED"),
             "notices":stored,"active_notices":active,"checks":checks,"historical_notices":len(historical),"historical_checks":historical_checks,"historical_status":"DIAGNOSTIC_Z3" if historical_checks and all(x["matched"] for x in historical_checks) else "NO_MODEL","coverage_date":today,"scope":"SME agency only, published dates not proof of open tender or award",
             "missing":"actual open status, full tender terms, eligibility, award and delivery costs"}
+
+
+def lookup_notice(c,raw_sha,case,year_roc,as_of):
+    """Read a dated observation, not an active bidding or award determination."""
+    if not isinstance(raw_sha,str) or not re.fullmatch(r"[0-9a-f]{64}",raw_sha):
+        raise ValueError("explicit raw SHA256 required")
+    if not isinstance(case,str) or not case or case.strip()!=case or len(case)>80 or any(ord(ch)<32 for ch in case):
+        raise ValueError("exact official case identifier required")
+    if type(year_roc) is not int or not 1<=year_roc<=999:
+        raise ValueError("explicit ROC plan year required")
+    cut=date.fromisoformat(as_of)
+    scope="Listed announcement window and planned amount only; not verified open status, eligibility, live terms, award or payment"
+    key="procurement_sme"
+    docs={}
+    for doc,h,header in c.execute("""SELECT id,sha256,metadata FROM documents WHERE source_id=?
+        AND external_id='snapshot' AND raw_sha256=? ORDER BY fetched_at DESC,id""",(key,raw_sha)):
+        try:
+            meta=json.loads(header)
+            if meta.get("source_url")!=URL:continue
+            sections=verified_snapshot(c,key,{"raw_sha256":raw_sha,"rows":meta.get("rows")},doc,historical=True)
+            if sections is None:continue
+            # Pre-locator archives may be kept for ordinary daily checks, not
+            # reported as exact original-row observations.
+            values=[(sec,loc,json.loads(raw)) for sec,loc,raw in sections]
+            locs=[row.get("source_locator","") for _,_,row in values]
+            if (not all(isinstance(loc,str) and re.fullmatch(r"(?:root|data|Data|records|Records|result|Result)\[(?:0|[1-9][0-9]*)\]",loc) for loc in locs)
+                or len(set(locs))!=len(locs)):
+                continue
+            docs.setdefault(h,(doc,values))
+        except (TypeError,ValueError,AttributeError):
+            continue
+    if len(docs)!=1:return {"status":"SOURCE_UNAVAILABLE","scope":scope}
+    doc,rows=next(iter(docs.values()))
+    matches=[]
+    for sec,loc,row in rows:
+        if row.get("case")!=case:continue
+        try:
+            lower,upper,plan=notice_calendar_values(row)
+        except (KeyError,TypeError,ValueError):
+            return {"status":"UNVERIFIABLE_NOTICE","scope":scope}
+        if plan==year_roc:matches.append((sec,loc,row,lower,upper))
+    if not matches:return {"status":"NOT_FOUND","scope":scope}
+    if len(matches)!=1:return {"status":"AMBIGUOUS_CASE","scope":scope}
+    sec,loc,row,lower,upper=matches[0]
+    if cut<lower:return {"status":"BEFORE_ANNOUNCEMENT_WINDOW","scope":scope}
+    state="WITHIN_LISTED_DATES" if cut<=upper else "AFTER_LISTED_DATES"
+    lo,hi,asked,y=z3.Ints("sme_notice_start sme_notice_end sme_notice_query sme_plan_year")
+    listed=z3.Bool("within_listed_notice_dates")
+    solver=z3.Solver()
+    solver.add(lo==lower.toordinal(),hi==upper.toordinal(),asked==cut.toordinal(),y==year_roc+1911,
+               listed==z3.And(lo<=asked,asked<=hi))
+    if solver.check()!=z3.sat:return {"status":"UNVERIFIABLE_NOTICE","scope":scope}
+    solver.add(z3.Or(listed!=z3.BoolVal(cut<=upper),y!=year_roc+1911))
+    if solver.check()!=z3.unsat:return {"status":"UNVERIFIABLE_NOTICE","scope":scope}
+    return {"status":state,"case":case,"title":row["title"],"plan_year_roc":year_roc,
+            "plan_year_gregorian":year_roc+1911,"listed_start":str(lower),"listed_end":str(upper),
+            "planned_amount_twd":row["planned_amount_twd"],"as_of":cut.isoformat(),
+            "provenance":{"url":URL,"raw_sha256":raw_sha,"document_id":doc,"section_id":sec,"locator":loc,
+                          "original_json_location":row["source_locator"]},"scope":scope}

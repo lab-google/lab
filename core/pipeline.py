@@ -247,6 +247,7 @@ def index(c,key,raw,h):
             from core.official_finance import parse
             rows=parse(raw,include_terms=True)
         elif key=="procurement_sme":
+            if digest(raw)!=h:raise ValueError("SME raw snapshot identity mismatch")
             from core.official_procurement import rows_from
             rows=rows_from(decode_json(raw))
         elif key=="commodity_page":
