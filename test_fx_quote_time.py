@@ -65,3 +65,27 @@ class FXQuoteTimeTests(unittest.TestCase):
         raw=raw.replace("32.000","32.001")
         with self.assertRaisesRegex(ValueError,"conflicting duplicate quote"):
             quotes(meta,BeautifulSoup(raw,"html.parser"))
+
+    def test_bank_archive_checks_raw_digest_and_requires_exact_sqlite_rows(self):
+        from core.fx_quote_time import archive_quotes
+        from core.db import canonical
+        raw='<table><tr><td>美元(USD)</td><td>即期</td><td>31</td><td>32</td></tr></table>'.encode()
+        key="bank:s04"
+        meta={"id":"s04","source_time":"2026/12/16 00:43","layout":"separate","sha256":digest(raw),"url":"https://example.invalid"}
+        with tempfile.TemporaryDirectory() as d,connect(Path(d)/"fx.db") as c:
+            source(c,key,meta["url"],"bank")
+            legacy,_=document(c,key,"snapshot",{"raw_sha256":digest(raw),"parser":MARKER,"source_time":meta["source_time"]},digest(raw))
+            doc,rows=archive_quotes(c,key,meta,raw)
+            self.assertNotEqual(doc,legacy)
+            self.assertEqual(archive_quotes(c,key,meta,raw),(doc,rows))
+            with self.assertRaisesRegex(ValueError,"raw identity"):
+                archive_quotes(c,key,meta,raw+b" ")
+            sec,body=c.execute("SELECT id,text FROM document_sections WHERE document_id=?",(doc,)).fetchone()
+            c.execute("UPDATE document_sections SET text=? WHERE id=?",(canonical({"ask":"320"}),sec))
+            with self.assertRaisesRegex(ValueError,"archive rows"):
+                archive_quotes(c,key,meta,raw)
+            c.execute("UPDATE document_sections SET text=? WHERE id=?",(body,sec))
+            c.execute("UPDATE documents SET metadata='{}' WHERE id=?",(doc,))
+            with self.assertRaisesRegex(ValueError,"archive header"):
+                archive_quotes(c,key,meta,raw)
+            self.assertEqual(c.execute("SELECT COUNT(*) FROM evidence WHERE document_id=?",(doc,)).fetchone()[0],1)

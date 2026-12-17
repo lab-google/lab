@@ -160,7 +160,7 @@ def commodity(c,run,report):
 
 def bank(c,run):
     import lab
-    from core.fx_quote_time import MARKER,pair_candidates,quote_instant,quote_inventory,MAX_QUOTE_GAP_SECONDS
+    from core.fx_quote_time import archive_quotes,pair_candidates,quote_instant,quote_inventory,MAX_QUOTE_GAP_SECONDS
     from pathlib import Path
     lab.OUT=Path("out/bank")
     records=[];texts={};docs={};errors={}
@@ -170,26 +170,21 @@ def bank(c,run):
             sid=meta["id"];key="bank:"+sid
             source(c,key,meta["url"],"bank",meta["status"])
             if soup is None:errors[sid]=meta["status"];continue
-            raw=Path(meta["snapshot"]).read_bytes()
-            version=meta["sha256"] if meta["layout"]=="text" else {"raw_sha256":meta["sha256"],"parser":MARKER,"source_time":meta.get("source_time")}
-            doc,new=document(c,key,"snapshot",version,meta["sha256"],
-                {"source_url":meta["url"],"source_time":meta.get("source_time"),
-                 "time_parser":MARKER if meta["layout"]!="text" else None})
-            docs[sid]=doc
             try:
+                raw=Path(meta["snapshot"]).read_bytes()
                 if meta["layout"]=="text":
+                    doc,new=document(c,key,"snapshot",meta["sha256"],meta["sha256"],
+                                    {"source_url":meta["url"],"source_time":None,"time_parser":None})
                     text=lab.extract_text(meta,soup);texts[sid]=text
                     if new:section(c,doc,"normalized_text",text)
                 else:
-                    parsed=lab.quotes(meta,soup)
-                    if not parsed:raise ValueError("no quotes")
-                    for x in parsed:
-                        loc=x["currency"]+":"+x["kind"]
-                        if new:section(c,doc,loc,canonical(x))
-                        sec=c.execute("SELECT id FROM document_sections WHERE document_id=? AND locator=?",(doc,loc)).fetchone()
-                        x["evidence_id"]=evidence(c,doc,loc,canonical(x),sec[0] if sec else None)
+                    doc,parsed=archive_quotes(c,key,meta,raw)
                     records.extend(parsed)
-            except Exception as e:errors[sid]=type(e).__name__
+                docs[sid]=doc
+            except Exception as e:
+                errors[sid]=type(e).__name__
+                if meta["layout"]!="text":
+                    source(c,key,meta["url"],"bank","PARSE_FAILED")
     fx=lab.compare_rates(records);checks=[]
     for row in fx["results"]:
         a,b=row["buy"],row["sell"];d=F(b["bid"])-F(a["ask"])

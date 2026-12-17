@@ -44,6 +44,34 @@ def pair_candidates(rows):
             abs((tb-ta).total_seconds())<=MAX_QUOTE_GAP_SECONDS]
 
 
+def archive_quotes(c, key, meta, raw):
+    """Release solver inputs only when all stored rows match the verified HTML."""
+    from bs4 import BeautifulSoup
+    from lab import quotes
+    from core.db import canonical,digest,document,evidence,section
+    raw_hash=meta["sha256"]
+    if digest(raw)!=raw_hash or key!="bank:"+meta.get("id",""):
+        raise ValueError("bank quote raw identity mismatch")
+    rows=quotes(meta,BeautifulSoup(raw,"html.parser"))
+    if not rows:
+        raise ValueError("no quotes")
+    expected={r["currency"]+":"+r["kind"]:canonical(r) for r in rows}
+    fields={"source_url":meta["url"],"source_time":meta.get("source_time"),"time_parser":MARKER}
+    version=["bank_quote_sections_v1",raw_hash,fields,expected]
+    doc,new=document(c,key,"snapshot",version,raw_hash,fields)
+    if new:
+        for loc,body in expected.items():
+            section(c,doc,loc,body)
+    header=c.execute("SELECT raw_sha256,sha256,metadata FROM documents WHERE id=? AND system_to IS NULL",(doc,)).fetchone()
+    if header!=(raw_hash,digest(version),canonical(fields)):
+        raise ValueError("bank quote archive header mismatch")
+    stored=c.execute("SELECT id,locator,text FROM document_sections WHERE document_id=?",(doc,)).fetchall()
+    if len(stored)!=len(expected) or {loc:body for _,loc,body in stored}!=expected:
+        raise ValueError("bank quote archive rows mismatch")
+    ids={loc:evidence(c,doc,loc,body,sec) for sec,loc,body in stored}
+    return doc,[{**r,"evidence_id":ids[r["currency"]+":"+r["kind"]]} for r in rows]
+
+
 def quote_inventory(c,run,rows,record):
     """Keep verified single-source observations usable even when no pair qualifies."""
     import z3
