@@ -124,7 +124,7 @@ def failure_info(exc):
     if response is not None:out["http_status"]=response.status_code
     if isinstance(exc,ValueError):
         # Only parser errors with an explicitly known public-facing message.
-        if str(exc) in {"no quote date","no deposit rows","conflicting rates","invalid rate","unknown observation schema","insufficient text","unknown law schema","official law snapshot coverage dropped sharply","official law article coverage dropped sharply","invalid article list","unexpected archive","invalid gazette XML","unknown gazette schema","unknown local ordinance inventory","unknown Taoyuan gazette PDF","historical gazette checksum mismatch","unverified VAT order"}:
+        if str(exc) in {"no quote date","no deposit rows","conflicting rates","invalid rate","unknown observation schema","insufficient text","unknown law schema","official law snapshot coverage dropped sharply","official law article coverage dropped sharply","invalid article list","invalid law abandonment note","unexpected archive","invalid gazette XML","unknown gazette schema","unknown local ordinance inventory","unknown Taoyuan gazette PDF","historical gazette checksum mismatch","unverified VAT order"}:
             out["parser_reason"]=str(exc)
     return out
 
@@ -137,6 +137,7 @@ def decode_json(raw):
     return json.loads(raw.decode("utf-8-sig"))
 
 def laws(c,kind,raw,h):
+    from core.corpus_reconciliation import source_listing_status
     obj=decode_json(raw);rows=obj if isinstance(obj,list) else obj.get("Laws",obj.get("laws",[]))
     if not isinstance(rows,list) or not rows:raise ValueError("unknown law schema")
     # The API returns a complete catalogue, not a page. A syntactically valid
@@ -163,6 +164,7 @@ def laws(c,kind,raw,h):
         LEFT JOIN law_articles a ON a.document_id=d.id
         WHERE l.kind=? AND l.status='LISTED' GROUP BY l.id,d.id
         """,(kind,))}
+    listing={lid:source_listing_status(law) for lid,law in identities.items()}
     for lid,law in identities.items():
         arr=law.get("LawArticles")
         if arr is None:arr=[]
@@ -173,14 +175,14 @@ def laws(c,kind,raw,h):
         n=sum(bool((item.get("ArticleContent") or "").strip()) for item in arr)
         old_date,old_n=previous_articles.get(lid,(None,0))
         new_date=law.get("LawModifiedDate")
-        if not law.get("LawAbandonNote") and old_n and (
+        if listing[lid]=="LISTED" and old_n and (
             n==0 or (old_date and old_date==new_date and old_n>=10 and 10*n<9*old_n)):
             raise ValueError("official law article coverage dropped sharply")
     articles=changed=empty=0
     for id,law in identities.items():
         name=law.get("LawName");url=law.get("LawURL")
         doc,new=document(c,kind,id,law,h,{"law_name":name,"source_url":url,"source_modified":law.get("LawModifiedDate")})
-        status="REPEALED_OR_UNKNOWN" if law.get("LawAbandonNote") else "LISTED"
+        status=listing[id]
         c.execute("INSERT INTO laws VALUES(?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,url=excluded.url,latest_document_id=excluded.latest_document_id,last_seen=excluded.last_seen,status=excluded.status",(id,kind,name,url or URLS[kind],doc,now(),status))
         arr=law.get("LawArticles") or []
         if not isinstance(arr,list):raise ValueError("invalid article list")

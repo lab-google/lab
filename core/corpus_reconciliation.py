@@ -19,6 +19,14 @@ CREATE TABLE IF NOT EXISTS corpus_reconciliation_issues(
  run_id TEXT NOT NULL,kind TEXT NOT NULL,object_id TEXT NOT NULL,reason TEXT NOT NULL,
  PRIMARY KEY(run_id,kind,object_id,reason));
 """
+def source_listing_status(row):
+    """Only a nonblank textual official note changes source listing status."""
+    note=row.get("LawAbandonNote")
+    if note is not None and not isinstance(note,str):
+        raise ValueError("invalid law abandonment note")
+    return "REPEALED_OR_UNKNOWN" if note and note.strip() else "LISTED"
+
+
 def source_rows(raw):
     if raw.startswith(b"PK"):
         with zipfile.ZipFile(io.BytesIO(raw)) as z:
@@ -71,7 +79,7 @@ def reconcile(c,run,kind,raw,expected_sha):
             issue(lid,"law_identity_mismatch");ok=False
         if h!=digest(r) or closed is not None:
             issue(lid,"document_version_mismatch");ok=False
-        expected_status="REPEALED_OR_UNKNOWN" if r.get("LawAbandonNote") else "LISTED"
+        expected_status=source_listing_status(r)
         if status!=expected_status:
             issue(lid,"listing_status_mismatch");ok=False
         owns_document=source==kind and identity==lid

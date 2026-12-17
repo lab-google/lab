@@ -56,3 +56,21 @@ class LawSnapshotCoverage(unittest.TestCase):
             self.assertEqual(self.c.execute("SELECT * FROM documents ORDER BY id").fetchall(),before)
         revised={**original,"LawModifiedDate":"20261215","LawArticles":original["LawArticles"][:8]}
         self.assertEqual(self.load("law",[revised,other])["articles"],9)
+
+    def test_only_explicit_text_note_bypasses_missing_body_guard(self):
+        from core.corpus_reconciliation import reconcile
+        original=row(1)
+        whitespace={**original,"LawAbandonNote":" \t\n\u3000"}
+        absent={**row(2),"LawAbandonNote":None}
+        explicit={**row(3),"LawAbandonNote":" 廢止 "}
+        self.load("law",[whitespace,absent,explicit])
+        self.assertEqual(self.c.execute("SELECT status,count(*) FROM laws GROUP BY status").fetchall(),
+                         [("LISTED",2),("REPEALED_OR_UNKNOWN",1)])
+        raw=encode([whitespace,absent,explicit])
+        self.assertEqual(reconcile(self.c,"whitespace","law",raw,digest(raw))["status"],"MATCH")
+        before=self.c.execute("SELECT * FROM documents").fetchall()
+        with self.assertRaisesRegex(ValueError,"article coverage dropped"):
+            self.load("law",[absent,explicit,{**whitespace,"LawArticles":[]}])
+        with self.assertRaisesRegex(ValueError,"invalid law abandonment note"):
+            self.load("law",[absent,explicit,{**whitespace,"LawAbandonNote":{"notice":"unknown"}}])
+        self.assertEqual(self.c.execute("SELECT * FROM documents").fetchall(),before)

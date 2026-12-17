@@ -39,7 +39,7 @@ def replay(raw, kind, expected_sha256):
             return (row.findtext(name) or "").strip()
         rows.append({
             "LawPCode": code, "LawName": field("法規名稱"), "LawURL": field("法規網址"),
-            "LawModifiedDate": field("最新異動日期"), "LawAbandonNote": field("廢止註記"),
+            "LawModifiedDate": field("最新異動日期"), "LawAbandonNote": row.findtext("廢止註記"),
             "LawArticles": [{"ArticleNo": (a.findtext("條號") or "").strip(),
                              "ArticleContent": a.findtext("條文內容") or ""}
                             for a in row.findall("法規內容/條文")
