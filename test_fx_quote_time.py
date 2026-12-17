@@ -23,6 +23,13 @@ class FXQuoteTimeTests(unittest.TestCase):
         for suffix in (":9", ":999", "0", ".123", " 更新 掛牌時間：資料缺漏",
                        " 掛牌時間：2026/02/30 09:00"):
             self.assertIsNone(explicit_quote_time("s01",base+suffix),suffix)
+    def test_offset_bearing_timestamp_is_not_mislabeled_taipei_local(self):
+        base="更新時間：2026/12/15 09:00"
+        for suffix in ("Z", "z", "+00:00", " +09:00", " UTC", " (GMT+0)", " UTC+08:00"):
+            with self.subTest(suffix=suffix):
+                self.assertIsNone(explicit_quote_time("s03",base+suffix))
+        self.assertEqual(explicit_quote_time("s03",base+" 匯率資訊"),"2026/12/15 09:00")
+
     def test_stale_different_day_and_missing_are_not_paired(self):
         a=row("a","2026/12/16 00:01")
         for stamp in (None,"2026/12/15 23:59","2026/12/16 00:11:01","invalid"):

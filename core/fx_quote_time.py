@@ -5,8 +5,8 @@ from zoneinfo import ZoneInfo
 
 TAIPEI=ZoneInfo("Asia/Taipei")
 MAX_QUOTE_GAP_SECONDS=600
-MARKER="fx_quote_time_v3"
-ARCHIVE="bank_quote_sections_v3"
+MARKER="fx_quote_time_v4"
+ARCHIVE="bank_quote_sections_v4"
 STAMP=r"(20\d{2})[/.-](\d{1,2})[/.-](\d{1,2})\s+(\d{1,2}):(\d{2})(?::(\d{2}))?"
 LABELS={"s01":r"牌價最新掛牌時間|掛牌時間","s02":r"牌告(?:匯率)?時間|更新時間",
         "s03":r"更新時間","s04":r"牌告(?:匯率)?時間|更新時間"}
@@ -25,8 +25,14 @@ def explicit_quote_time(source,text):
     labels=list(re.finditer(r"(?:"+label+r")\s*[：:]\s*",text))
     valid={}
     for found in labels:
-        stamp=re.match(STAMP+r"(?![\d:./-])",text[found.end():])
+        tail=text[found.end():]
+        stamp=re.match(STAMP+r"(?![\d:./-])",tail)
         if not stamp:return None
+        # These adapters only establish printed Taipei-local times. Do not
+        # strip an explicit zone and silently reinterpret the wall clock.
+        suffix=tail[stamp.end():]
+        if re.match(r"\s*(?:[（(]\s*)?(?:Z\b|UTC\b|GMT\b|[+−-]\s*[0-9])",suffix,re.I):
+            return None
         instant=quote_instant(stamp[0])
         if instant is None:return None
         valid[instant]=stamp[0]
