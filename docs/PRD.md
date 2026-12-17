@@ -1034,3 +1034,7 @@ HTTP 回應開始後若傳輸提早中斷，不把局部位元組留給入庫，
 期交所封存逐筆查詢：`python -m core.query --db lab.sqlite taifex-schedule-observation --schedule fees --snapshot SHA256 --contract TX` 查官網封存的費率組成；`--schedule margin --contract 臺股期貨 --report-date 2026-12-14` 查指定報表日期的保證金列（同樣須指定原始雜湊）。不允許給未載日期的費率表填入推測日期，也不會把選擇權 A/B/C 參數視為帳戶應繳金額。兩份官方封存共 77 列重播，CLI 逐欄核對費率、期貨保證金與選擇權參數三個案例，72 個既有模型重載；不是券商費用、目前報價或損益驗收。
 
 農產交易封存的指定市場加權核對：`python -m core.query --db lab.sqlite agri-weighted-observation --snapshot SHA256 --date 2026-12-15 --crop A1 --market 109`。限同一交易日、作物代號與市場代號，按來源總金額／總公斤數加權，附每筆原始位置。同組若有重複溯源、空識別或無效金額／重量即拒算，不用部分資料冒充完整。官方封存 1,890 列、1,876 筆進既有模型；三組 CLI 結果與逐列手算式核對一致，106 個模型重載。不是市場全部成交量或目前售價。
+
+### 住宅家電汰舊換新：兩份能源署資料的單項公告界限
+
+能源署[作業公告](https://www.moeaea.gov.tw/ECW/populace/Law/Content.aspx?menu_id=21985)與[補助資訊](https://save3000.moeaea.gov.tw/subsidy02/tips/list.aspx)的購買及申請期間須逐一吻合；缺少財政部資料時，不再讓兩份能源署可核對的條款一起被丟棄，也不把未驗證的退稅加上去。Z3 驗證表列日期區間與單台公告上限。保留經費可能用罄及個別資格等未知，不代表可申請、已核准或可獲利，不計正式領域驗收。

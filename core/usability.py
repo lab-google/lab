@@ -173,6 +173,7 @@ def bank(c,run):
             try:
                 raw=Path(meta["snapshot"]).read_bytes()
                 if meta["layout"]=="text":
+                    if digest(raw)!=meta["sha256"]:raise ValueError("text snapshot bytes changed")
                     doc,new=document(c,key,"snapshot",meta["sha256"],meta["sha256"],
                                     {"source_url":meta["url"],"source_time":None,"time_parser":None})
                     text=lab.extract_text(meta,soup);texts[sid]=text
@@ -268,6 +269,10 @@ def bank(c,run):
             s=z3.Solver();s.add(total==z3.If(x,a,0)+z3.If(y,b,0),total>a+b)
             z=record(c,run,"government_benefits","combined_upper_bound",s,"UNSAT",evs,"genuine eligible purchase cost-reduction upper bound; no cash profit")
             benefits={"status":"PARTIAL_Z3" if z["matched"] else "FAILED","checks":[z],"missing":"actual purchase price, eligibility, available program budget and payment"}
+    if not benefits.get("checks"):
+        from core.benefit_bounds import subsidy_window
+        fallback=subsidy_window(c,run,texts,docs,record,today)
+        if fallback["status"]!="SOURCE_UNAVAILABLE":benefits=fallback
     from core.domain_actions import fx_actions
     fx_ids=fx_actions(c,records)
     return {"fx_action_ids":fx_ids,"government_benefits":benefits,"fx":{"status":"DIAGNOSTIC_Z3" if checks and joint and all(x["matched"] for x in checks+joint) else "INVENTORY_ONLY" if records and not fx["comparisons"] else "FAILED",
