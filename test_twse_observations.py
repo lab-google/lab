@@ -121,3 +121,32 @@ class TWSERunReceiptTest(unittest.TestCase):
                 return {**record(*args),"matched":False}
             failed=evaluate(c,"movement-failed",observed,failed_record,latest,**options)
             self.assertEqual((failed["status"],failed["price_movement"]),("FAILED",[]))
+
+    def test_tampered_price_with_same_locator_and_company_receipt_are_rejected(self):
+        from core.twse_observations import source_document
+        with tempfile.TemporaryDirectory() as d, connect(Path(d)/"stock.sqlite") as c:
+            data=TWSEObservationTests()
+            st=data.put(c,"stock",[ROW]);co=data.put(c,"stock_company",[COMPANY])
+            self.assertEqual(source_document(c,st),st["document_id"])
+            self.assertEqual(source_document(c,co,"stock_company"),co["document_id"])
+            self.assertIsNone(source_document(c,{**st,"document_id":co["document_id"]}))
+            c.execute("UPDATE document_sections SET text=? WHERE document_id=? AND locator='0'",
+                      (canonical({**ROW,"ClosingPrice":"10.01"}),st["document_id"]))
+            self.assertIsNone(source_document(c,st))
+            self.assertEqual(evaluate(c,"tampered",st,record,latest)["status"],"FAILED")
+
+    def test_cross_source_uses_original_company_receipt_but_not_older_market_day(self):
+        with tempfile.TemporaryDirectory() as d, connect(Path(d)/"stock.sqlite") as c:
+            data=TWSEObservationTests()
+            st=data.put(c,"stock",[ROW]);co=data.put(c,"stock_company",[COMPANY])
+            data.put(c,"stock_company",[dict(COMPANY,出表日期="1151215")])
+            source(c,"test-tax","https://example.invalid/tax","fixture")
+            doc,_=document(c,"test-tax","snapshot","hypothetical","synthetic")
+            sec=section(c,doc,"test","sample")
+            ev=evidence(c,doc,"test","sample",sec)
+            with patch("core.cross_source.tax_rule",return_value={"rate":Fraction(3,1000),"evidence":ev}),patch("core.twse_observations.current_day",return_value=date(2026,12,15)):
+                out=stock_tax(c,"old-receipt",{"stock":st,"stock_company":co},record,latest)
+                self.assertEqual(out["exact_company_market_joins"],1)
+                stale=data.put(c,"stock",[ROW,dict(ROW,Date="1151215",TradeVolume="0")])
+                out=stock_tax(c,"no-fallback",{"stock":stale,"stock_company":co},record,latest)
+                self.assertEqual((out["status"],out["trading_date"]),("FAILED","2026-12-15"))

@@ -10,12 +10,15 @@ def stock_tax(c,run,report,record,latest):
     tax=tax_rule(c)
     if not tax or any(report.get(k,{}).get("status")!="OBSERVED" for k in ("stock","stock_company")):
         return {"status":"FAILED","missing":"fresh tax text, company directory and market rows"}
-    company_doc=latest(c,"stock_company");stocks=latest(c,"stock")
-    from core.twse_observations import company,quote,read,current_day
+    from core.twse_observations import company,quote,read,current_day,source_document,latest_observed_trade_day
+    company_doc=source_document(c,report["stock_company"],"stock_company")
+    stocks=source_document(c,report["stock"])
+    if company_doc is None or stocks is None:
+        return {"status":"FAILED","missing":"verified TWSE market and company snapshot receipts"}
     cutoff=current_day()
     directory,directory_rejected=read(c,company_doc,company,("directory_date","code"),cutoff,"directory_date")
     prices,price_rejected=read(c,stocks,quote,("trading_date","code"),cutoff,"trading_date")
-    day=max((r[0]["trading_date"] for r in prices),default=None)
+    day=latest_observed_trade_day(c,stocks,cutoff)
     members={r[0]["code"]:r[1:] for r in directory if r[0]["directory_date"]==day}
     values=[]
     for row,sec,loc,raw in prices:

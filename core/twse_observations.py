@@ -5,7 +5,7 @@ from fractions import Fraction as F
 from zoneinfo import ZoneInfo
 import json,re
 import z3
-from core.db import evidence
+from core.db import digest,evidence
 from core.ir import q
 from core.official_finance import date_value
 
@@ -68,23 +68,33 @@ def latest_observed_trade_day(c,doc,as_of):
     return max(days,default=None)
 
 
-def source_document(c, receipt):
-    """Find the exact archived TWSE snapshot, never the most recent substitute."""
-    if not isinstance(receipt, dict) or receipt.get("status")!="OBSERVED":
+def archive_payload(key,raw_hash,rows):
+    return ["twse_rows_v1",key,raw_hash,rows]
+
+
+def source_document(c, receipt, key="stock"):
+    """Retain this run's exact, complete TWSE archive and section values."""
+    if key not in ("stock","stock_company") or not isinstance(receipt,dict) or receipt.get("status")!="OBSERVED":
         return None
-    raw=receipt.get("raw_sha256"); count=receipt.get("rows")
-    if not isinstance(raw,str) or not re.fullmatch(r"[0-9a-f]{64}",raw) or type(count) is not int or not 1<=count<=10000:
+    raw=receipt.get("raw_sha256");count=receipt.get("rows");expected=receipt.get("document_id")
+    if (not isinstance(raw,str) or not re.fullmatch(r"[0-9a-f]{64}",raw) or type(count) is not int or
+            not 1<=count<=10000 or not isinstance(expected,str)):
         return None
-    docs=c.execute("SELECT id,metadata FROM documents WHERE source_id='stock' AND external_id='snapshot' AND raw_sha256=?",(raw,)).fetchall()
-    if len(docs)!=1:return None
-    doc,meta=docs[0]
+    row=c.execute("SELECT id,sha256,metadata FROM documents WHERE source_id=? AND external_id='snapshot' AND raw_sha256=? AND id=?",
+                  (key,raw,expected)).fetchone()
+    if row is None:return None
+    doc,version,metadata=row
     try:
-        declared=json.loads(meta).get("rows")
+        declared=json.loads(metadata).get("rows")
         if type(declared) is not int or declared!=count:return None
-    except (ValueError,AttributeError,TypeError):
+        sections=c.execute("SELECT locator,text FROM document_sections WHERE document_id=? LIMIT ?",(doc,count+1)).fetchall()
+        if len(sections)!=count:return None
+        by_position=dict(sections)
+        rows=[json.loads(by_position[str(i)]) for i in range(count)]
+        if digest(archive_payload(key,raw,rows))!=version:return None
+    except (ValueError,AttributeError,TypeError,KeyError):
         return None
-    locs=[r[0] for r in c.execute("SELECT locator FROM document_sections WHERE document_id=?",(doc,))]
-    return doc if len(locs)==count and set(locs)=={str(i) for i in range(count)} else None
+    return doc
 
 def current_day():
     return datetime.now(ZoneInfo("Asia/Taipei")).date()
