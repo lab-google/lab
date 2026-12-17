@@ -10,6 +10,7 @@ KEY="invoice_draw"
 URL="https://invoice.etax.nat.gov.tw/index.html"
 TIERS=("特別獎","特獎","頭獎","二獎","三獎","四獎","五獎","六獎")
 DIGITS=(8,8,8,7,6,5,4,3)
+DRAW_ARCHIVE_VERSION=2
 
 def compact(text):
     return re.sub(r"\s+","",text)
@@ -81,11 +82,49 @@ def parse(raw):
 def store(c,raw,h):
     if digest(raw)!=h:raise ValueError("invoice archive digest mismatch")
     obj=parse(raw)
-    doc,new=document(c,KEY,"draw",h,h,{"source_url":URL,"period":obj["period"]})
+    doc,new=document(c,KEY,"draw",archive_payload(h,obj),h,{"source_url":URL,"period":obj["period"]})
     if new:
         for row in obj["tiers"]:section(c,doc,row["locator"],canonical(row))
         section(c,doc,obj["calendar_locator"],canonical({k:obj[k] for k in ("period","claim_start","claim_end")}))
     return {"status":"OBSERVED","period":obj["period"],"rows":len(obj["tiers"]),"raw_sha256":h,"document_id":doc}
+
+def archive_payload(raw_sha, obj):
+    return [DRAW_ARCHIVE_VERSION, raw_sha, obj]
+
+
+def load_draw(c, doc, raw_hash, archive_hash, period):
+    tiers, calendar, sections = {}, None, []
+    try:
+        for sec, loc, body in c.execute(
+            "SELECT id,locator,text FROM document_sections WHERE document_id=?", (doc,)
+        ):
+            obj=json.loads(body)
+            if not isinstance(obj,dict) or canonical(obj)!=body:
+                return None
+            if re.fullmatch(r"table:[0-9]+:redemption",loc):
+                if calendar is not None or set(obj)!={"period","claim_start","claim_end"}:
+                    return None
+                calendar=(loc,obj)
+            else:
+                tier=obj.get("tier")
+                if tier not in TIERS or tier in tiers or obj.get("locator")!=loc:
+                    return None
+                if not re.fullmatch(r"table:[0-9]+:row:[0-9]+",loc):
+                    return None
+                tiers[tier]=obj
+            sections.append((sec,loc,body))
+        if calendar is None or set(tiers)!=set(TIERS):
+            return None
+        loc, cal=calendar
+        if cal["period"]!=period:
+            return None
+        archived={**cal,"calendar_locator":loc,"tiers":[tiers[t] for t in TIERS]}
+        if digest(archive_payload(raw_hash,archived))!=archive_hash:
+            return None
+        return archived,sections
+    except (TypeError,ValueError):
+        return None
+
 
 def draw_model(rows):
     n=z3.Int("invoice_number")
@@ -103,19 +142,17 @@ def draw_model(rows):
 def evaluate(c,run,report,record,as_of=None):
     receipt=report.get(KEY,{})
     if receipt.get("status")!="OBSERVED":return {"status":"SOURCE_UNAVAILABLE","checks":[]}
-    row=c.execute("""SELECT id FROM documents WHERE id=? AND source_id=? AND
+    row=c.execute("""SELECT id,sha256 FROM documents WHERE id=? AND source_id=? AND
         external_id='draw' AND raw_sha256=?""",
         (receipt.get("document_id"),KEY,receipt.get("raw_sha256"))).fetchone()
     if not row:return {"status":"SOURCE_UNAVAILABLE","checks":[]}
-    doc=row[0]
-    rows=[];calendar=None;refs=[]
-    for sec,loc,raw in c.execute("SELECT id,locator,text FROM document_sections WHERE document_id=?",(doc,)):
-        obj=json.loads(raw)
-        ev=evidence(c,doc,loc,raw,sec);refs.append(ev)
-        if loc.endswith(":redemption"):calendar=obj
-        else:rows.append(obj)
-    if not calendar or calendar.get("period")!=receipt.get("period") or len(rows)!=len(TIERS) or {r["tier"] for r in rows}!=set(TIERS):return {"status":"FAILED","checks":[]}
-    rows.sort(key=lambda r:TIERS.index(r["tier"]))
+    doc,archive_hash=row
+    loaded=load_draw(c,doc,receipt.get("raw_sha256"),archive_hash,receipt.get("period"))
+    if loaded is None:return {"status":"SOURCE_INCOMPLETE","checks":[]}
+    archived,sections=loaded
+    calendar={k:archived[k] for k in ("period","claim_start","claim_end")}
+    rows=archived["tiers"]
+    refs=[evidence(c,doc,loc,raw,sec) for sec,loc,raw in sections]
     start,end=(date.fromisoformat(calendar[k]) for k in ("claim_start","claim_end"))
     cut=date.fromisoformat(as_of) if as_of else datetime.now(ZoneInfo("Asia/Taipei")).date()
     n,conditions,expr=draw_model(rows)
@@ -146,27 +183,20 @@ def check_number(c,period,number,as_of=None):
     if not isinstance(number,str) or not re.fullmatch(r"[0-9]{8}",number):
         raise ValueError("invoice number must contain exactly eight ASCII digits")
     cut=date.fromisoformat(as_of) if as_of else datetime.now(ZoneInfo("Asia/Taipei")).date()
-    doc=c.execute("""SELECT d.id,d.raw_sha256,d.fetched_at
+    doc=c.execute("""SELECT d.id,d.raw_sha256,d.fetched_at,d.sha256
         FROM documents d JOIN sources s ON s.id=d.source_id
         WHERE d.source_id=? AND d.external_id='draw' AND s.status='FETCHED'
           AND d.system_to IS NULL AND json_extract(d.metadata,'$.period')=?""",(KEY,period)).fetchall()
     if len(doc)!=1:
         return {"status":"DRAW_UNAVAILABLE","period":period}
-    doc_id,raw_hash,fetched_at=doc[0]
-    values={};calendar=[]
-    for loc,body in c.execute("SELECT locator,text FROM document_sections WHERE document_id=?",(doc_id,)):
-        obj=json.loads(body)
-        if loc.endswith(":redemption"):
-            calendar.append((loc,obj))
-        else:
-            tier=obj.get("tier")
-            if tier in values:return {"status":"DRAW_UNAVAILABLE","period":period}
-            values[tier]=obj
-    if set(values)!=set(TIERS) or len(calendar)!=1 or calendar[0][1].get("period")!=period:
+    doc_id,raw_hash,fetched_at,archive_hash=doc[0]
+    loaded=load_draw(c,doc_id,raw_hash,archive_hash,period)
+    if loaded is None:
         return {"status":"DRAW_UNAVAILABLE","period":period}
-    loc,cal=calendar[0]
+    archived,_=loaded
+    loc,ordered=archived["calendar_locator"],archived["tiers"]
+    cal={k:archived[k] for k in ("period","claim_start","claim_end")}
     start,end=(date.fromisoformat(cal[k]) for k in ("claim_start","claim_end"))
-    ordered=[values[k] for k in TIERS]
     n,conditions,face=draw_model(ordered)
     s=z3.Solver();s.set(timeout=1500);s.add(n==int(number))
     if s.check()!=z3.sat:

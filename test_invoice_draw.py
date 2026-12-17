@@ -82,3 +82,33 @@ class InvoiceDrawTests(unittest.TestCase):
             out=evaluate(c,"old",{KEY:original},record,"2026-12-06")
             self.assertEqual(out["status"],"DIAGNOSTIC_Z3")
             self.assertTrue(all(x["matched"] for x in out["checks"]))
+
+    def test_number_and_solver_reject_modified_or_unbound_archived_sections(self):
+        import json
+        from core.db import canonical
+        from core.invoice_draw import check_number
+        raw=fixture()
+        with tempfile.TemporaryDirectory() as tmp, connect(Path(tmp)/"test.sqlite") as c:
+            source(c,KEY,URL,KEY)
+            receipt=store(c,raw,digest(raw))
+            doc=receipt["document_id"]
+            rows=c.execute("SELECT id,locator,text FROM document_sections WHERE document_id=?",(doc,)).fetchall()
+            for sec,loc,body in rows:
+                obj=json.loads(body)
+                if loc.endswith(":redemption"):
+                    obj["claim_end"]="2027-12-31"
+                else:
+                    obj["amount_twd"]+=100
+                with self.subTest(locator=loc):
+                    c.execute("UPDATE document_sections SET text=? WHERE id=?",(canonical(obj),sec))
+                    self.assertEqual(check_number(c,"2026-09/10","00000001")["status"],"DRAW_UNAVAILABLE")
+                    self.assertEqual(evaluate(c,"changed",{KEY:receipt},record)["status"],"SOURCE_INCOMPLETE")
+                    self.assertEqual(c.execute("SELECT COUNT(*) FROM solver_results").fetchone()[0],0)
+                    c.execute("UPDATE document_sections SET text=? WHERE id=?",(body,sec))
+            self.assertEqual(check_number(c,"2026-09/10","00000001")["face_value_twd"],200000)
+            c.execute("UPDATE documents SET sha256=? WHERE id=?",(digest(digest(raw)),doc))
+            self.assertEqual(check_number(c,"2026-09/10","00000001")["status"],"DRAW_UNAVAILABLE")
+            self.assertEqual(evaluate(c,"legacy",{KEY:receipt},record)["status"],"SOURCE_INCOMPLETE")
+            refreshed=store(c,raw,digest(raw))
+            self.assertNotEqual(refreshed["document_id"],doc)
+            self.assertEqual(check_number(c,"2026-09/10","00000001")["status"],"MATCH")
