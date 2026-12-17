@@ -1011,3 +1011,6 @@ HTTP 回應開始後若傳輸提早中斷，不把局部位元組留給入庫，
 
 ### 期交所行情與代號表須能驗證完整封存
 期貨與選擇權日行情及股價指數商品代號表把原始檔雜湊、整份列資料及原始順序綁定。每日收據需指向同一官方來源的最新資料文件，再核對逐列內容，才可用於 OHLC、同契約買賣權或同日保證金模型。只改一列價格或代號、即使列數沒變，也整份拒絕；既有檔案可按原始來源重索引，舊歷史不搬移。
+
+### 桃園公報條文：發文日與出刊日分開
+`python -m core.query --db state/lab.sqlite taoyuan-article-observation --inventory-snapshot SHA256 --issue-snapshot SHA256 --article 15 --as-of YYYY-MM-DD` 僅查指定清冊及 113 年第 9 期正式公報的第 15、47 條。條文的發文日是 2024-04-18；[市府下載清單](https://gazette.tycg.gov.tw/TYBulletin/Home/BulletinDownload?page=13) 對應[公報第 507 筆](https://gazette.tycg.gov.tw/TYBulletin/Home/ViewMain/507)與 PDF 的出刊日是 2024-05-14。出刊日前不出示，兩份原檔版本與每一段須完整可核對。日期不推定法律生效或期限開始；Z3 只核對兩條明示的期間數字與分組。

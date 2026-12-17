@@ -66,3 +66,28 @@ class LocalOrdinanceTest(unittest.TestCase):
                     inventory((header + row + tail).encode(), ORD)
         good = inventory((header + row + "5,113.04.19,條文乙,自治條例\n").encode(), ORD)
         self.assertEqual([loc for loc, _ in good], ["csv-row:2", "csv-row:3"])
+
+    def test_rewritten_header_cannot_rebind_rewritten_rows_to_raw_snapshot(self):
+        import json
+        from core.db import canonical,connect,digest,source
+        from core.local_ordinance import URLS,store,verified_sections
+        raw="序,日期,標題,法規類別\n1,113.04.18,桃園市建築管理自治條例,自治條例\n".encode()
+        with connect(":memory:") as c:
+            source(c,ORD,URLS[ORD],ORD)
+            rec=store(c,ORD,raw,digest(raw))
+            did=rec["document_id"]
+            loc,text=c.execute("SELECT locator,text FROM document_sections").fetchone()
+            edited=canonical(dict(json.loads(text),標題="非原始列"))
+            header=json.loads(c.execute("SELECT metadata FROM documents WHERE id=?",(did,)).fetchone()[0])
+            header["section_digest"]=digest([(loc,edited)])
+            c.execute("UPDATE document_sections SET text=?",(edited,))
+            c.execute("UPDATE documents SET metadata=? WHERE id=?",(canonical(header),did))
+            self.assertEqual(verified_sections(c,ORD,did,digest(raw)),[])
+
+    def test_signed_date_not_confused_with_archive_publication(self):
+        from core.db import connect
+        from core.local_ordinance import ISSUE_SHA,article_lookup
+        with connect(":memory:") as c:
+            self.assertEqual(article_lookup(c,"0"*64,ISSUE_SHA,15,"2024-05-13")["status"],"BEFORE_PUBLICATION")
+            self.assertEqual(article_lookup(c,"0"*64,ISSUE_SHA,15,"2024-05-14")["status"],"SOURCE_UNAVAILABLE")
+            self.assertEqual(article_lookup(c,"0"*64,"1"*64,15,"2024-05-13")["status"],"SOURCE_UNAVAILABLE")
