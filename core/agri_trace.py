@@ -99,6 +99,59 @@ def lookup(c,snapshot,day,crop,market,trace):
             "scope":SCOPE}
 
 
+def lookup_weighted_group(c,snapshot,day,crop,market):
+    """Verify the aggregate of one archived day/crop/market without writing SQLite."""
+    if not isinstance(snapshot,str) or not re.fullmatch(r"[0-9a-f]{64}",snapshot):
+        raise ValueError("snapshot must be a SHA-256")
+    if not isinstance(day,str) or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}",day):
+        raise ValueError("date must be YYYY-MM-DD")
+    requested=date.fromisoformat(day)
+    if any(not isinstance(v,str) or not v or v.strip()!=v or len(v)>32 for v in (crop,market)):
+        raise ValueError("exact crop and market codes are required")
+    docs=c.execute("""SELECT id,fetched_at FROM documents WHERE source_id=?
+                       AND external_id='snapshot' AND raw_sha256=? ORDER BY fetched_at DESC,id""",(KEY,snapshot)).fetchall()
+    if not docs:return {"status":"SNAPSHOT_UNAVAILABLE"}
+    try:
+        first=min(datetime.fromisoformat(stamp) for _,stamp in docs)
+        if first.utcoffset() is None:raise ValueError("missing source timestamp offset")
+    except (TypeError,ValueError):return {"status":"SNAPSHOT_UNAVAILABLE"}
+    if requested>first.astimezone(ZoneInfo("Asia/Taipei")).date():
+        return {"status":"NO_OBSERVATION"}
+    doc=docs[0][0]
+    rows=verified_rows(c,doc,snapshot)
+    if rows is None:return {"status":"SNAPSHOT_UNAVAILABLE"}
+    amounts=[];weights=[];refs=[];traces=set()
+    for (loc,sec,_),row in rows:
+        if not isinstance(row,dict) or row.get(FIELDS[0])!=day:continue
+        ccode,mcode=(row.get(key) for key in FIELDS[1:3])
+        if not isinstance(ccode,str) or not isinstance(mcode,str) or (ccode.strip(),mcode.strip())!=(crop,market):
+            continue
+        try:
+            trace=identity(row)[-1]
+            if trace=="休市" or trace in traces:raise ValueError("closed or duplicate trace")
+            amount,kg=(numeric(row.get(key)) for key in FIELDS[4:6])
+            if not amount or not kg:raise ValueError("nonpositive amount or weight")
+        except (TypeError,ValueError):return {"status":"UNVERIFIABLE_GROUP"}
+        traces.add(trace)
+        amounts.append(amount);weights.append(kg)
+        refs.append({"section_id":sec,"original_position":int(loc)})
+    if not refs:return {"status":"NO_OBSERVATION"}
+    total,kg=sum(amounts),sum(weights)
+    ratio=total/kg
+    total_z,weight_z,rate_z=z3.Reals("reported_amount_sum reported_weight_sum archived_weighted_rate")
+    proof=z3.Solver();proof.set(timeout=5000)
+    proof.add(total_z==z3.Sum(*[q(v) for v in amounts]),weight_z==z3.Sum(*[q(v) for v in weights]),
+              weight_z>0,rate_z*q(kg)==total_z)
+    asserted=z3.And(total_z==q(total),weight_z==q(kg),rate_z==q(ratio))
+    if proof.check(asserted)!=z3.sat or proof.check(z3.Not(asserted))!=z3.unsat:
+        return {"status":"UNVERIFIABLE_GROUP"}
+    return {"status":"VERIFIED_ARCHIVED_MARKET_GROUP","date":day,"crop":crop,"market":market,
+            "source_rows":len(refs),"reported_amount_twd":str(total),"reported_weight_kg":str(kg),
+            "weighted_twd_per_kg":str(ratio),
+            "provenance":{"url":URL,"raw_sha256":snapshot,"document_id":doc,"rows":refs},
+            "scope":"Historical mass-weighted observation from the specified archive only; not all market volume, live prices or available inventory"}
+
+
 def evaluate(c,run,report,latest,record,*,as_of=None):
     if report.get(KEY,{}).get("status")!="OBSERVED":return {"status":"SOURCE_UNAVAILABLE","checks":[]}
     doc=latest(c,KEY)

@@ -149,3 +149,27 @@ class AgriTraceTest(unittest.TestCase):
                 c.execute("UPDATE document_sections SET text=? WHERE locator='0'",(canonical(forged[0]),))
                 c.execute("UPDATE documents SET metadata=json_set(metadata,'$.section_digest',?)",(digest(forged),))
                 self.assertEqual(lookup(c,h,"2026-12-15","ok","104","X")["status"],"SNAPSHOT_UNAVAILABLE")
+
+    def test_weighted_archived_lookup_refuses_to_drop_bad_rows_from_the_exact_group(self):
+        from core.agri_trace import lookup_weighted_group
+        from core.db import canonical
+        first=row("ok",交易金額_元="90",交易量_公斤="3")
+        second=row("ok",溯源代號="Y",交易金額_元="10",交易量_公斤="2")
+        normal=[first,second,row("ok",市場代號="105"),row("other")]
+        with connect(":memory:") as c:
+            source(c,KEY,URL,KEY)
+            def store_raw(rows):
+                raw=canonical(rows).encode();h=digest(raw);index(c,KEY,raw,h);return h
+            def get(h,day="2026-12-15"):return lookup_weighted_group(c,h,day,"ok","104")
+            h=store_raw(normal)
+            before=c.total_changes;r=get(h)
+            self.assertEqual((r["status"],r["reported_amount_twd"],r["reported_weight_kg"],r["weighted_twd_per_kg"]),
+                 ("VERIFIED_ARCHIVED_MARKET_GROUP","100","5","20"))
+            self.assertEqual([x["original_position"] for x in r["provenance"]["rows"]],[0,1])
+            self.assertEqual(get(h,"2026-12-16")["status"],"NO_OBSERVATION")
+            self.assertEqual(c.total_changes,before)
+            for bad in (first,row("ok",溯源代號="Z",交易量_公斤="0"),row("ok",溯源代號="")):
+                self.assertEqual(get(store_raw([*normal,bad]))["status"],"UNVERIFIABLE_GROUP")
+            doc=r["provenance"]["document_id"]
+            c.execute("DELETE FROM document_sections WHERE document_id=? AND locator='1'",(doc,))
+            self.assertEqual(get(h)["status"],"SNAPSHOT_UNAVAILABLE")

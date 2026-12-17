@@ -1028,3 +1028,5 @@ HTTP 回應開始後若傳輸提早中斷，不把局部位元組留給入庫，
 歷史逐筆核對可執行 `python -m core.query --db lab.sqlite cbc-term-change --older-snapshot SHA256 --newer-snapshot SHA256 --bank 3210000 --kind term --mode fixed --lower 360 --upper 360 --label 1年`。兩份指定快照都必須完整，且資料日依序增加；只比同銀行、同存款種類、同利率模式和完全相同的存期標籤及原始上下限。以既有 12/15、12/16 官方快照重播，兩筆變動皆可回到兩天各自的 CSV 實體列，差值模型 34 個重載一致。不是實際利息或優惠資格判定。
 
 期交所封存逐筆查詢：`python -m core.query --db lab.sqlite taifex-schedule-observation --schedule fees --snapshot SHA256 --contract TX` 查官網封存的費率組成；`--schedule margin --contract 臺股期貨 --report-date 2026-12-14` 查指定報表日期的保證金列（同樣須指定原始雜湊）。不允許給未載日期的費率表填入推測日期，也不會把選擇權 A/B/C 參數視為帳戶應繳金額。兩份官方封存共 77 列重播，CLI 逐欄核對費率、期貨保證金與選擇權參數三個案例，72 個既有模型重載；不是券商費用、目前報價或損益驗收。
+
+農產交易封存的指定市場加權核對：`python -m core.query --db lab.sqlite agri-weighted-observation --snapshot SHA256 --date 2026-12-15 --crop A1 --market 109`。限同一交易日、作物代號與市場代號，按來源總金額／總公斤數加權，附每筆原始位置。同組若有重複溯源、空識別或無效金額／重量即拒算，不用部分資料冒充完整。官方封存 1,890 列、1,876 筆進既有模型；三組 CLI 結果與逐列手算式核對一致，106 個模型重載。不是市場全部成交量或目前售價。
