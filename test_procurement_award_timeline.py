@@ -246,3 +246,20 @@ class ProcurementAwardTimelineTests(unittest.TestCase):
             self.assertIsNone(out["award_vs_budget"])
             self.assertIsNone(out["award_to_budget_ratio"])
             self.assertIsNone(out["publication_lag_days"])
+
+
+    def test_timeline_proof_failure_propagates_to_history_status(self):
+        from core.procurement_history import evaluate as full_history
+        with connect(":memory:") as c:
+            source(c,KEY,URLS[KEY],"procurement")
+            report={KEY:index(c,KEY,RAW,digest(RAW))}
+            def failing_record(c,run,domain,name,solver,expected,evidence,scope):
+                check=record(c,run,domain,name,solver,expected,evidence,scope)
+                return {**check,"matched":False} if name.endswith(":before_publication") else check
+            failed=full_history(c,"failed-timeline",report,latest,failing_record,as_of="2025-01-09")
+            self.assertTrue(all(row["matched"] for row in failed["checks"]))
+            self.assertEqual(failed["mof_publication_timeline"]["status"],"FAILED")
+            self.assertIsNone(failed["mof_publication_timeline"]["award_vs_budget"])
+            self.assertEqual(failed["status"],"FAILED")
+            ok=full_history(c,"valid-timeline",report,latest,record,as_of="2025-01-09")
+            self.assertEqual(ok["status"],"DIAGNOSTIC_Z3")

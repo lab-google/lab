@@ -251,6 +251,9 @@ def evaluate(c,run,report,latest,record,*,as_of=None):
     timeline=evaluate_timeline(c,run,rows["procurement_mof_award"],today,record)
     status=("DIAGNOSTIC_Z3" if all(x["matched"] for x in checks) else "FAILED") if checks else (
         "INVENTORY_ONLY" if any(rows.values()) else "FAILED")
+    # The top-level inventory can have valid amount-only models even when the
+    # MOF cutoff/amount timeline proof fails. Do not report that as a full pass.
+    if timeline.get("status")=="FAILED":status="FAILED"
     return {"status":status,"as_of":today,"historical_awards_excluded":excluded,
        "mof_publication_timeline":timeline,
        "unverified_archives":unverified,"source_rows":{k:len(v) for k,v in rows.items()},"exact_tender_award_joins":len(pairs),
