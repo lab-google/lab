@@ -17,7 +17,7 @@ URLS = {LAW: "https://law-out.mof.gov.tw/LawContent.aspx?id=FL006090&media=print
         COPY: "https://www.etax.nat.gov.tw/etwmain/tax-info/network-transaction-taxtation-area/regulation",
         GAZETTE: "https://gazette.nat.gov.tw/EG_FileManager/eguploadpub/eg030233/ch04/type1/gov30/num8/Eg.pdf"}
 ORDER = "台財稅字第11304677940號"
-PARSER_VERSION = 3
+PARSER_VERSION = 4
 SCOPE = ("Historical MOF order and exact monthly threshold arithmetic for its two specified categories; "
          "not individual tax liability, registration advice, effective amendments, or a profit model")
 
@@ -46,7 +46,12 @@ def parse(raw, key):
     else:
         page = BeautifulSoup(raw, "html.parser")
         if key == LAW:
-            headers = {compact(r.th.get_text()): compact(r.td.get_text()) for r in page.select("table.tab-edit tr") if r.th and r.td}
+            headers={}
+            for r in page.select("table.tab-edit tr"):
+                if not r.th or not r.td:continue
+                label=compact(r.th.get_text())
+                if label in headers:raise ValueError("unverified VAT order duplicate header")
+                headers[label]=compact(r.td.get_text())
             issued = headers.get("修正日期：")
             if (headers.get("發文字號：") != ORDER+"令" or issued != "民國113年12月12日"
                     or not headers.get("法規名稱：","").startswith("小規模營業人營業稅起徵點")):
@@ -63,8 +68,17 @@ def parse(raw, key):
     pair = re.search(r"二、(買賣業.*?)起徵點為每月銷售額新[臺台]幣(10|十)萬元。三、(裝潢業.*?)起徵點為每月銷售額新[臺台]幣(5|五)萬元。四、",text)
     mix = re.search(r"四、(營業人如兼營前二點所列業別.*?百分比合計數達百分之一百者，應予課徵.*?)五、",text)
     eff = re.search(r"五、本令自中華民國(?:114年1月1日|一百十四年一月一日)生效。",text)
-    if not (pair and mix and eff and "第二點所列業別之起徵點" in mix[1] and "前點所列業別之起徵點" in mix[1]):
+    if not (pair and mix and eff):
         raise ValueError("unverified VAT order")
+    # The flattened published table has separate numerator and denominator
+    # lines. Checking only that both labels occur cannot rule out crossed
+    # denominators, a different operator, or altered percentage references.
+    instruction=("營業人如兼營前二點所列業別之營業，其各點所列業別銷售額占各該點起徵點之"
+                 "百分比合計數達百分之一百者，應予課徵，其計算公式如下：")
+    formula=("第二點所列業別之銷售額前點所列業別之銷售額100"
+             "＋≧第二點所列業別之起徵點前點所列業別之起徵點100")
+    if not mix[1].startswith(instruction) or re.sub("─+","",mix[1][len(instruction):])!=formula:
+        raise ValueError("unverified VAT order mixed formula")
     def industries(group):
         if not group.endswith("等業別之"):
             raise ValueError("unverified VAT order industry list")
@@ -93,9 +107,11 @@ def store(c, key, raw, sha):
 
 def evaluate(c, run, report, record, *, as_of=None):
     fields = ("order","order_date","effective_from","group_2_ntd","group_3_ntd","mixed_inclusive","group_2_industries","group_3_industries")
-    rows = []
+    rows={}
     gazette_available=report.get(GAZETTE,{}).get("status")=="OBSERVED"
-    for key in (LAW,COPY,GAZETTE) if gazette_available else (LAW,COPY):
+    copy_available=report.get(COPY,{}).get("status")=="OBSERVED"
+    keys=(LAW,COPY,GAZETTE) if gazette_available and copy_available else ((LAW,GAZETTE) if gazette_available else (LAW,COPY))
+    for key in keys:
         item=report.get(key,{})
         if item.get("status") != "OBSERVED":
             return {"status":"SOURCE_UNAVAILABLE","checks":[]}
@@ -114,29 +130,33 @@ def evaluate(c, run, report, record, *, as_of=None):
                 raise ValueError("invalid receipt or archive")
         except (TypeError,ValueError):
             return {"status":"SOURCE_INCOMPLETE","checks":[]}
-        rows.append((doc,sec,loc,text,parsed))
-    one,two=(r[-1] for r in rows[:2])
-    if any(k not in one or k not in two for k in fields):
+        rows[key]=(doc,sec,loc,text,parsed)
+    one=rows[LAW][-1]
+    secondary=rows[COPY][-1] if COPY in rows else None
+    if any(k not in one for k in fields):
         return {"status":"SOURCE_UNAVAILABLE","checks":[]}
-    conflicts=[k for k in fields if one[k]!=two[k]]
+    def conflicts_with(other):
+        return [k for k in fields if k not in other or one[k]!=other[k]]
+    conflicts=conflicts_with(secondary) if secondary is not None else []
     comparisons={}
     if gazette_available:
-        original=rows[2][-1]
-        original_conflicts=[k for k in fields if k not in original or one[k]!=original[k]]
+        original_conflicts=conflicts_with(rows[GAZETTE][-1])
         if original_conflicts:
-            refs=[evidence(c,doc,loc,text,sec) for doc,sec,loc,text,_ in rows]
+            refs=[evidence(c,doc,loc,text,sec) for doc,sec,loc,text,_ in rows.values()]
             return {"status":"SOURCE_CONFLICT","conflicting_fields":original_conflicts,
                     "comparison":"ministry_order_vs_promulgated_gazette","evidence":refs,"checks":[]}
         comparisons={"authority_pair":"ministry_order_and_promulgated_gazette",
+                     "secondary_copy_status":"OBSERVED" if secondary is not None else "UNAVAILABLE",
                      "secondary_copy_conflicting_fields":conflicts}
     elif conflicts:
-        refs=[evidence(c,doc,loc,text,sec) for doc,sec,loc,text,_ in rows]
+        refs=[evidence(c,doc,loc,text,sec) for doc,sec,loc,text,_ in rows.values()]
         return {"status":"SOURCE_CONFLICT","conflicting_fields":conflicts,"evidence":refs,"checks":[]}
     day=date.fromisoformat(as_of) if as_of else datetime.now(ZoneInfo("Asia/Taipei")).date()
     if day<date.fromisoformat(one["effective_from"]):
         return {"status":"BEFORE_EFFECTIVE_DATE","checks":[]}
-    refs=[evidence(c,doc,loc,text,sec) for doc,sec,loc,text,_ in rows]
-    proof_refs=[refs[0],refs[2]] if gazette_available else refs
+    references={key:evidence(c,doc,loc,text,sec) for key,(doc,sec,loc,text,_) in rows.items()}
+    refs=list(references.values())
+    proof_refs=[references[LAW],references[GAZETTE]] if gazette_available else refs
     a,b=z3.Reals("monthly_group_two_ntd monthly_group_three_ntd")
     x,y=one["group_2_ntd"],one["group_3_ntd"]
     ratio=a/x+b/y

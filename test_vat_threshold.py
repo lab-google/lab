@@ -8,8 +8,11 @@ from core.vat_threshold import COPY, LAW, ORDER, URLS, evaluate, store
 
 BODY = ("二、買賣業等業別之起徵點為每月銷售額新臺幣十萬元。"
         "三、裝潢業等業別之起徵點為每月銷售額新臺幣五萬元。"
-        "四、營業人如兼營前二點所列業別之營業，其百分比合計數達百分之一百者，應予課徵。"
-        "第二點所列業別之起徵點及前點所列業別之起徵點。五、本令自中華民國一百十四年一月一日生效。")
+        "四、營業人如兼營前二點所列業別之營業，其各點所列業別銷售額占各該點起徵點之"
+        "百分比合計數達百分之一百者，應予課徵，其計算公式如下："
+        "第二點所列業別之銷售額前點所列業別之銷售額100──＋──≧──"
+        "第二點所列業別之起徵點前點所列業別之起徵點100"
+        "五、本令自中華民國一百十四年一月一日生效。")
 
 
 class VatThresholdTest(TestCase):
@@ -97,9 +100,30 @@ class VatThresholdTest(TestCase):
             self.assertEqual(answer["secondary_copy_conflicting_fields"],["group_3_industries"])
             self.assertEqual(len(answer["comparison_evidence"]),3)
             self.assertEqual(len(answer["checks"]),5)
+            no_copy=evaluate(c,"no-copy",{LAW:report[LAW],GAZETTE:report[GAZETTE]},record,as_of="2025-01-01")
+            self.assertEqual(no_copy["status"],"DIAGNOSTIC_Z3")
+            self.assertEqual(no_copy["secondary_copy_status"],"UNAVAILABLE")
+            self.assertEqual(len(no_copy["comparison_evidence"]),2)
+            self.assertTrue(all(check["evidence"]==no_copy["comparison_evidence"] for check in no_copy["checks"]))
             wrong=b"%PDF-distinct"
             with patch("core.vat_threshold._gazette_text",return_value=gaz.replace("廣告業","告業")):
                 report[GAZETTE]=store(c,GAZETTE,wrong,digest(wrong))
             answer=evaluate(c,"gaz-wrong",report,record,as_of="2025-01-01")
             self.assertEqual(answer["status"],"SOURCE_CONFLICT")
             self.assertEqual(answer["checks"],[])
+
+    def test_crossed_denominators_wrong_operator_and_duplicate_title_fail_before_model(self):
+        from core.vat_threshold import parse
+        def copy(body):
+            return ("<p>中華民國113年12月12日"+ORDER+"令"+body+"</p>").encode()
+        variants=(BODY.replace("第二點所列業別之起徵點前點所列業別之起徵點","前點所列業別之起徵點第二點所列業別之起徵點"),
+                  BODY.replace("≧","≤"),BODY.replace("之銷售額100","之銷售額99"))
+        for bad in variants:
+            with self.assertRaisesRegex(ValueError,"mixed formula"):
+                parse(copy(bad),COPY)
+        header=("<table class='tab-edit'><tr><th>法規名稱：</th><td>其他法規</td></tr>"
+            "<tr><th>法規名稱：</th><td>小規模營業人營業稅起徵點</td></tr>"
+            "<tr><th>修正日期：</th><td>民國113年12月12日</td></tr>"
+            "<tr><th>發文字號：</th><td>"+ORDER+"令</td></tr></table>")
+        with self.assertRaisesRegex(ValueError,"duplicate header"):
+            parse((header+"<div class='law-content-render'>"+BODY+"</div>").encode(),LAW)
