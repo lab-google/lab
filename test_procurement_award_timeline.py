@@ -13,6 +13,14 @@ RAW=("機關名稱,標案案號,標案名稱,決標日期,決標公告日期,決
      "測試機關,A01,測試標案,2025/01/07,2025/01/09,001,1000,1200,\n").encode("utf-8-sig")
 
 class ProcurementAwardTimelineTests(unittest.TestCase):
+    def test_printed_procurement_date_requires_a_valid_optional_time_suffix(self):
+        from core.procurement_history import day
+        for good in ("20261217","115/12/17","2026-12-17T11:05:20+08:00","115/12/17 09:30"):
+            with self.subTest(good=good):self.assertEqual(day(good),"2026-12-17")
+        for bad in ("20261217Tgarbage","2026/12-17","20261217 25:04:00","20261217 09:03 fake",
+                    "2026-02-30T00:00:00","2026-12-17T01:02:03+99:99","2026-12-17T01:02:03+08:99"):
+            with self.subTest(bad=bad):self.assertIsNone(day(bad))
+
     def test_money_requires_real_grouping_and_no_rounding(self):
         self.assertEqual(money("１２,０００.０"),12000)
         for x in ["1,00","12,00,000","1,,000","1,000.01","$1000","未公開"]:

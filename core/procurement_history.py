@@ -1,7 +1,7 @@
 """Official historical tender and award observations. Never turn awards into live bids."""
 import csv,io,json,re,unicodedata
 from collections import defaultdict
-from datetime import date,datetime
+from datetime import date,datetime,time
 from zoneinfo import ZoneInfo
 from core.official_finance import date_value
 from core.db import digest,evidence
@@ -14,7 +14,7 @@ URLS={
 }
 CATALOG={"procurement_gpa_tender":"https://data.gov.tw/dataset/172020","procurement_gpa_award":"https://data.gov.tw/dataset/172023","procurement_mof_award":"https://data.gov.tw/dataset/8345"}
 
-ARCHIVE_VERSION=5
+ARCHIVE_VERSION=6
 
 def clean(value):return unicodedata.normalize("NFKC",str(value or "")).strip()
 def money(value):
@@ -24,7 +24,17 @@ def money(value):
     v=int(s.split(".")[0])
     return v if v>0 else None
 def day(value):
-    try:return date_value(clean(value).split("T")[0].split(" ")[0]).isoformat()
+    # Keep the provider's printed date, but do not ignore a malformed time
+    # suffix or silently join a fabricated date to a real procurement record.
+    m=re.fullmatch(r"([0-9]{7,8}|[0-9]{2,4}([/.-])[0-9]{1,2}\2[0-9]{1,2})"
+                   r"(?:[ T]([0-9]{2}:[0-9]{2}(?::[0-9]{2}(?:\.[0-9]{1,6})?)?(?:Z|[+-][0-9]{2}:[0-5][0-9])?))?",clean(value))
+    if not m:return None
+    try:
+        if m[3]:
+            parsed_time=time.fromisoformat(m[3])
+            offset=parsed_time.utcoffset()
+            if offset is not None and abs(offset.total_seconds())>14*3600:return None
+        return date_value(m[1]).isoformat()
     except ValueError:return None
 
 def unique_fields(items):
