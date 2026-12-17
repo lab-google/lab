@@ -8,6 +8,9 @@ ARTICLE_TAIL=NUM+r"\s*(?:(?:[-之]\s*"+NUM+r")\s*條|條(?:\s*之\s*"+NUM+r")?)"
 ARTICLE=r"第\s*"+ARTICLE_TAIL
 ARTICLE_RE=re.compile(ARTICLE)
 RANGE_END=re.compile(r"\s*(?:至|到|[～~－—–-])\s*(?:第\s*)?("+ARTICLE_TAIL+r")")
+RANGE_REL_END=re.compile(r"\s*(?:至|到|[～~－—–-])\s*([前次]條)")
+RELATIVE_REF=re.compile(r"([前次]條)(?:\s*第\s*"+NUM+r"\s*[項款目]|\s*(?:之規定|規定|所定|所列|所稱))")
+RELATIVE_END=re.compile(r"\s*(?:至|到|[～~－—–-])\s*(?:第|前條|次條)")
 LIST_NEXT=re.compile(r"\s*(?:、|及|與|或)\s*("+ARTICLE+r")")
 SELF=("本條例","本辦法","本規則","本準則","本法")
 REL="CITES_ARTICLE_UNREVIEWED"
@@ -69,6 +72,9 @@ def references(text,name,trie):
             if end and (last:=article_key("第"+end.group(1))):
                 k=f"{k}..{last}"
                 pos=end.end()
+            elif rel_end:=RANGE_REL_END.match(text,pos):
+                k=f"{k}..{rel_end.group(1)}?"
+                pos=rel_end.end()
             yield target,k,text[start:pos],local
             while nxt:=LIST_NEXT.match(text,pos):
                 item=article_key(nxt.group(1))
@@ -98,19 +104,52 @@ def exact_range(key,lid,index,subarticles):
     return targets
 
 
+def adjacent_article(current,neighbor,direction):
+    """Only consecutive source slots with an unambiguous numbering transition."""
+    def number(value):
+        m=re.fullmatch(r"([1-9][0-9]*)(?:-([1-9][0-9]*))?",value or "")
+        return (int(m[1]),int(m[2] or 0)) if m else None
+    a,b=(number(current),number(neighbor)) if direction==1 else (number(neighbor),number(current))
+    return bool(a and b and (b==(a[0],a[1]+1) or b==(a[0]+1,0)))
+
+
+def relative_edges(text,name,trie,lid,sec,key,position,slots,index):
+    """Resolve the article only, never paragraph scope, effect, or permission."""
+    for match in RELATIVE_REF.finditer(text):
+        term=match[1]
+        prefix=text[:match.start()].rstrip()
+        # A relative range endpoint never resolves as an independent reference.
+        ambiguous=bool(re.search(r"(?:至|到|[～~－—–-])$",prefix) or RELATIVE_END.match(text,match.end()))
+        external=suffix_name(prefix,trie)
+        ambiguous|=bool((external and external!=name) or re.search(r"[》」]$",prefix))
+        dest=None;dst_key=None
+        step=-1 if term=="前條" else 1
+        current=slots.get((lid,position),[]) if position is not None else []
+        neighbor=slots.get((lid,position+step),[]) if position is not None else []
+        if not ambiguous and current==[(key,sec)] and len(neighbor)==1:
+            item,sid=neighbor[0]
+            if adjacent_article(key,item,step) and index.get((lid,key))=={sec} and index.get((lid,item))=={sid}:
+                dest=sid;dst_key=item
+        yield name,dst_key or term+"?",match.group(),dest
+
+
 def scan(c):
-    rows=c.execute("""SELECT l.name,l.id,a.section_id,a.article_no,s.text FROM laws l
+    rows=c.execute("""SELECT l.name,l.id,a.section_id,a.article_no,s.locator,s.text FROM laws l
     JOIN documents d ON d.id=l.latest_document_id AND d.source_id=l.kind AND d.external_id=l.id AND d.system_to IS NULL
     JOIN sources x ON x.id=d.source_id AND x.status='FETCHED'
     JOIN law_articles a ON a.document_id=d.id AND a.law_id=l.id
     JOIN document_sections s ON s.id=a.section_id AND s.document_id=d.id
     WHERE l.status='LISTED'""").fetchall()
-    index=defaultdict(set);names=defaultdict(set);subarticles=set()
+    index=defaultdict(set);slots=defaultdict(list);positions={};names=defaultdict(set);subarticles=set()
     # Keep explicit names recognizable even when their bodies cannot be trusted.
     for name,lid in c.execute("SELECT name,id FROM laws WHERE status='LISTED'"):
         names[name].add(lid)
-    for name,lid,sec,no,text in rows:
+    for name,lid,sec,no,loc,text in rows:
         k=article_key(no)
+        m=re.fullmatch(r"(0|[1-9][0-9]*):(.*)",loc)
+        if m and m[2]==no:
+            pos=int(m[1]);positions[sec]=pos
+            slots[(lid,pos)].append((k,sec) if k and text.strip() not in ("刪除","（刪除）","(刪除)") else (None,sec))
         if k:
             index[(lid,k)].add(sec)
             if "-" in k:subarticles.add((lid,k.split("-",1)[0]))
@@ -118,8 +157,8 @@ def scan(c):
     # Rebuild the derived reference graph from current listed versions only.
     # Historical original articles and rules are preserved independently.
     c.execute("DELETE FROM statute_references")
-    edges={};expanded=set()
-    for name,lid,sec,no,text in rows:
+    edges={};expanded=set();relative_count=0;relative_unknown=0
+    for name,lid,sec,no,loc,text in rows:
         for target,k,span,local in references(text,name,trie):
             targets={lid} if local else names.get(target,set())
             if len(targets)==1 and ".." in k and (members:=exact_range(k,next(iter(targets)),index,subarticles)):
@@ -130,12 +169,19 @@ def scan(c):
             hits={x for l in targets for x in index.get((l,k),())} if len(targets)==1 and '..' not in k else set()
             dest=next(iter(hits)) if len(hits)==1 else None
             edges[(sec,target,k,span)]=dest
+        if "前條" in text or "次條" in text:
+            for target,article,span,dest in relative_edges(text,name,trie,lid,sec,article_key(no),positions.get(sec),slots,index):
+                edge=(sec,target,article,span)
+                if edge not in edges:
+                    relative_count+=bool(dest);relative_unknown+=not dest
+                edges[edge]=dest
     c.executemany("INSERT INTO statute_references VALUES(?,?,?,?,?,?)",
         [(sec,name,k,dest,span,"RESOLVED" if dest else "UNKNOWN") for (sec,name,k,span),dest in edges.items()])
     resolved=sum(v is not None for v in edges.values())
     return {"resolved":resolved,"unknown":len(edges)-resolved,"articles_scanned":len(rows),
-            "complete_ranges_expanded":len(expanded),
-            "scope":"explicit self, quoted and exact known-name suffix references; only complete bounded primary article ranges expanded; unreviewed citation only, not legal precedence"}
+            "complete_ranges_expanded":len(expanded),"relative_articles_resolved":relative_count,
+            "relative_articles_unknown":relative_unknown,
+            "scope":"explicit references and verified adjacent same-document relative articles; unreviewed citation only, not paragraph scope, applicability, or legal precedence"}
 
 def link_rules(c,run):
     # Only active rules, exact source and target article IDs. Rebuild our own
