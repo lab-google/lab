@@ -196,3 +196,15 @@ class TWSERunReceiptTest(unittest.TestCase):
                 c.execute("UPDATE document_sections SET text=? WHERE document_id=? AND locator='0'",
                           (canonical({**first,"TradeValue":"13,000"}),doc))
                 self.assertEqual(lookup_turnover(c,sha,"2026-12-14","1101")["status"],"SOURCE_UNAVAILABLE")
+
+    def test_undated_duplicate_instrument_suppresses_bulk_result_only_for_that_code(self):
+        from core.twse_observations import evaluate_turnover,lookup_turnover
+        row=dict(ROW,TradeValue="10,001")
+        with connect(":memory:") as c:
+            receipt=TWSEObservationTests().put(c,"stock",[row,dict(row,Date=""),dict(row,Code="1102")])
+            o=evaluate(c,"prices",receipt,record,latest,as_of=date(2026,12,15))
+            t=evaluate_turnover(c,"turnover",receipt,record,latest,as_of=date(2026,12,15))
+            self.assertEqual([x["code"] for x in o["price_movement"]],["1102"])
+            self.assertEqual(t["rows"],1)
+            self.assertEqual(t["rejections"]["quarantined_undated_instrument"],1)
+            self.assertEqual(lookup_turnover(c,receipt["raw_sha256"],"2026-12-14","1101")["status"],"UNVERIFIABLE_OBSERVATION")

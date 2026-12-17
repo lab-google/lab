@@ -18,10 +18,14 @@ def number(value,*,integer=False):
         raise ValueError("invalid TWSE number")
     return int(s.replace(",","")) if integer else F(s.replace(",",""))
 
-def quote_identity(row):
+def quote_code(row):
     code=str(row["Code"]).strip()
     if not re.fullmatch(r"[0-9A-Z]{4,10}",code):raise ValueError("instrument code")
-    return date_value(row["Date"]),code
+    return code
+
+
+def quote_identity(row):
+    return date_value(row["Date"]),quote_code(row)
 
 
 def quote(row):
@@ -33,10 +37,14 @@ def quote(row):
     return {"code":code,"trading_date":day,"open":opened,"high":high,"low":low,
             "close":closed,"volume":volume,"transactions":transactions}
 
-def company_identity(row):
+def company_code(row):
     code=str(row["公司代號"]).strip()
     if not re.fullmatch(r"[0-9]{4,6}",code):raise ValueError("company code")
-    return date_value(row["出表日期"]),code
+    return code
+
+
+def company_identity(row):
+    return date_value(row["出表日期"]),company_code(row)
 
 
 def company(row):
@@ -49,14 +57,19 @@ def company(row):
     if out["listed_date"]>out["directory_date"]:raise ValueError("future listing")
     return out
 
-def read(c,doc,parse,identity,as_of):
-    result={}; incomplete=set(); reasons=Counter()
+def read(c,doc,parse,identity,as_of,*,code_only):
+    result={}; incomplete=set(); undated=set(); reasons=Counter()
     for sec,loc,raw in c.execute("SELECT id,locator,text FROM document_sections WHERE document_id=? ORDER BY locator",(doc,)):
         try:
             body=json.loads(raw)
-            key=identity(body)
+            code=code_only(body)
         except (ValueError,KeyError,TypeError):
             reasons["invalid_or_missing"]+=1;continue
+        try:key=identity(body)
+        except (ValueError,KeyError,TypeError):
+            # A correction for a known code without a date could apply to any
+            # dated row of that instrument. Do not guess which date is safe.
+            reasons["invalid_or_missing"]+=1;undated.add(code);continue
         if key[0]>as_of:
             reasons["future_dated"]+=1;continue
         try:row=parse(body)
@@ -71,7 +84,9 @@ def read(c,doc,parse,identity,as_of):
     # with that key won a correction. Do not pick the one we could parse.
     if number_quarantined:=len(incomplete.intersection(result)):
         reasons["quarantined_incomplete_identity"]=number_quarantined
-    return [v for key,v in result.items() if key not in incomplete and v is not None],dict(reasons)
+    if undated_rows:=sum(1 for key,v in result.items() if key[1] in undated and key not in incomplete and v is not None):
+        reasons["quarantined_undated_instrument"]=undated_rows
+    return [v for key,v in result.items() if key[1] not in undated and key not in incomplete and v is not None],dict(reasons)
 
 def latest_observed_trade_day(c,doc,as_of):
     # A reported day with no modelable trades is not permission to substitute
@@ -123,7 +138,7 @@ def evaluate(c,run,source_report,record,latest,*,as_of=None):
         return {"status":"FAILED","missing":"TWSE daily trade snapshot"}
     doc=source_document(c,source_report)
     if doc is None:return {"status":"FAILED","missing":"complete TWSE snapshot matching the current source receipt"}
-    rows,rejections=read(c,doc,quote,quote_identity,as_of)
+    rows,rejections=read(c,doc,quote,quote_identity,as_of,code_only=quote_code)
     day=latest_observed_trade_day(c,doc,as_of)
     batch_rows=[r for r in rows if r[0]["trading_date"]==day]
     if not batch_rows:return {"status":"FAILED","rejections":rejections,
@@ -169,7 +184,7 @@ def evaluate_turnover(c,run,source_report,record,latest,*,as_of=None):
     as_of=as_of or current_day()
     doc=source_document(c,source_report)
     if doc is None:return {"status":"SOURCE_UNAVAILABLE","checks":[]}
-    rows,rejected=read(c,doc,turnover_row,quote_identity,as_of)
+    rows,rejected=read(c,doc,turnover_row,quote_identity,as_of,code_only=quote_code)
     day=latest_observed_trade_day(c,doc,as_of)
     same_day=[v for v in rows if v[0]["trading_date"]==day]
     if not same_day:return {"status":"INVENTORY_ONLY","rejections":rejected,"checks":[],
