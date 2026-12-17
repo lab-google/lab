@@ -173,11 +173,16 @@ def bank(c,run):
             try:
                 raw=Path(meta["snapshot"]).read_bytes()
                 if meta["layout"]=="text":
-                    if digest(raw)!=meta["sha256"]:raise ValueError("text snapshot bytes changed")
-                    doc,new=document(c,key,"snapshot",meta["sha256"],meta["sha256"],
-                                    {"source_url":meta["url"],"source_time":None,"time_parser":None})
-                    text=lab.extract_text(meta,soup);texts[sid]=text
-                    if new:section(c,doc,"normalized_text",text)
+                    from core.benefit_bounds import BENEFIT_SOURCES,benefit_text_archive
+                    if sid in BENEFIT_SOURCES:
+                        doc,text=benefit_text_archive(c,sid,raw,meta["sha256"])
+                    else:
+                        if digest(raw)!=meta["sha256"]:raise ValueError("text snapshot bytes changed")
+                        doc,new=document(c,key,"snapshot",meta["sha256"],meta["sha256"],
+                                        {"source_url":meta["url"],"source_time":None,"time_parser":None})
+                        text=lab.extract_text(meta,soup)
+                        if new:section(c,doc,"normalized_text",text)
+                    texts[sid]=text
                 else:
                     doc,parsed=archive_quotes(c,key,meta,raw)
                     records.extend(parsed)
@@ -259,10 +264,12 @@ def bank(c,run):
     benefits={"status":"FAILED","missing":"complete actual subsidy conditions and costs"}
     if subsidy.get("status")=="CONDITIONAL_COST_REDUCTION_BOUND" and all(k in docs for k in ("s05","s06","s07")):
         # Only the cost reduction bound and explicit compatibility are modeled.
+        from core.benefit_bounds import verified_benefit_text
         evs=[]
         for sid in ("s05","s06","s07"):
-            doc=docs[sid];sec=c.execute("SELECT id,text FROM document_sections WHERE document_id=? AND locator='normalized_text'",(doc,)).fetchone()
-            if sec:evs.append(evidence(c,doc,"normalized_text",sec[1],sec[0]))
+            doc,txt=docs[sid],texts.get(sid)
+            sec=verified_benefit_text(c,sid,doc,txt)
+            if sec:evs.append(evidence(c,doc,"normalized_text",txt,sec))
         if len(evs)==3:
             a,b=subsidy["amounts_twd"];x,y=z3.Bools("subsidy tax_reduction")
             total=z3.Int("upper_bound")

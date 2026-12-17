@@ -1,11 +1,10 @@
 """Evidence-linked dates and ceilings, not benefit approval or available funding."""
 from datetime import date
-import json
 import re
 
 import z3
 
-from core.db import canonical, digest, evidence
+from core.db import canonical, digest, document, evidence, section
 
 ROC = r"([0-9]{2,3})年([0-9]{1,2})月([0-9]{1,2})日"
 SHORT = r"([0-9]{2,3})/([0-9]{1,2})/([0-9]{1,2})"
@@ -29,24 +28,55 @@ def window(text, pattern):
     return (first, last), span
 
 
+BENEFIT_SOURCES=("s05","s06","s07")
+ARCHIVE="official_benefit_normalized_v1"
+
+
+def benefit_text_archive(c,sid,raw,raw_hash):
+    from bs4 import BeautifulSoup
+    from lab import SOURCES,extract_text
+    if sid not in BENEFIT_SOURCES or digest(raw)!=raw_hash:
+        raise ValueError("benefit snapshot raw identity mismatch")
+    url=SOURCES[sid][1]
+    text=extract_text({"id":sid},BeautifulSoup(raw,"html.parser"))
+    if not text:
+        raise ValueError("benefit snapshot has no text")
+    meta={"source_url":url,"parser":ARCHIVE}
+    doc,new=document(c,"bank:"+sid,"snapshot",[ARCHIVE,raw_hash,meta,text],raw_hash,meta)
+    if new:section(c,doc,"normalized_text",text)
+    if verified_benefit_text(c,sid,doc,text) is None:
+        raise ValueError("benefit snapshot text mismatch")
+    return doc,text
+
+
+def verified_benefit_text(c,sid,doc,text):
+    from lab import SOURCES
+    if sid not in BENEFIT_SOURCES or not doc or not isinstance(text,str) or not text:
+        return None
+    header=c.execute("""SELECT d.metadata,d.raw_sha256,d.sha256
+        FROM documents d JOIN sources s ON s.id=d.source_id
+        WHERE d.id=? AND d.source_id=? AND d.external_id='snapshot' AND d.system_to IS NULL
+          AND s.status='FETCHED' AND s.url=?""",(doc,"bank:"+sid,SOURCES[sid][1])).fetchone()
+    meta={"source_url":SOURCES[sid][1],"parser":ARCHIVE}
+    if not header or not isinstance(header[1],str) or not re.fullmatch(r"[a-f0-9]{64}",header[1]):
+        return None
+    if header!=(canonical(meta),header[1],digest([ARCHIVE,header[1],meta,text])):
+        return None
+    rows=c.execute("SELECT id,locator,text FROM document_sections WHERE document_id=?",(doc,)).fetchall()
+    sec=digest([doc,"normalized_text"])
+    return sec if rows==[(sec,"normalized_text",text)] else None
+
+
 def subsidy_window(c,run,texts,docs,record,as_of):
     """A standalone public Energy Agency bound if a separate tax source is unavailable."""
-    from lab import SOURCES
     unavailable={"status":"SOURCE_UNAVAILABLE","checks":[],
                  "missing":"independently matching Energy Agency program notice and public terms"}
     stored={}
     for k in ("s05","s07"):
         doc,txt=docs.get(k),texts.get(k)
-        if not doc or not txt:return unavailable
-        meta=c.execute("SELECT metadata,raw_sha256,sha256 FROM documents WHERE id=? AND source_id=? AND external_id='snapshot'",
-                       (doc,"bank:"+k)).fetchone()
-        rows=c.execute("SELECT id,text FROM document_sections WHERE document_id=? AND locator='normalized_text'",(doc,)).fetchall()
-        try:
-            valid=meta and json.loads(meta[0]).get("source_url")==SOURCES[k][1] and re.fullmatch(r"[a-f0-9]{64}",meta[1]) and digest(meta[1])==meta[2]
-        except (AttributeError,TypeError,ValueError):
-            valid=False
-        if not valid or rows!=[(digest([doc,"normalized_text"]),txt)]:return unavailable
-        stored[k]=(doc,rows[0][0])
+        sec=verified_benefit_text(c,k,doc,txt)
+        if sec is None:return unavailable
+        stored[k]=(doc,sec)
     try:
         t,n=texts["s05"],texts["s07"]
         purchase, ps=window(n,r"補助購買期間[:：]自"+ROC+"起至"+ROC+"止")
