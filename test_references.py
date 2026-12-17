@@ -51,13 +51,16 @@ class References(unittest.TestCase):
         self.assertEqual(article_key("第十之一條"),"10-1")
         self.assertEqual(scan(self.c)["resolved"],1)
         self.assertEqual(dependency_context(self.c,a)["edges"][0]["target"],x)
-    def test_article_range_never_certifies_only_first_endpoint(self):
+    def test_complete_range_resolves_every_exact_primary_article(self):
         a,=self.law("a","甲法",[("第一條","依乙法第三條至第五條及乙法第六條辦理。")])
         b,c,d,e=self.law("b","乙法",[(f"第{i}條","文字") for i in "三四五六"])
-        scan(self.c)
+        result=scan(self.c)
         ctx=dependency_context(self.c,a)
-        self.assertEqual([x["target"] for x in ctx["edges"]],[e])
-        self.assertEqual([x["span"] for x in ctx["unresolved"]],["乙法第三條至第五條"])
+        self.assertEqual([x["target"] for x in ctx["edges"]],[b,c,d,e])
+        self.assertEqual([x["span"] for x in ctx["edges"][:3]],["乙法第三條至第五條"]*3)
+        self.assertEqual(ctx["unresolved"],[])
+        self.assertEqual(result["complete_ranges_expanded"],1)
+        self.assertEqual(link_rules(self.c,"range")["rule_edges"],4)
 
     def test_abbreviated_article_range_does_not_resolve_first_article(self):
         a, = self.law("a", "甲法", [("第一條", "依乙法第三條至五條及乙法第六條辦理。")])
@@ -105,3 +108,11 @@ class References(unittest.TestCase):
         self.c.execute("UPDATE law_articles SET section_id=? WHERE law_id='b'",(b,))
         self.c.execute("UPDATE documents SET system_to=? WHERE id=(SELECT latest_document_id FROM laws WHERE id='b')",(now(),))
         self.assertEqual(scan(self.c)["resolved"],0)
+
+    def test_inserted_article_keeps_the_whole_range_unresolved(self):
+        a,=self.law("a","甲法",[("第一條","依乙法第三條至第五條。")])
+        self.law("b","乙法",[(f"第{i}條","文字") for i in "三四五"]+[("第四條之一","新條文")])
+        self.assertEqual(scan(self.c)["complete_ranges_expanded"],0)
+        ctx=dependency_context(self.c,a)
+        self.assertEqual(ctx["edges"],[])
+        self.assertEqual([x["article"] for x in ctx["unresolved"]],["3..5"])

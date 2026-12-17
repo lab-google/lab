@@ -11,6 +11,7 @@ RANGE_END=re.compile(r"\s*(?:至|到|[～~－—–-])\s*(?:第\s*)?("+ARTICLE_T
 LIST_NEXT=re.compile(r"\s*(?:、|及|與|或)\s*("+ARTICLE+r")")
 SELF=("本條例","本辦法","本規則","本準則","本法")
 REL="CITES_ARTICLE_UNREVIEWED"
+MAX_RANGE_ARTICLES=32
 
 def article_key(value):
     m=re.fullmatch(r"\s*第\s*("+NUM+r")\s*條(?:\s*之\s*("+NUM+r"))?\s*",value)
@@ -80,28 +81,52 @@ def references(text,name,trie):
                 yield target,item+"?",text[nxt.start(1):pos],local
             consumed=pos
 
+def exact_range(key,lid,index,subarticles):
+    """Expand only complete, bounded ranges of consecutive primary articles."""
+    match=re.fullmatch(r"([1-9][0-9]*)\.\.([1-9][0-9]*)",key)
+    if not match:return None
+    first,last=(int(m) for m in match.groups())
+    if not 1<=last-first+1<=MAX_RANGE_ARTICLES:return None
+    targets={}
+    for n in range(first,last+1):
+        k=str(n)
+        hits=index.get((lid,k),())
+        # Inserted articles introduce a legal scope question; retain the range as
+        # an unreviewed gap rather than silently omit or assume such articles.
+        if len(hits)!=1 or (lid,k) in subarticles:return None
+        targets[k]=next(iter(hits))
+    return targets
+
+
 def scan(c):
     rows=c.execute("""SELECT l.name,l.id,a.section_id,a.article_no,s.text FROM laws l
-    JOIN documents d ON d.id=l.latest_document_id AND d.source_id=l.kind AND d.system_to IS NULL
+    JOIN documents d ON d.id=l.latest_document_id AND d.source_id=l.kind AND d.external_id=l.id AND d.system_to IS NULL
     JOIN sources x ON x.id=d.source_id AND x.status='FETCHED'
     JOIN law_articles a ON a.document_id=d.id AND a.law_id=l.id
     JOIN document_sections s ON s.id=a.section_id AND s.document_id=d.id
     WHERE l.status='LISTED'""").fetchall()
-    index=defaultdict(set);names=defaultdict(set)
+    index=defaultdict(set);names=defaultdict(set);subarticles=set()
     # Keep explicit names recognizable even when their bodies cannot be trusted.
     for name,lid in c.execute("SELECT name,id FROM laws WHERE status='LISTED'"):
         names[name].add(lid)
     for name,lid,sec,no,text in rows:
         k=article_key(no)
-        if k:index[(lid,k)].add(sec)
+        if k:
+            index[(lid,k)].add(sec)
+            if "-" in k:subarticles.add((lid,k.split("-",1)[0]))
     trie=name_index(names)
     # Rebuild the derived reference graph from current listed versions only.
     # Historical original articles and rules are preserved independently.
     c.execute("DELETE FROM statute_references")
-    edges={}
+    edges={};expanded=set()
     for name,lid,sec,no,text in rows:
         for target,k,span,local in references(text,name,trie):
             targets={lid} if local else names.get(target,set())
+            if len(targets)==1 and ".." in k and (members:=exact_range(k,next(iter(targets)),index,subarticles)):
+                expanded.add((sec,target,k,span))
+                for article,dest in members.items():
+                    edges[(sec,target,article,span)]=dest
+                continue
             hits={x for l in targets for x in index.get((l,k),())} if len(targets)==1 and '..' not in k else set()
             dest=next(iter(hits)) if len(hits)==1 else None
             edges[(sec,target,k,span)]=dest
@@ -109,7 +134,8 @@ def scan(c):
         [(sec,name,k,dest,span,"RESOLVED" if dest else "UNKNOWN") for (sec,name,k,span),dest in edges.items()])
     resolved=sum(v is not None for v in edges.values())
     return {"resolved":resolved,"unknown":len(edges)-resolved,"articles_scanned":len(rows),
-            "scope":"explicit self, quoted and exact known-name suffix references; ranges, unstated list targets and ambiguous names unresolved; unreviewed citation only; not legal precedence"}
+            "complete_ranges_expanded":len(expanded),
+            "scope":"explicit self, quoted and exact known-name suffix references; only complete bounded primary article ranges expanded; unreviewed citation only, not legal precedence"}
 
 def link_rules(c,run):
     # Only active rules, exact source and target article IDs. Rebuild our own
