@@ -83,11 +83,19 @@ def option_risk_comparisons(c, run, rows, record):
     return results,incomplete,checks
 
 def schedule_sections(c,doc,key,sha,count,*,historical=False):
-    sql=("SELECT sha256 FROM documents WHERE id=? AND source_id=? "
-         "AND external_id='snapshot' AND raw_sha256=?")
-    entry=c.execute(sql+("" if historical else " AND system_to IS NULL"),(doc,key,sha)).fetchone()
+    sql=("SELECT d.sha256,d.metadata,s.url,s.status FROM documents d JOIN sources s "
+         "ON s.id=d.source_id WHERE d.id=? AND d.source_id=? "
+         "AND d.external_id='snapshot' AND d.raw_sha256=?")
+    entry=c.execute(sql+("" if historical else " AND d.system_to IS NULL"),(doc,key,sha)).fetchone()
     if not entry or type(count) is not int or not 0<count<=100000:
         return None,"snapshot_receipt_mismatch"
+    official_url=URLS.get(key)
+    try:metadata=json.loads(entry[1])
+    except (TypeError,ValueError):metadata=None
+    if (not official_url or entry[2]!=official_url or not isinstance(metadata,dict)
+            or metadata.get("source_url")!=official_url or type(metadata.get("rows")) is not int
+            or metadata["rows"]!=count or (not historical and entry[3]!="FETCHED")):
+        return None,"snapshot_official_source_mismatch"
     archived=c.execute("SELECT id,locator,text FROM document_sections WHERE document_id=? LIMIT ?",
                        (doc,count+1)).fetchall()
     if len(archived)!=count or {item[1] for item in archived}!={str(i) for i in range(count)}:
@@ -161,6 +169,9 @@ def evaluate(c,run,report,record,latest):
         output={"status":"SOURCE_UNAVAILABLE","source_url":URLS[key],"normalized_rows":[],"blank_placeholders":0,"malformed_rows":0}
         by_source[key]=output
         if not doc:
+            continue
+        if "document_id" in src and src["document_id"]!=doc:
+            output["reason"]="snapshot_receipt_mismatch"
             continue
         entries,reason=schedule_sections(c,doc,key,src.get("raw_sha256"),src.get("rows"))
         if reason:

@@ -31,7 +31,7 @@ class TaifexCosts(unittest.TestCase):
             report={}
             for key,rows in ((FEES,fees),(MARGIN,margins)):
                 source(c,key,URLS[key],key)
-                doc,_=document(c,key,"snapshot",archive_payload(key,digest(rows),rows),digest(rows))
+                doc,_=document(c,key,"snapshot",archive_payload(key,digest(rows),rows),digest(rows),{"source_url":URLS[key],"rows":len(rows)})
                 for i,row in enumerate(rows):
                     section(c,doc,str(i),canonical(row))
                 report[key]={"status":"OBSERVED","rows":len(rows),"raw_sha256":digest(rows)}
@@ -55,11 +55,11 @@ class TaifexCosts(unittest.TestCase):
         with TemporaryDirectory() as tmp, connect(Path(tmp)/"lab.sqlite") as c:
             source(c,FEES,URLS[FEES],FEES)
             old_rows=[FEE,{"Contract":""}]
-            old,_=document(c,FEES,"snapshot",archive_payload(FEES,digest(old_rows),old_rows),digest(old_rows))
+            old,_=document(c,FEES,"snapshot",archive_payload(FEES,digest(old_rows),old_rows),digest(old_rows),{"source_url":URLS[FEES],"rows":len(old_rows)})
             for i,row in enumerate(old_rows):
                 section(c,old,str(i),canonical(row))
             current_rows=[{**FEE,"TransactionFee":"13"},{"Contract":""}]
-            current,_=document(c,FEES,"snapshot",archive_payload(FEES,digest(current_rows),current_rows),digest(current_rows))
+            current,_=document(c,FEES,"snapshot",archive_payload(FEES,digest(current_rows),current_rows),digest(current_rows),{"source_url":URLS[FEES],"rows":len(current_rows)})
             for i,row in enumerate(current_rows):
                 section(c,current,str(i),canonical(row))
             old_receipt={FEES:{"status":"OBSERVED","rows":2,"raw_sha256":digest(old_rows)}}
@@ -138,3 +138,35 @@ class TaifexCosts(unittest.TestCase):
             original=c.execute("SELECT id FROM documents WHERE raw_sha256=?",(sha[FEES],)).fetchone()[0]
             c.execute("DELETE FROM document_sections WHERE document_id=? AND locator='0'",(original,))
             self.assertEqual(lookup_schedule(c,FEES,sha[FEES],"TX")["status"],"SNAPSHOT_UNAVAILABLE")
+
+
+    def test_exact_source_identity_is_required_even_when_rows_and_hash_match(self):
+        from core.pipeline import index
+        from core.taifex_public_costs import lookup_schedule
+        with connect(":memory:") as c:
+            raw=canonical([FEE]).encode()
+            sha=digest(raw)
+            url=URLS[FEES]
+            source(c,FEES,url,FEES)
+            receipt=index(c,FEES,raw,sha)
+            doc=c.execute("SELECT id FROM documents WHERE source_id=?",(FEES,)).fetchone()[0]
+            self.assertEqual(receipt["document_id"],doc)
+            def report(change=None):
+                data=receipt if change is None else {**receipt,**change}
+                return evaluate(c,"test",{FEES:data},record,latest)["sources"][FEES]
+            def read():
+                return lookup_schedule(c,FEES,sha,"TX")["status"]
+            self.assertEqual(report()["status"],"DIAGNOSTIC_Z3")
+            self.assertEqual(report({"document_id":"wrong"})["reason"],"snapshot_receipt_mismatch")
+            for meta in ({"source_url":url,"rows":True},{"source_url":url,"rows":2},
+                         {"source_url":"https://wrong.example","rows":1}):
+                c.execute("UPDATE documents SET metadata=? WHERE id=?",(canonical(meta),doc))
+                self.assertEqual(report()["reason"],"snapshot_official_source_mismatch")
+                self.assertEqual(read(),"SNAPSHOT_UNAVAILABLE")
+            c.execute("UPDATE documents SET metadata=? WHERE id=?",(canonical({"source_url":url,"rows":1}),doc))
+            c.execute("UPDATE sources SET url='https://wrong.example' WHERE id=?",(FEES,))
+            self.assertEqual(report()["reason"],"snapshot_official_source_mismatch")
+            self.assertEqual(read(),"SNAPSHOT_UNAVAILABLE")
+            source(c,FEES,url,FEES,status="FAILED")
+            self.assertEqual(report()["reason"],"snapshot_official_source_mismatch")
+            self.assertEqual(read(),"VERIFIED_ARCHIVED_SCHEDULE_ROW")
