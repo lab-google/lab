@@ -46,6 +46,18 @@ class CBCTermDepositsTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError,"ambiguous CBC"):
                     parse(f.getvalue().encode("utf-8-sig"),include_terms=True)
 
+    def test_equal_demand_rate_does_not_hide_conflicting_source_identity(self):
+        # The same observed rate does not establish its effective date or bank name.
+        for field, value in ((10, "1140325"), (2, "另一家銀行")):
+            variant = DEMAND.copy()
+            variant[field] = value
+            for rows in ([DEMAND, variant], [variant, DEMAND]):
+                with self.subTest(field=field), self.assertRaisesRegex(ValueError, "conflicting CBC rates"):
+                    parse(make(rows), include_terms=True)
+        duplicates = parse(make([DEMAND, DEMAND]), include_terms=True)
+        self.assertEqual(len(duplicates), 1)
+        self.assertEqual(duplicates[0]["source_lines"], [2, 2])
+
     def test_term_conflicts_fail_closed(self):
         with self.assertRaisesRegex(ValueError,"conflicting CBC rates"):
             parse(make([row(),row(rate="09900")]),include_terms=True)

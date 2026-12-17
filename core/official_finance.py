@@ -71,7 +71,8 @@ def parse(raw,*,include_terms=False):
                   "effective_time_field":get("生效時間")}
         if not kind or get("額度代碼") not in ("00","00000"):continue
         bank=get("金融機構代號")
-        if not bank or not get("金融機構名稱"):continue
+        bank_name=get("金融機構名稱")
+        if not bank or not bank_name:continue
         try:
             dt=date_value(get("資料日期"));effective=date_value(get("生效日期"))
         except ValueError:continue
@@ -82,12 +83,13 @@ def parse(raw,*,include_terms=False):
             if rate is None or not 0<rate<=1:continue
             key=(bank,kind,mode,dt.isoformat())
             if term:key+=(term["term_start_field"],term["term_end_field"])
+            # Equal percentages still need matching effective dates and institutions.
+            identity=(rate,effective,bank_name,term)
             if key in seen:
-                if seen[key][0]!=rate or (term and seen[key][1:]!=(effective,term)):
-                    raise ValueError("conflicting CBC rates")
+                if seen[key]!=identity:raise ValueError("conflicting CBC rates")
                 continue
-            seen[key]=(rate,effective,term)
-            rows.append({"bank_code":bank,"bank_name":get("金融機構名稱"),"kind":kind,"rate_mode":mode,
+            seen[key]=identity
+            rows.append({"bank_code":bank,"bank_name":bank_name,"kind":kind,"rate_mode":mode,
                          "annual_rate":str(rate),"quoted_date":dt.isoformat(),"effective_date":effective.isoformat(),
                          "source_lines":[first_line,reader.line_num],"original":original,**(term or {})})
     if not rows:raise ValueError("no ordinary deposit rate rows")
