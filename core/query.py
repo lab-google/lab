@@ -54,6 +54,10 @@ def main():
     sme.add_argument("--roc-plan-year",required=True,type=int)
     twse=sub.add_parser("twse-turnover-observation")
     for name in ("snapshot","date","code"):twse.add_argument("--"+name,required=True)
+    taifex=sub.add_parser("taifex-schedule-observation")
+    taifex.add_argument("--schedule",required=True,choices=("fees","margin"))
+    for name in ("snapshot","contract"):taifex.add_argument("--"+name,required=True)
+    taifex.add_argument("--report-date")
     local=sub.add_parser("taoyuan-article-observation")
     for name in ("inventory-snapshot","issue-snapshot","as-of"):local.add_argument("--"+name,required=True)
     local.add_argument("--article",required=True,type=int)
@@ -117,6 +121,12 @@ def main():
         if args.cmd=="twse-turnover-observation":
             from core.twse_observations import lookup_turnover
             try:result=lookup_turnover(c,args.snapshot,args.date,args.code)
+            except ValueError as exc:p.error(str(exc))
+            print(json.dumps(result,ensure_ascii=False,indent=2));return
+        if args.cmd=="taifex-schedule-observation":
+            from core.taifex_public_costs import lookup_schedule
+            key={"fees":"taifex_fee_schedule","margin":"taifex_index_margin"}[args.schedule]
+            try:result=lookup_schedule(c,key,args.snapshot,args.contract,args.report_date)
             except ValueError as exc:p.error(str(exc))
             print(json.dumps(result,ensure_ascii=False,indent=2));return
         if args.cmd=="taoyuan-article-observation":

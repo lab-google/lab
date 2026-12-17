@@ -82,6 +82,77 @@ def option_risk_comparisons(c, run, rows, record):
                             "evidence_ids":references})
     return results,incomplete,checks
 
+def schedule_sections(c,doc,key,sha,count,*,historical=False):
+    sql=("SELECT sha256 FROM documents WHERE id=? AND source_id=? "
+         "AND external_id='snapshot' AND raw_sha256=?")
+    entry=c.execute(sql+("" if historical else " AND system_to IS NULL"),(doc,key,sha)).fetchone()
+    if not entry or type(count) is not int or not 0<count<=100000:
+        return None,"snapshot_receipt_mismatch"
+    archived=c.execute("SELECT id,locator,text FROM document_sections WHERE document_id=? LIMIT ?",
+                       (doc,count+1)).fetchall()
+    if len(archived)!=count or {item[1] for item in archived}!={str(i) for i in range(count)}:
+        return None,"incomplete_snapshot_sections"
+    ordered=sorted(archived,key=lambda item:int(item[1]))
+    try:
+        decoded=[json.loads(raw) for _,_,raw in ordered]
+        if not all(isinstance(row,dict) for row in decoded) or digest(archive_payload(key,sha,decoded))!=entry[0]:
+            raise ValueError("archived rows differ")
+    except (ValueError,TypeError):
+        return None,"unverified_snapshot_content"
+    return list(zip(ordered,decoded)),None
+
+
+def lookup_schedule(c,key,snapshot,contract,report_date=None):
+    """Read one exact published row, never a live quote or client cost."""
+    if key not in FIELDS or not isinstance(snapshot,str) or not re.fullmatch(r"[0-9a-f]{64}",snapshot):
+        raise ValueError("a known schedule and explicit SHA-256 are required")
+    if not isinstance(contract,str) or not contract or contract.strip()!=contract or len(contract)>120:
+        raise ValueError("exact published contract label is required")
+    if key=="taifex_fee_schedule":
+        if report_date is not None or not re.fullmatch(r"[A-Z0-9]{1,16}",contract):
+            raise ValueError("fee rows require an exact contract code and have no report date")
+    else:
+        if not isinstance(report_date,str) or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}",report_date):
+            raise ValueError("margin rows require their exact report date")
+        date.fromisoformat(report_date)
+    docs=c.execute("""SELECT id,sha256,metadata FROM documents WHERE source_id=?
+        AND external_id='snapshot' AND raw_sha256=? ORDER BY fetched_at DESC,id""",(key,snapshot)).fetchall()
+    verified={}
+    for doc,version,rawmeta in docs:
+        try:
+            meta=json.loads(rawmeta)
+            if meta.get("source_url")!=URLS[key]:continue
+            sections,_=schedule_sections(c,doc,key,snapshot,meta.get("rows"),historical=True)
+            if sections is not None:verified.setdefault(version,(doc,sections))
+        except (ValueError,TypeError,AttributeError):continue
+    if len(verified)!=1:return {"status":"SNAPSHOT_UNAVAILABLE"}
+    doc,sections=next(iter(verified.values()))
+    found=[]
+    for (sec,loc,_),row in sections:
+        label=row.get("Contract")
+        if not isinstance(label,str) or label.strip()!=contract:continue
+        if key=="taifex_index_margin" and str(row.get("Date"))!=report_date.replace("-",""):continue
+        try:recorded=parse(row,key)
+        except (ValueError,KeyError,TypeError,ZeroDivisionError):
+            return {"status":"INVALID_OBSERVATION"}
+        if recorded is not None:found.append((sec,loc,recorded))
+    if len(found)!=1:
+        return {"status":"AMBIGUOUS_OBSERVATION" if found else "NO_OBSERVATION"}
+    sec,loc,(_,day,category,values)=found[0]
+    nums=z3.Reals(" ".join(FIELDS[key]));solver=z3.Solver();solver.set(timeout=5000)
+    known=[x==z3.RealVal(str(value)) for x,value in zip(nums,values)]
+    constraints=[x>=0 for x in nums]
+    if key=="taifex_index_margin":constraints.extend((nums[0]<=nums[1],nums[1]<=nums[2]))
+    else:constraints.append(nums[-1]<=1)
+    solver.add(*known)
+    if solver.check(z3.And(*constraints))!=z3.sat or solver.check(z3.Not(z3.And(*constraints)))!=z3.unsat:
+        return {"status":"UNVERIFIED_OBSERVATION"}
+    return {"status":"VERIFIED_ARCHIVED_SCHEDULE_ROW","contract":contract,"report_date":day,"kind":category,
+            "published":dict(zip(FIELDS[key],map(str,values))),
+            "provenance":{"url":URLS[key],"raw_sha256":snapshot,"document_id":doc,"section_id":sec,"original_position":int(loc)},
+            "scope":"Published exchange schedule row only; margin A/B/C are parameters, not account collateral; fees are not broker costs or current offers"}
+
+
 def evaluate(c,run,report,record,latest):
     by_source={};all_checks=[]
     for key,fields in FIELDS.items():
@@ -91,27 +162,12 @@ def evaluate(c,run,report,record,latest):
         by_source[key]=output
         if not doc:
             continue
-        matched=c.execute("SELECT sha256 FROM documents WHERE id=? AND source_id=? AND external_id='snapshot' AND raw_sha256=? AND system_to IS NULL",
-                          (doc,key,src.get("raw_sha256"))).fetchone()
-        if not matched or type(src.get("rows")) is not int or src["rows"]<=0:
-            output["reason"]="snapshot_receipt_mismatch"
-            continue
-        archived=c.execute("SELECT id,locator,text FROM document_sections WHERE document_id=? ORDER BY locator",(doc,)).fetchall()
-        # Proofs must use the complete indexed feed bound by this run's receipt,
-        # including the blank placeholders that affect source completeness.
-        if len(archived)!=src["rows"] or {row[1] for row in archived}!={str(i) for i in range(len(archived))}:
-            output["reason"]="incomplete_snapshot_sections"
-            continue
-        ordered=sorted(archived,key=lambda item:int(item[1]))
-        try:
-            decoded=[json.loads(raw) for _,_,raw in ordered]
-            if digest(archive_payload(key,src["raw_sha256"],decoded))!=matched[0]:
-                raise ValueError("archived rows differ")
-        except (ValueError,KeyError,TypeError):
-            output["reason"]="unverified_snapshot_content"
+        entries,reason=schedule_sections(c,doc,key,src.get("raw_sha256"),src.get("rows"))
+        if reason:
+            output["reason"]=reason
             continue
         candidates={};ambiguous=set();checks=[]
-        for (sec,loc,raw),decoded_row in zip(ordered,decoded):
+        for (sec,loc,raw),decoded_row in entries:
             try:
                 row=parse(decoded_row,key)
                 if row is None:

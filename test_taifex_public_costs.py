@@ -111,3 +111,30 @@ class TaifexCosts(unittest.TestCase):
             self.assertEqual(out["sources"][FEES]["normalized_rows"],[])
             with self.assertRaisesRegex(ValueError,"TAIFEX schedule raw"):
                 index(c,FEES,raw,"0"*64)
+
+    def test_exact_readonly_schedule_lookup_does_not_infer_date_or_accept_duplicate(self):
+        from core.pipeline import index
+        from core.taifex_public_costs import lookup_schedule
+        with connect(":memory:") as c:
+            entries=((FEES,[{"Contract":""},FEE]),(MARGIN,[MARGINS]))
+            sha={}
+            for key,rows in entries:
+                source(c,key,URLS[key],key)
+                raw=canonical(rows).encode();sha[key]=digest(raw)
+                index(c,key,raw,sha[key])
+            initial=c.total_changes
+            fee=lookup_schedule(c,FEES,sha[FEES],"TX")
+            self.assertEqual(fee["report_date"],None)
+            self.assertEqual(fee["published"]["TransactionFee"],"12")
+            self.assertEqual(fee["provenance"]["original_position"],1)
+            margin=lookup_schedule(c,MARGIN,sha[MARGIN],MARGINS["Contract"],"2026-12-14")
+            self.assertEqual(margin["kind"],"option_risk_parameter")
+            self.assertEqual(lookup_schedule(c,MARGIN,sha[MARGIN],MARGINS["Contract"],"2026-12-15")["status"],"NO_OBSERVATION")
+            with self.assertRaises(ValueError):lookup_schedule(c,FEES,sha[FEES],"TX","2026-12-14")
+            self.assertEqual(initial,c.total_changes)
+            duplicate=canonical([FEE,FEE]).encode()
+            index(c,FEES,duplicate,digest(duplicate))
+            self.assertEqual(lookup_schedule(c,FEES,digest(duplicate),"TX")["status"],"AMBIGUOUS_OBSERVATION")
+            original=c.execute("SELECT id FROM documents WHERE raw_sha256=?",(sha[FEES],)).fetchone()[0]
+            c.execute("DELETE FROM document_sections WHERE document_id=? AND locator='0'",(original,))
+            self.assertEqual(lookup_schedule(c,FEES,sha[FEES],"TX")["status"],"SNAPSHOT_UNAVAILABLE")
