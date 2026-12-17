@@ -37,6 +37,8 @@ def main():
     dd=sub.add_parser("decision");dd.add_argument("decision_id");dd.add_argument("--evidence-limit",type=int,default=20);dd.add_argument("--evidence-offset",type=int,default=0)
     inv=sub.add_parser("invoice-check");inv.add_argument("--period",required=True)
     cloud=sub.add_parser("cloud-million-check");cloud.add_argument("--period",required=True)
+    gazette=sub.add_parser("gazette-notice")
+    for name in ("snapshot","meta-id","as-of"):gazette.add_argument("--"+name,required=True)
     award=sub.add_parser("mof-award-observation")
     for name in ("snapshot","agency","case","sequence","as-of"):award.add_argument("--"+name,required=True)
     cbc=sub.add_parser("cbc-term-observation")
@@ -62,6 +64,11 @@ def main():
                 number=getpass(prompt)
             else:number=sys.stdin.readline(64).rstrip("\r\n")
             try:result=check_number(c,args.period,number)
+            except ValueError as exc:p.error(str(exc))
+            print(json.dumps(result,ensure_ascii=False,indent=2));return
+        if args.cmd=="gazette-notice":
+            from core.gazette_calendar import lookup
+            try:result=lookup(c,args.snapshot,args.meta_id,args.as_of)
             except ValueError as exc:p.error(str(exc))
             print(json.dumps(result,ensure_ascii=False,indent=2));return
         if args.cmd=="mof-award-observation":

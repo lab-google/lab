@@ -52,8 +52,11 @@ class GazetteCalendarTest(unittest.TestCase):
                     self.assertTrue(all(x["matched"] for x in near["checks"]))
                 self.assertTrue(all(x["matched"] and not x["executable_profit"] for x in data["checks"]))
                 self.assertEqual(g.evaluate(c, "wrong", {g.KEY:{**r,"raw_sha256":"missing"}}, record)["status"],"SOURCE_UNAVAILABLE")
+                bad=b"<!DOCTYPE Gazette><Gazette/>"
                 with self.assertRaisesRegex(ValueError, "invalid gazette XML"):
-                    index(c, g.KEY, b"<!DOCTYPE Gazette><Gazette/>", "irrelevant")
+                    index(c, g.KEY, bad, digest(bad))
+                with self.assertRaisesRegex(ValueError, "raw identity mismatch"):
+                    index(c, g.KEY, raw, "0"*64)
             with connect(db) as c:
                 result = reload_solver_models(c, "fixture")
                 self.assertEqual((result["status"], result["reloaded"]), ("PASS", 4))
@@ -107,3 +110,38 @@ class GazetteCalendarTest(unittest.TestCase):
                 self.assertEqual(data["counts"], {"no_deadline_listed": 1})
                 self.assertEqual(data["excluded"], {"future_publication": 1})
                 self.assertEqual(data["notices"], [])
+
+    def test_read_only_lookup_rejects_duplicates_and_never_guesses_missing_deadline(self):
+        from core.query import readonly
+        a,d="中華民國115年12月15日","中華民國115年12月29日"
+        raw=xml(("1",a,d,"14"),("2",a,"",""),("3",a,"","14"),("4",a,d,"15"),
+                ("5",a,d,"14"),("5",a,d,"14"))
+        h=digest(raw)
+        with tempfile.TemporaryDirectory() as tmp:
+            path=Path(tmp)/"test.sqlite"
+            with connect(path) as c:
+                source(c,g.KEY,g.URL,g.KEY)
+                receipt=index(c,g.KEY,raw,h)
+                newer=xml(("1",a,"",""))
+                index(c,g.KEY,newer,digest(newer))
+                out=g.evaluate(c,"durations",{g.KEY:receipt},record,as_of="2026-12-29")
+                self.assertEqual(out["excluded"]["invalid_or_inconsistent_deadline"],2)
+            with readonly(path) as c:
+                find=lambda id,day="2026-12-29":g.lookup(c,h,id,day)
+                self.assertEqual(find("1","2026-12-14"),{"status":"NOT_PUBLISHED_AT_CUTOFF"})
+                for day,rel,signed in (("2026-12-16","before_deadline_day",13),
+                        ("2026-12-29","deadline_day",0),("2026-12-30","after_deadline_day",-1)):
+                    row=find("1",day)
+                    self.assertEqual(row["status"],"VERIFIED_ARCHIVED_DEADLINE")
+                    self.assertEqual((row["as_of_relation"],row["signed_calendar_days_until_deadline"]),(rel,signed))
+                    self.assertEqual(row["provenance"]["locator"],"Record[1]:1")
+                self.assertEqual(find("2")["status"],"NO_DEADLINE_LISTED")
+                for key in ("3","4"):
+                    self.assertEqual(find(key)["status"],"UNVERIFIED_DEADLINE")
+                self.assertEqual(find("5"),{"status":"AMBIGUOUS_NOTICE"})
+                self.assertEqual(find("8"),{"status":"NO_NOTICE"})
+            with connect(path) as c:
+                c.execute("UPDATE document_sections SET locator='Record[99]:2' WHERE document_id=? AND locator='Record[2]:2'",
+                          (receipt["document_id"],))
+            with readonly(path) as c:
+                self.assertEqual(g.lookup(c,h,"1","2026-12-29"),{"status":"SNAPSHOT_UNAVAILABLE"})

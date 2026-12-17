@@ -21,6 +21,7 @@ SCOPE = ("Taipei calendar-date evidence from a daily gazette snapshot; the liste
 
 
 def store(c, raw, sha):
+    if digest(raw)!=sha:raise ValueError("gazette archive raw identity mismatch")
     try:
         text = raw.decode("utf-8-sig")
         if re.search(r"<!\s*(?:DOCTYPE|ENTITY)", text, re.I):
@@ -81,35 +82,109 @@ def publication_coverage(c, run, rows, cutoff, record):
     return checks
 
 
-def evaluate(c, run, report, record, *, as_of=None):
-    source = report.get(KEY, {})
-    if source.get("status") != "OBSERVED":
-        return {"status": "SOURCE_UNAVAILABLE", "checks": []}
-    docs = c.execute("SELECT id,metadata,sha256 FROM documents WHERE source_id=? AND id=? AND raw_sha256=?",
-                     (KEY, source.get("document_id"), source.get("raw_sha256"))).fetchall()
-    if len(docs) != 1:
-        return {"status": "SOURCE_UNAVAILABLE", "checks": []}
-    doc, metadata, archive_digest = docs[0]
-    cutoff = date.fromisoformat(as_of) if as_of else datetime.now(ZoneInfo("Asia/Taipei")).date()
+def archived_snapshot(c,source):
+    if source.get("status")!="OBSERVED":raise LookupError("gazette source unavailable")
+    result=c.execute("""SELECT id,metadata,sha256 FROM documents
+        WHERE source_id=? AND external_id='snapshot' AND id=? AND raw_sha256=?""",
+        (KEY,source.get("document_id"),source.get("raw_sha256"))).fetchone()
+    if not result:raise LookupError("gazette source unavailable")
+    doc,metadata,archive_digest=result
     try:
-        expected = json.loads(metadata)["rows"]
-        snapshots = [(sec, loc, text, json.loads(text)) for sec, loc, text in c.execute(
-            "SELECT id,locator,text FROM document_sections WHERE document_id=? ORDER BY locator", (doc,))]
-        if type(expected) is not int or not 1 <= expected <= 5000 or len(snapshots) != expected:
+        expected=json.loads(metadata)["rows"]
+        if ("rows" in source and (type(source["rows"]) is not int or source["rows"]!=expected)):
+            raise ValueError("mismatched archive receipt count")
+        stored=c.execute("SELECT id,locator,text FROM document_sections WHERE document_id=?",(doc,)).fetchall()
+        if type(expected) is not int or not 1<=expected<=5000 or len(stored)!=expected:
             raise ValueError("incomplete archive")
-        indexed = {}
-        for _, loc, _, row in snapshots:
-            hit = re.fullmatch(r"Record\[([1-9][0-9]*)\]:(.*)", loc)
-            if (not hit or set(row) != set(FIELDS) or any(not isinstance(row[f], str) for f in FIELDS)
-                    or hit[2] != row["MetaId"]):
+        indexed={}
+        for sec,loc,text in stored:
+            row=json.loads(text)
+            hit=re.fullmatch(r"Record\[([1-9][0-9]*)\]:(.*)",loc)
+            if (not hit or set(row)!=set(FIELDS) or any(not isinstance(row[f],str) for f in FIELDS)
+                    or hit[2]!=row["MetaId"] or int(hit[1]) in indexed):
                 raise ValueError("invalid archive locator")
-            indexed[int(hit[1])] = row
-        if set(indexed) != set(range(1, expected+1)) or len(indexed) != len(snapshots):
+            indexed[int(hit[1])]=(sec,loc,text,row)
+        if set(indexed)!=set(range(1,expected+1)):
             raise ValueError("incomplete archive positions")
-        if digest([2, source["raw_sha256"], [indexed[i] for i in range(1, expected+1)]]) != archive_digest:
+        ordered=list(indexed[i] for i in range(1,expected+1))
+        if digest([2,source["raw_sha256"],[x[3] for x in ordered]])!=archive_digest:
             raise ValueError("gazette archive content mismatch")
-    except (KeyError, TypeError, ValueError):
-        return {"status": "SOURCE_INCOMPLETE", "checks": []}
+        return doc,ordered
+    except (KeyError,TypeError,ValueError) as exc:
+        raise ValueError("unverified gazette archive") from exc
+
+
+def deadline(row,published):
+    if not row["Comment_Deadline"]:
+        if row["Comment_Days"]:
+            raise ValueError("deadline missing from notice with listed duration")
+        return None
+    end=roc(row["Comment_Deadline"])
+    raw_days=row["Comment_Days"]
+    if end<=published or (raw_days and (not re.fullmatch(r"[0-9]{1,4}",raw_days)
+                        or int(raw_days)!=(end-published).days)):
+        raise ValueError("conflicting dates")
+    return end
+
+
+def deadline_calendar(published,end,cutoff):
+    """Shared model for scheduled checks and historical lookup."""
+    p,d,query,remaining=z3.Ints("official_publication_day listed_deadline_day query_calendar_day signed_days_until_deadline")
+    window,elapsed=z3.Ints("listed_window_days elapsed_since_publication_days")
+    days_until=(end-cutoff).days
+    window_days,elapsed_days=(end-published).days,(cutoff-published).days
+    label="before_deadline_day" if cutoff<end else ("deadline_day" if cutoff==end else "after_deadline_day")
+    categories={"before_deadline_day":remaining>0,"deadline_day":remaining==0,"after_deadline_day":remaining<0}
+    claim=z3.And(categories[label],remaining==days_until,window==window_days,
+                 elapsed==elapsed_days,window==elapsed+remaining)
+    terms=(p==published.toordinal(),d==end.toordinal(),query==cutoff.toordinal(),
+           p<=query,d>p,remaining==d-query,window==d-p,elapsed==query-p)
+    return {"published":str(published),"listed_deadline":str(end),"as_of_relation":label,
+            "signed_calendar_days_until_deadline":days_until,
+            "calendar_days_from_publication_to_deadline":window_days,
+            "calendar_days_since_publication":elapsed_days},terms,claim
+
+
+def lookup(c,snapshot,meta_id,as_of):
+    if not isinstance(snapshot,str) or not re.fullmatch(r"[0-9a-f]{64}",snapshot):
+        raise ValueError("snapshot must be a SHA-256")
+    if not isinstance(meta_id,str) or not re.fullmatch(r"[1-9][0-9]{0,12}",meta_id):
+        raise ValueError("invalid gazette MetaId")
+    if not isinstance(as_of,str) or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}",as_of):
+        raise ValueError("as-of must be YYYY-MM-DD")
+    cutoff=date.fromisoformat(as_of)
+    found=c.execute("""SELECT id FROM documents WHERE source_id=? AND external_id='snapshot'
+        AND raw_sha256=? ORDER BY fetched_at DESC,id LIMIT 1""",(KEY,snapshot)).fetchone()
+    if not found:return {"status":"SNAPSHOT_UNAVAILABLE"}
+    try:
+        doc,items=archived_snapshot(c,{"status":"OBSERVED","document_id":found[0],"raw_sha256":snapshot})
+    except (LookupError,ValueError):
+        return {"status":"SNAPSHOT_UNAVAILABLE"}
+    matches=[item for item in items if item[3]["MetaId"]==meta_id]
+    if len(matches)!=1:return {"status":"AMBIGUOUS_NOTICE" if matches else "NO_NOTICE"}
+    sec,loc,_,row=matches[0]
+    if not row["Title"]:return {"status":"UNVERIFIED_NOTICE"}
+    try:published=roc(row["Date_Published"])
+    except ValueError:return {"status":"UNVERIFIED_NOTICE"}
+    if cutoff<published:return {"status":"NOT_PUBLISHED_AT_CUTOFF"}
+    result={"meta_id":meta_id,"title":row["Title"],"published":str(published),"as_of_date":as_of,
+            "provenance":{"document_id":doc,"section_id":sec,"locator":loc,"url":URL,"raw_sha256":snapshot},"scope":SCOPE}
+    try:end=deadline(row,published)
+    except ValueError:return {**result,"status":"UNVERIFIED_DEADLINE"}
+    if end is None:return {**result,"status":"NO_DEADLINE_LISTED"}
+    calendar,terms,claim=deadline_calendar(published,end,cutoff)
+    solver=z3.Solver();solver.set(timeout=5000);solver.add(*terms)
+    if solver.check(claim)!=z3.sat or solver.check(z3.Not(claim))!=z3.unsat:
+        return {**result,"status":"UNVERIFIED_DEADLINE"}
+    return {**result,**calendar,"status":"VERIFIED_ARCHIVED_DEADLINE"}
+
+
+def evaluate(c,run,report,record,*,as_of=None):
+    source=report.get(KEY,{})
+    try:doc,snapshots=archived_snapshot(c,source)
+    except LookupError:return {"status":"SOURCE_UNAVAILABLE","checks":[]}
+    except ValueError:return {"status":"SOURCE_INCOMPLETE","checks":[]}
+    cutoff=date.fromisoformat(as_of) if as_of else datetime.now(ZoneInfo("Asia/Taipei")).date()
     ids = Counter(row["MetaId"] for _, _, _, row in snapshots)
     counts, excluded, by_day = Counter(), Counter(), Counter()
     checks, notices, publications = [], [], []
@@ -128,40 +203,20 @@ def evaluate(c, run, report, record, *, as_of=None):
             continue
         by_day[published.isoformat()] += 1
         publications.append((published, doc, loc, text, sec))
-        if not row["Comment_Deadline"]:
-            counts["no_deadline_listed"] += 1
-            continue
-        try:
-            end = roc(row["Comment_Deadline"])
-            raw_days = row["Comment_Days"]
-            if end <= published or (raw_days and (not re.fullmatch(r"[0-9]{1,4}", raw_days)
-                              or int(raw_days) != (end - published).days)):
-                raise ValueError("conflicting dates")
+        try:end=deadline(row,published)
         except ValueError:
-            excluded["invalid_or_inconsistent_deadline"] += 1
+            excluded["invalid_or_inconsistent_deadline"]+=1
             continue
-        p, d, query, remaining = z3.Ints("official_publication_day listed_deadline_day query_calendar_day signed_days_until_deadline")
-        window, elapsed = z3.Ints("listed_window_days elapsed_since_publication_days")
-        days_until = (end - cutoff).days
-        window_days, elapsed_days = (end - published).days, (cutoff - published).days
-        label = "before_deadline_day" if cutoff < end else ("deadline_day" if cutoff == end else "after_deadline_day")
-        categories = {"before_deadline_day": remaining > 0, "deadline_day": remaining == 0, "after_deadline_day": remaining < 0}
-        matches_calendar = z3.And(categories[label], remaining == days_until,
-                                  window == window_days, elapsed == elapsed_days,
-                                  window == elapsed + remaining)
-        ev = evidence(c, doc, loc, text, sec)
-        for name, condition, expected in (("stated", matches_calendar, "SAT"),
-                                          ("opposite", z3.Not(matches_calendar), "UNSAT")):
-            solver = z3.Solver()
-            solver.add(p == published.toordinal(), d == end.toordinal(), query == cutoff.toordinal(),
-                       p <= query, d > p, remaining == d - query, window == d - p,
-                       elapsed == query - p, condition)
-            checks.append(record(c, run, KEY, f"{id}:{cutoff}:{name}", solver, expected, [ev], SCOPE))
-        counts[label] += 1
-        notices.append({"meta_id": id, "published": str(published), "listed_deadline": str(end),
-                        "as_of_relation": label, "signed_calendar_days_until_deadline": days_until,
-                        "calendar_days_from_publication_to_deadline": window_days,
-                        "calendar_days_since_publication": elapsed_days, "evidence": ev})
+        if end is None:
+            counts["no_deadline_listed"]+=1
+            continue
+        date_result,terms,claim=deadline_calendar(published,end,cutoff)
+        ev=evidence(c,doc,loc,text,sec)
+        for name,condition,expected in (("stated",claim,"SAT"),("opposite",z3.Not(claim),"UNSAT")):
+            solver=z3.Solver();solver.add(*terms,condition)
+            checks.append(record(c,run,KEY,f"{id}:{cutoff}:{name}",solver,expected,[ev],SCOPE))
+        counts[date_result["as_of_relation"]]+=1
+        notices.append({"meta_id":id,**date_result,"evidence":ev})
     coverage = publication_coverage(c, run, publications, cutoff, record)
     coverage_status = "DIAGNOSTIC_Z3" if coverage and all(x["matched"] for x in coverage) else (
         "FAILED" if coverage else "NO_MODEL")
