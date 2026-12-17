@@ -44,3 +44,41 @@ def parse(raw):
     # Never choose one of conflicting interpretations.
     if any(r!=results[0] for r in results[1:]):raise ValueError("conflicting decoded rows")
     return results[0]
+
+
+HTML_KEYS=frozenset(("bank_deposit","bank_deposit_en","bank_deposit_dated"))
+
+
+def archive_payload(key,sha,rows):
+    return ["bot_demand_v1",key,sha,rows]
+
+
+def validated_html_snapshot(c,key,receipt):
+    """Use the exact original receipt and all normalized ordered rows."""
+    import json
+    from core.db import digest
+    if key not in HTML_KEYS or not isinstance(receipt,dict) or receipt.get("status")!="OBSERVED":
+        return None
+    doc,sha,count=(receipt.get(k) for k in ("document_id","raw_sha256","rows"))
+    if (not isinstance(doc,str) or not isinstance(sha,str) or not re.fullmatch(r"[0-9a-f]{64}",sha)
+            or type(count) is not int or not 1<=count<=20):return None
+    found=c.execute("""SELECT sha256,metadata FROM documents WHERE id=? AND source_id=?
+                       AND external_id='snapshot' AND raw_sha256=?""",(doc,key,sha)).fetchone()
+    if not found:return None
+    try:
+        meta=json.loads(found[1])
+        if type(meta["rows"]) is not int or meta["rows"]!=count:return None
+        rows=c.execute("SELECT id,locator,text FROM document_sections WHERE document_id=?",(doc,)).fetchall()
+        if len(rows)!=count:return None
+        by_position={}
+        for sec,where,raw in rows:
+            if not re.fullmatch(r"0|[1-9][0-9]*",where) or sec!=digest([doc,where]):return None
+            i=int(where)
+            if i in by_position:return None
+            value=json.loads(raw)
+            if not isinstance(value,dict):return None
+            by_position[i]=(sec,where,raw,value)
+        ordered=[by_position[i] for i in range(count)]
+        if digest(archive_payload(key,sha,[row[3] for row in ordered]))!=found[0]:return None
+    except (AttributeError,KeyError,TypeError,ValueError):return None
+    return doc,ordered

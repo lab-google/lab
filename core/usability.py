@@ -360,18 +360,24 @@ def futures(c,run,report):
     return history
 
 
-def deposit(c,run,report):
+def deposit(c,run,report,*,as_of=None):
+    from core.cbc_term_deposits import validated_snapshot as validated_cbc
+    from core.deposit_source import validated_html_snapshot,today as taipei_today
     keys=[k for k in ("bank_deposit","bank_deposit_en","bank_deposit_dated","bank_deposit_cbc") if report.get(k,{}).get("status")=="OBSERVED"]
     if not keys:return {"status":"FAILED","missing":"deposit quote rows in language and dated official versions"}
-    from datetime import datetime
-    from zoneinfo import ZoneInfo
-    today=datetime.now(ZoneInfo("Asia/Taipei")).date().isoformat()
-    candidates={};observed_dates=set()
+    today=(as_of or taipei_today()).isoformat()
+    candidates={};observed_dates=set();unverified=[]
     for key in keys:
-        d=latest(c,key)
-        for sec,loc,raw in c.execute("SELECT id,locator,text FROM document_sections WHERE document_id=?",(d,)):
-            row=json.loads(raw)
-            if row.get("kind") in ("term","term_savings"):continue
+        if key=="bank_deposit_cbc":
+            snapshot=validated_cbc(c,report[key])
+            archived=(snapshot[0],snapshot[2]) if snapshot else None
+        else:
+            archived=validated_html_snapshot(c,key,report[key])
+        if archived is None:
+            unverified.append(key);continue
+        d,rows=archived
+        for sec,loc,raw,row in rows:
+            if row.get("kind") not in ("demand","savings"):continue
             quoted=row.get("quoted_date")
             if not quoted or quoted>today:continue
             observed_dates.add(quoted)
@@ -395,7 +401,7 @@ def deposit(c,run,report):
             objective=O("sub",S(rate,V("principal")),V("cost")),evidence=[ev],scope="CONDITIONAL" if latest_date==today else "HISTORICAL",
             missing=["actual deposit eligibility","interest convention","future rate","tax and fees"])
         checks.extend(analyze(c,run,"bank_deposit",":".join(kind),ir)["checks"])
-    return {"status":"PARTIAL_Z3" if checks and not conflicts and all(x["matched"] for x in checks) else "FAILED","checks":checks,"sources":keys,"conflicts":conflicts,"quoted_date":latest_date,"current_date":today,"freshness":"TODAY" if latest_date==today else "HISTORICAL","missing":"actual account eligibility, daily interest convention, future rate, fees and tax"}
+    return {"status":"PARTIAL_Z3" if checks and not conflicts and all(x["matched"] for x in checks) else "FAILED","checks":checks,"sources":[key for key in keys if key not in unverified],"unverified_sources":unverified,"conflicts":conflicts,"quoted_date":latest_date,"current_date":today,"freshness":"TODAY" if latest_date==today else "HISTORICAL","missing":"actual account eligibility, daily interest convention, future rate, fees and tax"}
 
 def card_notice(c,run):
     doc=latest(c,"credit_notice")
