@@ -122,6 +122,13 @@ def main():
     for name in ("snapshot","game","issue","known-at"):
         lottery_pool.add_argument("--"+name,required=True)
     lottery_pool.add_argument("--raw-dir",default="out/raw")
+    from core.voucher_archive import KINDS as voucher_scopes, ADOPTION as adoption_cases
+    voucher=sub.add_parser("voucher-archive")
+    for name in ("rule-snapshot","advisory-snapshot","on","known-at"):
+        voucher.add_argument("--"+name,required=True)
+    voucher.add_argument("--scope",choices=voucher_scopes,default="unknown")
+    voucher.add_argument("--early-adoption",choices=adoption_cases,default="unknown")
+    voucher.add_argument("--raw-dir",default="out/raw")
     wage=sub.add_parser("occupational-wage-band")
     for name in ("csv-snapshot","json-snapshot","notice-snapshot","effective-on","known-at"):
         wage.add_argument("--"+name,required=True)
@@ -319,6 +326,12 @@ def main():
         if args.cmd=="lottery-pool-reconciliation":
             from core.lottery_pool import lookup
             try:result=lookup(c,args.raw_dir,args.snapshot,args.game,args.issue,args.known_at)
+            except ValueError as exc:p.error(str(exc))
+            print(json.dumps(result,ensure_ascii=False,indent=2));return
+        if args.cmd=="voucher-archive":
+            from core.voucher_archive import lookup
+            try:result=lookup(c,args.raw_dir,(args.rule_snapshot,args.advisory_snapshot),
+                              args.on,args.scope,args.early_adoption,args.known_at)
             except ValueError as exc:p.error(str(exc))
             print(json.dumps(result,ensure_ascii=False,indent=2));return
         if args.cmd=="occupational-wage-band":

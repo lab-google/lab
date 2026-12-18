@@ -64,6 +64,8 @@ URLS={
  "commodity_page":"https://data.moa.gov.tw/open_search.aspx?id=037",
  "commodity_csv":"https://data.moa.gov.tw/Service/OpenData/FromM/FarmTransData.aspx?FOTT=CSV&IsTransData=1&UnitId=037",
 }
+from core.voucher_archive import URLS as VOUCHER_URLS, store as store_voucher
+URLS.update(VOUCHER_URLS)
 from core.occupational_wage_bands import (
     CSV as OCCUPATIONAL_CSV, JSON as OCCUPATIONAL_JSON, URLS as OCCUPATIONAL_URLS, store as store_occupational,
 )
@@ -256,6 +258,7 @@ def index(c,key,raw,h):
     if key in LOCAL_ORDINANCE_URLS:return store_local_ordinance(c,key,raw,h)
     if key in VAT_THRESHOLD_URLS:return store_vat_threshold(c,key,raw,h)
     if key==GAZETTE_KEY:return store_gazette(c,raw,h)
+    if key in VOUCHER_URLS:return store_voucher(c,key,raw,h)
     if key in OCCUPATIONAL_URLS:return store_occupational(c,key,raw,h)
     if key in EMPLOYMENT_URLS:return store_employment_amendment(c,key,raw,h)
     if key in PAYMENT_LIMIT_URLS:return store_payment_limits(c,key,raw,h)
@@ -472,6 +475,8 @@ def main():
         report["fsc_remittance_diagnostic"]=remittance_audit(c,run,report,RAW,record)
         from core.lottery_pool import audit as lottery_pool_audit
         report["lottery_pool_diagnostic"]=lottery_pool_audit(c,run,report.get("lottery",{}),RAW,record)
+        from core.voucher_archive import audit as voucher_audit
+        report["voucher_archive"]=voucher_audit(c,run,report,RAW,record)
         from core.occupational_wage_bands import audit as occupational_audit
         report["occupational_wage_bands"]=occupational_audit(c,run,report,RAW,record)
         from core.gdp_release_vintages import audit as gdp_release_audit

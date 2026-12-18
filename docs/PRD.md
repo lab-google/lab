@@ -1184,3 +1184,7 @@ TWSE 歷史股票稅額情境分開核對行情與上市公司名冊的官方來
 ### 勞保局災保級距的封存版次（020／029，局部）
 
 `python -m core.query --db state/lab.sqlite occupational-wage-band --raw-dir out/raw --csv-snapshot SHA --json-snapshot SHA --notice-snapshot SHA --wage-twd 69801 --effective-on 2026-12-18 --known-at ISO8601含時區`。開放資料 #170557 的兩種格式須完全一致，另驗勞保局公告的下一版日期；首末列保留開放端點。資料未入庫時不得回溯聲稱當時已知，並拒絕把舊表用到 116 年。只證實表列正整元界線，不計個人保費、給付、資格或法規適用。
+
+### 封存禮券規定：履約保障與使用期限分流（014／041，局部）
+
+`python -m core.query --db state/lab.sqlite voucher-archive --raw-dir out/raw --rule-snapshot SHA --advisory-snapshot SHA --on YYYY-MM-DD --known-at ISO8601含時區 --scope assumed-in-scope`。封存聯合公告原文及消保提醒，分開公告後自願採用、一般生效、從出售日起算之履約保障、發行人責任與不得記載的使用期限。不把優惠／供應期限、免費券或未判斷的券種一概視為適用；未取得原件時也不冒稱當時已知。此功能只重現選定公告，不對現行法或個案作認定。
