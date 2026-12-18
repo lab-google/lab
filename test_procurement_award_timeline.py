@@ -263,3 +263,20 @@ class ProcurementAwardTimelineTests(unittest.TestCase):
             self.assertEqual(failed["status"],"FAILED")
             ok=full_history(c,"valid-timeline",report,latest,record,as_of="2025-01-09")
             self.assertEqual(ok["status"],"DIAGNOSTIC_Z3")
+
+    def test_lag_buckets_honor_boundary_and_hide_failed_results(self):
+        from datetime import date,timedelta
+        seed={**parse(RAW,KEY)[0],"evidence_id":"fixture"}
+        adjudicated=date(2025,1,7)
+        rows=[{**seed,"case":str(i),"publication_date":str(adjudicated+timedelta(days=d))}
+              for i,d in enumerate((0,1,7,8,30,31,32))]
+        with connect(":memory:") as c:
+            ok=evaluate(c,"lag",rows,"2025-02-07",record)
+            self.assertEqual(ok["publication_lag_distribution"],
+                             {"same_day":1,"1_to_7_days":2,"8_to_30_days":2,"31_days_or_more":1})
+            self.assertEqual(ok["excluded"],{"published_after_cutoff":1})
+            def broken(*args):
+                outcome=record(*args)
+                return {**outcome,"matched":False} if args[3].endswith("mixed_budget_and_award") else outcome
+            bad=evaluate(c,"bad",rows,"2025-02-07",broken)
+            self.assertIsNone(bad["publication_lag_distribution"])
