@@ -120,6 +120,23 @@ class AgriTraceTest(unittest.TestCase):
                 [combined]=[r for r in weighted["reports"] if r["rows"]==2]
                 self.assertEqual((combined["amount"],combined["kilograms"],combined["amount_per_kg"]),("16","5","16/5"))
                 self.assertTrue(all(x["matched"] and not x["executable_profit"] for x in weighted["checks"]))
+                import z3
+                smt=c.execute("SELECT model FROM solver_results WHERE run_id=? AND model LIKE ?",
+                              ("weighted","%observed_market_kg%")).fetchall()
+                self.assertTrue(smt, "weighted proof must contain the observed mass")
+                for (model,) in smt:
+                    self.assertIn("observed_market_amount",model)
+                    self.assertIn("observed_market_kg",model)
+                witnesses=[]
+                for (model,) in smt:
+                    solver=z3.Solver();solver.from_string(model)
+                    if solver.check()==z3.sat:witnesses.append(solver)
+                [witness]=witnesses
+                index_of_combined=weighted["reports"].index(combined)
+                witness.add(z3.Int("weighted_market_group")==index_of_combined)
+                self.assertEqual(witness.check(),z3.sat)
+                witness.add(z3.Or(z3.Real("observed_market_kg")!=5,z3.Real("observed_market_amount")!=16))
+                self.assertEqual(witness.check(),z3.unsat)
 
     def test_explicit_historical_lookup_never_substitutes_scope_or_unverified_rows(self):
         from core.agri_trace import lookup

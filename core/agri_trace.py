@@ -325,20 +325,24 @@ def weighted_markets(c,run,ready,record):
         ratio=amount/weight
         facts.append({"date":day,"crop":crop,"market":market,"rows":len(items),
                       "amount":str(amount),"kilograms":str(weight),"amount_per_kg":str(ratio)})
-        batches.append((items,weight,ratio))
+        batches.append((items,amount,weight,ratio))
     checks=[]
     for start in range(0,len(batches),64):
         batch=batches[start:start+64]
         group=z3.Int("weighted_market_group")
-        observed=z3.Real("observed_market_amount_per_kg")
-        terms=[z3.Or(*[z3.And(group==i,observed==q(ratio))
-                       for i,(_,_,ratio) in enumerate(batch)])]
-        wrong=z3.Or(*[z3.And(group==i,observed*q(weight)!=z3.Sum(*[q(x[0]) for x in items]))
-                      for i,(items,weight,_) in enumerate(batch)])
+        observed,published_amount,published_kg=z3.Reals(
+            "observed_market_amount_per_kg observed_market_amount observed_market_kg")
+        terms=[published_kg>0,z3.Or(*[z3.And(group==i,observed==q(ratio),
+                       published_amount==z3.Sum([q(x[0]) for x in items]),
+                       published_kg==z3.Sum([q(x[1]) for x in items]))
+                       for i,(items,_,_,ratio) in enumerate(batch)])]
+        wrong=z3.Or(*[z3.And(group==i,z3.Or(published_amount!=q(amount),
+                       published_kg!=q(weight),observed*q(weight)!=published_amount))
+                      for i,(_,amount,weight,_) in enumerate(batch)])
         for tag,clause,want in (("weighted_amount",z3.BoolVal(True),"SAT"),("incorrect_weighted_amount",wrong,"UNSAT")):
             solver=z3.Solver();solver.set(timeout=10000);solver.add(*terms,clause)
             checks.append(record(c,run,"commodity_trace_weighted_market",f"{start}:{tag}",solver,want,
-                         [ref for items,_,_ in batch for _,_,ref in items],scope))
+                         [ref for items,_,_,_ in batch for _,_,ref in items],scope))
     valid=bool(checks) and all(x["matched"] for x in checks)
     return {"status":"DIAGNOSTIC_Z3" if valid else ("FAILED" if checks else "NO_MODEL"),
             "groups":len(facts),"reports":facts if valid else [],"checks":checks,"scope":scope}
