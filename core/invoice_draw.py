@@ -1,6 +1,7 @@
 """Official invoice draw table and redemption dates; no prediction or guaranteed payout."""
-import json,re
-from datetime import date,datetime
+import gzip,json,re,zlib
+from datetime import date,datetime,timezone
+from pathlib import Path
 from zoneinfo import ZoneInfo
 from bs4 import BeautifulSoup
 import z3
@@ -14,6 +15,41 @@ DRAW_URLS={KEY:URL,PRIOR_KEY:PRIOR_URL}
 TIERS=("特別獎","特獎","頭獎","二獎","三獎","四獎","五獎","六獎")
 DIGITS=(8,8,8,7,6,5,4,3)
 DRAW_ARCHIVE_VERSION=3
+RAW_LIMIT=2_000_000
+KNOWLEDGE_SCOPE=("The exact draw was retained by this archive by the specified system instant; "
+                 "this does not establish when the Ministry first published it.")
+
+def observed_instant(value):
+    if not isinstance(value,str) or not re.fullmatch(
+          r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,6})?(?:Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])",value):
+        raise ValueError("known-at and archive observation require an ISO 8601 timestamp with UTC offset")
+    try:return datetime.fromisoformat(value.replace("Z","+00:00")).astimezone(timezone.utc)
+    except (ValueError,OverflowError) as exc:raise ValueError("invalid archive observation timestamp") from exc
+
+def knowledge_cutoff(known_at,raw_dir):
+    if known_at is None:return None
+    if raw_dir is None:raise ValueError("known-at replay requires the original retained files (--raw-dir)")
+    return observed_instant(known_at)
+
+def evidence_time(cutoff,raw_dir):
+    return {"known_at":cutoff.isoformat() if cutoff is not None else None,
+            "raw_verified":raw_dir is not None,
+            "scope":KNOWLEDGE_SCOPE if cutoff is not None else "Retrospective calendar, not knowledge on the calendar date."}
+
+def exact_raw_matches(raw_dir,h,key,draw):
+    if not isinstance(h,str) or not re.fullmatch(r"[0-9a-f]{64}",h):return False
+    try:
+        with gzip.open(Path(raw_dir)/(h+".gz"),"rb") as f:
+            raw=f.read(RAW_LIMIT+1)
+        return len(raw)<=RAW_LIMIT and digest(raw)==h and parse(raw,DRAW_URLS[key])==draw
+    except (OSError,EOFError,ValueError,zlib.error):return False
+
+def knowledge_model(captured,cutoff):
+    def micros(t):
+        span=t-datetime(1970,1,1,tzinfo=timezone.utc)
+        return (span.days*86400+span.seconds)*1_000_000+span.microseconds
+    fetched,known_by=z3.Ints("invoice_archive_observed_us invoice_archive_known_by_us")
+    return (fetched==micros(captured),known_by==micros(cutoff)),fetched<=known_by
 
 def compact(text):
     return re.sub(r"\s+","",text)
@@ -123,6 +159,7 @@ def load_draw(c, doc, raw_hash, archive_hash, period):
         for sec, loc, body in c.execute(
             "SELECT id,locator,text FROM document_sections WHERE document_id=?", (doc,)
         ):
+            if sec!=digest([doc,loc]):return None
             obj=json.loads(body)
             if not isinstance(obj,dict) or canonical(obj)!=body:
                 return None
@@ -164,19 +201,26 @@ def draw_model(rows):
         expr=z3.If(match,r["amount_twd"],expr)
     return n,conditions,expr
 
-def evaluate(c,run,report,record,as_of=None,key=KEY):
+def evaluate(c,run,report,record,as_of=None,key=KEY,*,known_at=None,raw_dir=None):
+    cutoff=knowledge_cutoff(known_at,raw_dir)
     receipt=report.get(key,{})
     if receipt.get("status")!="OBSERVED":return {"status":"SOURCE_UNAVAILABLE","checks":[]}
-    row=c.execute("""SELECT id,sha256,metadata FROM documents WHERE id=? AND source_id=? AND
+    row=c.execute("""SELECT id,sha256,metadata,fetched_at FROM documents WHERE id=? AND source_id=? AND
         external_id='draw' AND raw_sha256=?""",
         (receipt.get("document_id"),key,receipt.get("raw_sha256"))).fetchone()
     if not row:return {"status":"SOURCE_UNAVAILABLE","checks":[]}
-    doc,archive_hash,metadata=row
+    doc,archive_hash,metadata,fetched_at=row
     if not draw_header_matches(metadata,key,receipt.get("period")):
         return {"status":"SOURCE_INCOMPLETE","checks":[]}
     loaded=load_draw(c,doc,receipt.get("raw_sha256"),archive_hash,receipt.get("period"))
     if loaded is None:return {"status":"SOURCE_INCOMPLETE","checks":[]}
     archived,sections=loaded
+    if cutoff is not None:
+        try:captured=observed_instant(fetched_at)
+        except ValueError:return {"status":"SOURCE_UNAVAILABLE","checks":[]}
+        if captured>cutoff:return {"status":"DRAW_NOT_OBSERVED_BY_CUTOFF","checks":[]}
+    if raw_dir is not None and not exact_raw_matches(raw_dir,receipt.get("raw_sha256"),key,archived):
+        return {"status":"RAW_ARCHIVE_UNAVAILABLE","checks":[]}
     calendar={k:archived[k] for k in ("period","claim_start","claim_end")}
     rows=archived["tiers"]
     refs=[evidence(c,doc,loc,raw,sec) for sec,loc,raw in sections]
@@ -198,26 +242,45 @@ def evaluate(c,run,report,record,as_of=None,key=KEY):
         ("after_window",z3.And(day>end.toordinal(),within),"UNSAT")]:
         s=z3.Solver();s.set(timeout=10000);s.add(*base,clause)
         checks.append(record(c,run,key,name,s,want,refs,scope))
+    if cutoff is not None:
+        facts,eligible=knowledge_model(captured,cutoff)
+        for name,clause,want in (("archive_observed_by_cutoff",eligible,"SAT"),
+                                  ("archive_after_cutoff",z3.Not(eligible),"UNSAT")):
+            s=z3.Solver();s.set(timeout=5000);s.add(*facts,clause)
+            checks.append(record(c,run,key,name,s,want,refs,KNOWLEDGE_SCOPE))
     return {"status":"DIAGNOSTIC_Z3" if all(x["matched"] for x in checks) else "FAILED",
         **calendar,"as_of":cut.isoformat(),"within_published_dates":start<=cut<=end,
         "tier_amounts_twd":{r["tier"]:r["amount_twd"] for r in rows},"checks":checks,"scope":scope}
 
 
-def exact_archived_draw(c,snapshot,period):
+def exact_archived_draw(c,snapshot,period,*,cutoff=None,raw_dir=None):
     if not isinstance(snapshot,str) or not re.fullmatch(r"[0-9a-f]{64}",snapshot):
         raise ValueError("explicit draw SHA-256 required")
     docs=c.execute("""SELECT id,sha256,source_id,metadata,fetched_at FROM documents
         WHERE source_id IN (?,?) AND external_id='draw' AND raw_sha256=?
         ORDER BY fetched_at DESC,id""",(KEY,PRIOR_KEY,snapshot)).fetchall()
-    matches={}
+    matches=[];later=False;invalid=False
     for doc,h,key,meta,fetched_at in docs:
         if not draw_header_matches(meta,key,period):continue
+        try:captured=observed_instant(fetched_at)
+        except ValueError:return None,"DRAW_UNAVAILABLE"
+        if cutoff is not None and captured>cutoff:
+            later=True
+            continue
         loaded=load_draw(c,doc,snapshot,h,period)
-        if loaded is not None:matches.setdefault(h,(doc,key,loaded[0],fetched_at))
-    return next(iter(matches.values())) if len(matches)==1 else None
+        if loaded is None:
+            invalid=True
+            continue
+        matches.append((captured,doc,h,key,loaded[0],fetched_at))
+    if not matches:return None,"DRAW_NOT_OBSERVED_BY_CUTOFF" if later and not invalid else "DRAW_UNAVAILABLE"
+    if len({r[2] for r in matches})!=1:return None,"DRAW_UNAVAILABLE"
+    captured,doc,_,key,draw,fetched_at=min(matches,key=lambda r:(r[0],r[1]))
+    if raw_dir is not None and not exact_raw_matches(raw_dir,snapshot,key,draw):
+        return None,"RAW_ARCHIVE_UNAVAILABLE"
+    return (doc,key,draw,fetched_at,captured),None
 
 
-def archived_window(c, snapshot, period, as_of):
+def archived_window(c, snapshot, period, as_of,*,known_at=None,raw_dir=None):
     """Read the published calendar without accepting/transmitting an invoice number."""
     if not isinstance(snapshot,str) or not re.fullmatch(r"[0-9a-f]{64}",snapshot):
         raise ValueError("explicit draw SHA-256 required")
@@ -226,9 +289,10 @@ def archived_window(c, snapshot, period, as_of):
     if not isinstance(as_of,str) or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}",as_of):
         raise ValueError("as-of must be YYYY-MM-DD")
     cut=date.fromisoformat(as_of)
-    found=exact_archived_draw(c,snapshot,period)
-    if found is None:return {"status":"DRAW_UNAVAILABLE","period":period}
-    doc,key,draw,_=found
+    cutoff=knowledge_cutoff(known_at,raw_dir)
+    found,error=exact_archived_draw(c,snapshot,period,cutoff=cutoff,raw_dir=raw_dir)
+    if error:return {"status":error,"period":period}
+    doc,key,draw,fetched_at,captured=found
     start,end=(date.fromisoformat(draw[k]) for k in ("claim_start","claim_end"))
     days_remaining=(end-cut).days
     classification="BEFORE_WINDOW" if cut<start else "AFTER_WINDOW" if cut>end else "WITHIN_WINDOW"
@@ -237,26 +301,34 @@ def archived_window(c, snapshot, period, as_of):
     solver=z3.Solver();solver.set(timeout=5000)
     solver.add(a==start.toordinal(),b==end.toordinal(),a<=b,t==cut.toordinal(),remain==b-t,
                state==z3.If(t<a,0,z3.If(t>b,2,1)))
+    if cutoff is not None:
+        facts,eligible=knowledge_model(captured,cutoff)
+        solver.add(*facts,eligible)
     claim=z3.And(remain==days_remaining,state=={"BEFORE_WINDOW":0,"WITHIN_WINDOW":1,"AFTER_WINDOW":2}[classification])
     if solver.check(claim)!=z3.sat or solver.check(z3.Not(claim))!=z3.unsat:
         return {"status":"UNVERIFIED_WINDOW","period":period}
     return {"status":classification,"period":period,"as_of":as_of,"claim_start":str(start),"claim_end":str(end),
-            "signed_calendar_days_to_end":days_remaining,"provenance":{"url":DRAW_URLS[key],"document_id":doc,
+            "signed_calendar_days_to_end":days_remaining,"provenance":{"url":DRAW_URLS[key],"document_id":doc,"fetched_at":fetched_at,
             "raw_sha256":snapshot,"calendar_locator":draw["calendar_locator"]},
+            "evidence_time":evidence_time(cutoff,raw_dir),
             "scope":"Archived published calendar in Taiwan; no invoice number, eligibility, cutoff hour or payment determination"}
 
 
-def check_number(c,period,number,as_of=None,*,snapshot=None):
+def check_number(c,period,number,as_of=None,*,snapshot=None,known_at=None,raw_dir=None):
     """Read a single published draw; never retain/echo the input or assert eligibility."""
     if not isinstance(period,str) or not re.fullmatch(r"[0-9]{4}-[0-9]{2}/[0-9]{2}",period):
         raise ValueError("explicit draw period required (YYYY-MM/MM)")
     if not isinstance(number,str) or not re.fullmatch(r"[0-9]{8}",number):
         raise ValueError("invoice number must contain exactly eight ASCII digits")
-    cut=date.fromisoformat(as_of) if as_of else datetime.now(ZoneInfo("Asia/Taipei")).date()
+    if as_of is not None and (not isinstance(as_of,str) or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}",as_of)):
+        raise ValueError("as-of must be YYYY-MM-DD")
+    cut=date.fromisoformat(as_of) if as_of is not None else datetime.now(ZoneInfo("Asia/Taipei")).date()
+    cutoff=knowledge_cutoff(known_at,raw_dir)
+    if snapshot is None and raw_dir is not None:raise ValueError("raw verification requires an explicit draw SHA-256 (--snapshot)")
     if snapshot is not None:
-        found=exact_archived_draw(c,snapshot,period)
-        if found is None:return {"status":"DRAW_UNAVAILABLE","period":period}
-        doc_id,key,archived,fetched_at=found
+        found,error=exact_archived_draw(c,snapshot,period,cutoff=cutoff,raw_dir=raw_dir)
+        if error:return {"status":error,"period":period}
+        doc_id,key,archived,fetched_at,captured=found
         raw_hash=snapshot
     else:
         doc=c.execute("""SELECT d.id,d.raw_sha256,d.fetched_at,d.sha256,d.source_id,d.metadata
@@ -276,6 +348,9 @@ def check_number(c,period,number,as_of=None,*,snapshot=None):
     start,end=(date.fromisoformat(cal[k]) for k in ("claim_start","claim_end"))
     n,conditions,face=draw_model(ordered)
     s=z3.Solver();s.set(timeout=1500);s.add(n==int(number))
+    if cutoff is not None:
+        facts,eligible=knowledge_model(captured,cutoff)
+        s.add(*facts,eligible)
     if s.check()!=z3.sat:
         return {"status":"UNDETERMINED","period":period}
     m=s.model()
@@ -284,6 +359,7 @@ def check_number(c,period,number,as_of=None,*,snapshot=None):
             "tier":TIERS[matches] if matches is not None else None,
             "face_value_twd":m.eval(face).as_long(),
             "published_window":{**cal,"as_of":cut.isoformat(),"within":start<=cut<=end},
+            "evidence_time":evidence_time(cutoff,raw_dir),
             "provenance":{"url":DRAW_URLS[key],"document_id":doc_id,"raw_sha256":raw_hash,
                           "fetched_at":fetched_at,"calendar_locator":loc,
                           "tier_locator":ordered[matches]["locator"] if matches is not None else None,

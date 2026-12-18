@@ -234,3 +234,90 @@ class InvoiceDrawTests(unittest.TestCase):
                     self.assertEqual(archived_window(c,h,p,"2026-12-06")["status"],"DRAW_UNAVAILABLE")
                     self.assertEqual(evaluate(c,"bad",{KEY:r},record)["status"],"SOURCE_INCOMPLETE")
             self.assertEqual(c.execute("SELECT count(*) FROM solver_results").fetchone()[0],0)
+
+    def test_exact_draw_cutoff_uses_capture_instant_not_calendar_and_replays(self):
+        import gzip
+        from unittest.mock import patch
+        from core.invoice_draw import archived_window,check_number
+        from core.query import readonly
+        raw=fixture();h=digest(raw);period="2026-09/10"
+        seen="2026-12-05T16:00:00+00:00"
+        just_before="2026-12-05T23:59:59.999999+08:00"
+        boundary="2026-12-06T00:00:00+08:00"
+        with tempfile.TemporaryDirectory() as tmp:
+            p=Path(tmp); db=p/"test.sqlite"
+            (p/(h+".gz")).write_bytes(gzip.compress(raw))
+            with connect(db) as c,patch("core.db.now",return_value=seen):
+                source(c,KEY,URL,KEY); r=store(c,raw,h)
+                denied=evaluate(c,"early",{KEY:r},record,"2026-12-06",known_at=just_before,raw_dir=p)
+                self.assertEqual(denied,{"status":"DRAW_NOT_OBSERVED_BY_CUTOFF","checks":[]})
+                out=evaluate(c,"boundary",{KEY:r},record,"2026-12-05",known_at=boundary,raw_dir=p)
+                self.assertEqual(out["status"],"DIAGNOSTIC_Z3")
+                self.assertFalse(out["within_published_dates"])
+                self.assertEqual({x["name"]:x["status"] for x in out["checks"][-2:]},
+                                 {"archive_observed_by_cutoff":"SAT","archive_after_cutoff":"UNSAT"})
+            before=db.read_bytes()
+            with readonly(db) as c:
+                self.assertEqual(reload_solver_models(c,"boundary")["reloaded"],8)
+                unavailable={"status":"DRAW_NOT_OBSERVED_BY_CUTOFF","period":period}
+                self.assertEqual(archived_window(c,h,period,"2026-12-06",known_at=just_before,raw_dir=p),unavailable)
+                self.assertEqual(check_number(c,period,"00000001",snapshot=h,known_at=just_before,raw_dir=p),unavailable)
+                admitted=archived_window(c,h,period,"2026-12-05",known_at=boundary,raw_dir=p)
+                self.assertEqual(admitted["status"],"BEFORE_WINDOW")
+                self.assertEqual(admitted["evidence_time"]["known_at"],seen)
+                self.assertTrue(admitted["evidence_time"]["raw_verified"])
+                match=check_number(c,period,"00000001",as_of="2026-12-06",snapshot=h,known_at=boundary,raw_dir=p)
+                self.assertEqual((match["status"],match["tier"]),("MATCH","頭獎"))
+                self.assertNotIn("00000001",str(match))
+                ex_post=archived_window(c,h,period,"2026-11-10")
+                self.assertEqual(ex_post["status"],"BEFORE_WINDOW")
+                self.assertIsNone(ex_post["evidence_time"]["known_at"])
+                self.assertFalse(ex_post["evidence_time"]["raw_verified"])
+                self.assertEqual(c.total_changes,0)
+            self.assertEqual(db.read_bytes(),before)
+
+    def test_temporal_query_refuses_missing_or_substituted_bytes_and_naive_cutoff(self):
+        import gzip
+        from unittest.mock import patch
+        from core.invoice_draw import archived_window,check_number
+        raw=fixture();h=digest(raw);period="2026-09/10"; at="2026-12-06T00:00:00Z"
+        with tempfile.TemporaryDirectory() as tmp,connect(":memory:") as c,patch("core.db.now",return_value=at):
+            source(c,KEY,URL,KEY);r=store(c,raw,h)
+            p=Path(tmp);target=p/(h+".gz")
+            def lookup():return archived_window(c,h,period,"2026-12-06",known_at=at,raw_dir=p)
+            self.assertEqual(lookup()["status"],"RAW_ARCHIVE_UNAVAILABLE")
+            target.write_bytes(gzip.compress(raw.replace(b"00000 001",b"00000 002")))
+            self.assertEqual(lookup()["status"],"RAW_ARCHIVE_UNAVAILABLE")
+            self.assertEqual(evaluate(c,"bad",{KEY:r},record,known_at=at,raw_dir=p)["checks"],[])
+            target.write_bytes(gzip.compress(raw))
+            self.assertEqual(lookup()["status"],"WITHIN_WINDOW")
+            with self.assertRaisesRegex(ValueError,"with UTC offset"):
+                archived_window(c,h,period,"2026-12-06",known_at=at[:-1],raw_dir=p)
+            with self.assertRaisesRegex(ValueError,"raw-dir"):
+                archived_window(c,h,period,"2026-12-06",known_at=at)
+            with self.assertRaisesRegex(ValueError,"snapshot"):
+                check_number(c,period,"00000001",known_at=at,raw_dir=p)
+            c.execute("UPDATE documents SET fetched_at=? WHERE id=?",(at[:-1],r["document_id"]))
+            self.assertEqual(lookup()["status"],"DRAW_UNAVAILABLE")
+
+    def test_later_identical_refetch_cannot_override_earlier_archived_observation(self):
+        import gzip
+        from unittest.mock import patch
+        from core.invoice_draw import archived_window
+        raw=fixture();h=digest(raw);period="2026-09/10"
+        later=raw.replace(b"00000 001",b"00000 002")
+        with tempfile.TemporaryDirectory() as tmp,connect(":memory:") as c:
+            p=Path(tmp);(p/(h+".gz")).write_bytes(gzip.compress(raw))
+            with patch("core.db.now",return_value="2026-12-05T10:00:00+00:00"):
+                source(c,KEY,URL,KEY);original=store(c,raw,h)
+            with patch("core.db.now",return_value="2026-12-07T10:00:00+00:00"):
+                store(c,later,digest(later))
+            with patch("core.db.now",return_value="2026-12-09T10:00:00+00:00"):
+                refreshed=store(c,raw,h)
+            self.assertNotEqual(original["document_id"],refreshed["document_id"])
+            before_refetch="2026-12-08T18:00:00+08:00"
+            k={"known_at":before_refetch,"raw_dir":p}
+            out=archived_window(c,h,period,"2026-12-08",**k)
+            self.assertEqual(out["provenance"]["document_id"],original["document_id"])
+            c.execute("DELETE FROM document_sections WHERE document_id=?",(original["document_id"],))
+            self.assertEqual(archived_window(c,h,period,"2026-12-08",**k)["status"],"DRAW_UNAVAILABLE")

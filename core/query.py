@@ -44,6 +44,10 @@ def main():
     inv=sub.add_parser("invoice-check");inv.add_argument("--period",required=True);inv.add_argument("--snapshot",help="Exact archived draw SHA-256 (never falls back)")
     invwin=sub.add_parser("invoice-archived-window")
     for name in ("snapshot","period","as-of"):invwin.add_argument("--"+name,required=True)
+    inv.add_argument("--as-of",help="Redemption calendar date (YYYY-MM-DD), not a knowledge cutoff")
+    for draw_parser in (inv,invwin):
+        draw_parser.add_argument("--known-at",help="Exact archive knowledge cutoff, ISO 8601 with UTC offset; requires --snapshot and --raw-dir")
+        draw_parser.add_argument("--raw-dir",help="Retained official draw files named SHA256.gz")
     cloud=sub.add_parser("cloud-million-check");cloud.add_argument("--period",required=True)
     cloud.add_argument("--snapshot")
     gazette=sub.add_parser("gazette-notice")
@@ -157,21 +161,27 @@ def main():
     try:
         if args.cmd in ("invoice-check","cloud-million-check"):
             if args.cmd=="invoice-check":
-                from core.invoice_draw import check_number
+                from core.invoice_draw import check_number,knowledge_cutoff
+                try:knowledge_cutoff(args.known_at,args.raw_dir)
+                except ValueError as exc:p.error(str(exc))
+                if args.raw_dir is not None and args.snapshot is None:
+                    p.error("raw verification requires an explicit draw SHA-256 (--snapshot)")
+                options={"as_of":args.as_of,"known_at":args.known_at,"raw_dir":args.raw_dir}
                 prompt="8-digit invoice number: "
             else:
                 from core.invoice_cloud import check_number
+                options={}
                 prompt="2-letter, 8-digit cloud invoice number: "
             if sys.stdin.isatty():
                 from getpass import getpass
                 number=getpass(prompt)
             else:number=sys.stdin.readline(64).rstrip("\r\n")
-            try:result=check_number(c,args.period,number,snapshot=args.snapshot)
+            try:result=check_number(c,args.period,number,snapshot=args.snapshot,**options)
             except ValueError as exc:p.error(str(exc))
             print(json.dumps(result,ensure_ascii=False,indent=2));return
         if args.cmd=="invoice-archived-window":
             from core.invoice_draw import archived_window
-            try:result=archived_window(c,args.snapshot,args.period,args.as_of)
+            try:result=archived_window(c,args.snapshot,args.period,args.as_of,known_at=args.known_at,raw_dir=args.raw_dir)
             except ValueError as exc:p.error(str(exc))
             print(json.dumps(result,ensure_ascii=False,indent=2));return
         if args.cmd=="gazette-notice":
