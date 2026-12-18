@@ -181,7 +181,15 @@ def capture_day_iso(stamp):
     return None
 
 
-def lookup(c,snapshot,day,bank,kind,mode,term):
+def effective_clock(row):
+    """Decode a published effective wall clock, never a fetch or publication time."""
+    clock=row.get("effective_time_field")
+    if not isinstance(clock,str) or not re.fullmatch(r"(?:[01][0-9]|2[0-3])[0-5][0-9]",clock):
+        return None
+    return datetime.fromisoformat(row["effective_date"]+"T"+clock[:2]+":"+clock[2:]+":00+08:00")
+
+
+def lookup(c,snapshot,day,bank,kind,mode,term,*,effective_by=None):
     """Read one source-bound case; ranges stay in CBC's published numeric field."""
     if not isinstance(snapshot,str) or not re.fullmatch(r"[0-9a-f]{64}",snapshot):
         raise ValueError("snapshot must be a SHA-256")
@@ -192,6 +200,11 @@ def lookup(c,snapshot,day,bank,kind,mode,term):
         raise ValueError("bank must be a 7-digit published CBC code")
     if kind not in KINDS or mode not in ("fixed","floating") or type(term) is not int or not 1<=term<=99999:
         raise ValueError("invalid product, rate mode or published numeric term field")
+    cutoff=None
+    if effective_by is not None:
+        if not isinstance(effective_by,str) or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T(?:[01][0-9]|2[0-3]):[0-5][0-9]\+08:00",effective_by):
+            raise ValueError("effective cutoff must be an exact Taipei minute")
+        cutoff=datetime.fromisoformat(effective_by)
     missing={"status":"SNAPSHOT_UNAVAILABLE"}
     archived=c.execute("""SELECT id,metadata,fetched_at FROM documents WHERE source_id='bank_deposit_cbc'
       AND external_id='snapshot' AND raw_sha256=?
@@ -212,11 +225,22 @@ def lookup(c,snapshot,day,bank,kind,mode,term):
              if row["bank_code"]==bank and row["kind"]==kind and row["rate_mode"]==mode
              and row["quoted_date"]==day and row["term_start_field"]<=term<=row["term_end_field"]]
     if not matches:return {"status":"NO_OBSERVATION"}
+    if cutoff is not None:
+        if any(effective_clock(row) is None for _,_,row in matches):
+            return {"status":"EFFECTIVE_TIME_UNAVAILABLE"}
+        matches=[(sec,loc,row) for sec,loc,row in matches if effective_clock(row)<=cutoff]
+        if not matches:
+            return {"status":"NO_EFFECTIVE_OBSERVATION"}
     rates={Fraction(row["annual_rate"]) for _,_,row in matches}
     x=z3.Int("published_term_field"); r=z3.Real("published_nominal_annual_fraction")
     s=z3.Solver();s.set(timeout=5000)
+    effective=z3.Int("published_effective_minute")
+    def minute(when): return when.date().toordinal()*1440+when.hour*60+when.minute
     s.add(x==term,z3.Or(*[z3.And(x>=row["term_start_field"],x<=row["term_end_field"],
-                  r==q(Fraction(row["annual_rate"]))) for _,_,row in matches]))
+                  r==q(Fraction(row["annual_rate"])),effective==minute(effective_clock(row)) if cutoff else z3.BoolVal(True))
+                  for _,_,row in matches]))
+    if cutoff and s.check(effective>minute(cutoff))!=z3.unsat:
+        return {"status":"UNVERIFIED_OBSERVATION"}
     if any(s.check(r==q(value))!=z3.sat for value in rates) or s.check(z3.And(*[r!=q(value) for value in rates]))!=z3.unsat:
         return {"status":"UNVERIFIED_OBSERVATION"}
     return {"status":"AMBIGUOUS_TERM_RATE" if len(rates)>1 else "VERIFIED_HISTORICAL_OBSERVATION",
@@ -224,9 +248,11 @@ def lookup(c,snapshot,day,bank,kind,mode,term):
             "annual_rate_fraction":str(next(iter(rates))) if len(rates)==1 else None,
             "matches":[{"term_label":row["term_label"],"lower":row["term_start_field"],
                         "upper":row["term_end_field"],"annual_rate_fraction":row["annual_rate"],
+                        "effective_at_taipei":effective_clock(row).isoformat() if effective_clock(row) else None,
                         "section_id":sec,"locator":loc} for sec,loc,row in matches],
             "provenance":{"url":URL,"raw_sha256":snapshot,"document_id":doc},
-            "scope":"historical CBC published nominal terms only; no eligibility, payable interest or recommendation"}
+            "effective_by_taipei":effective_by,
+            "scope":"Historical CBC nominal rates with source effective time; not when the quote was available to customers, no payout or eligibility."}
 
 
 def evaluate(c,run,report,record,latest,*,as_of=None):

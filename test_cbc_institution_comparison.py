@@ -52,3 +52,21 @@ class CBCInstitutionComparison(unittest.TestCase):
                 self.assertEqual(result["comparable_bands"],1)
                 self.assertEqual(result["top_rate_gaps"],[])
                 self.assertTrue(any(not x["matched"] for x in result["checks"]))
+
+    def test_exact_band_discloses_effective_clock_and_preserves_unknown_clock(self):
+        from core.cbc_term_deposits import lookup
+        with tempfile.TemporaryDirectory() as tmp,connect(Path(tmp)/"test.sqlite") as db:
+            source(db,"bank_deposit_cbc",URL,"finance")
+            for clock in ("0900","2460",""):
+                a=row(rate="01000",effective="1151215");a[11]=clock
+                raw=make([a]);receipt=index(db,"bank_deposit_cbc",raw,digest(raw))
+                args=(db,receipt["raw_sha256"],"2026-12-15","0040000","term","fixed",30)
+                answer=lookup(*args)
+                self.assertEqual(answer["status"],"VERIFIED_HISTORICAL_OBSERVATION")
+                if clock=="0900":
+                    self.assertEqual(answer["matches"][0]["effective_at_taipei"],"2026-12-15T09:00:00+08:00")
+                    self.assertEqual(lookup(*args,effective_by="2026-12-15T08:59+08:00")["status"],"NO_EFFECTIVE_OBSERVATION")
+                    self.assertEqual(lookup(*args,effective_by="2026-12-15T09:00+08:00")["status"],"VERIFIED_HISTORICAL_OBSERVATION")
+                else:
+                    self.assertIsNone(answer["matches"][0]["effective_at_taipei"])
+                    self.assertEqual(lookup(*args,effective_by="2026-12-15T09:00+08:00")["status"],"EFFECTIVE_TIME_UNAVAILABLE")
