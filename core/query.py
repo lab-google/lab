@@ -151,6 +151,11 @@ def main():
     for name in ("snapshot","date","crop","market-a","market-b"):agc.add_argument("--"+name,required=True)
     agt=sub.add_parser("agri-trace-comparison")
     for name in ("snapshot","date","crop","market-a","market-b","trace"):agt.add_argument("--"+name,required=True)
+    agm=sub.add_parser("agri-trace-mix")
+    for name in ("snapshot","date","crop","market"):agm.add_argument("--"+name,required=True)
+    agm.add_argument("--raw-dir",help="Require the retained H44 JSON named SHA256.gz and check all indexed rows")
+    agm.add_argument("--verify-codebook",action="store_true",
+                     help="Also require and cross-check the exact H44 EIR769-v1.0 PDF in --raw-dir")
     sme=sub.add_parser("sme-award-pair")
     for name in ("tender-sha","award-sha","case","title"):sme.add_argument("--"+name,required=True)
     sme.add_argument("--year",type=int,required=True)
@@ -352,6 +357,12 @@ def main():
         if args.cmd=="agri-trace-comparison":
             from core.agri_trace import compare_archived_trace
             try:result=compare_archived_trace(c,args.snapshot,args.date,args.crop,args.market_a,args.market_b,args.trace)
+            except ValueError as exc:p.error(str(exc))
+            print(json.dumps(result,ensure_ascii=False,indent=2));return
+        if args.cmd=="agri-trace-mix":
+            from core.agri_trace_mix import inspect_mix
+            try:result=inspect_mix(c,args.snapshot,args.date,args.crop,args.market,raw_dir=args.raw_dir,
+                                   verify_codebook=args.verify_codebook)
             except ValueError as exc:p.error(str(exc))
             print(json.dumps(result,ensure_ascii=False,indent=2));return
         if args.cmd=="sme-award-pair":
