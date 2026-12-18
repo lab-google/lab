@@ -194,12 +194,13 @@ def evaluate_turnover(c,run,source_report,record,latest,*,as_of=None):
         batch=same_day[offset:offset+96]
         selected,amount,shares,classification=z3.Ints("quantity_row traded_amount traded_shares range_class")
         ratio,low,high=z3.Reals("amount_per_share published_low published_high")
-        alternatives=[];refs=[]
+        alternatives=[];refs=[];bucket=Counter();relation_rows=[]
         for i,(row,sec,loc,raw) in enumerate(batch):
             avg=F(row["amount"],row["volume"])
             kind=-1 if avg<row["low"] else 1 if avg>row["high"] else 0
             label={-1:"BELOW",0:"WITHIN",1:"ABOVE"}[kind]
-            classes[label]+=1
+            classes[label]+=1;bucket[kind]+=1
+            relation_rows.append((row["amount"],q(row["low"]*row["volume"]),q(row["high"]*row["volume"])))
             ev=evidence(c,doc,loc,raw,sec);refs.append(ev)
             if kind:
                 outside.append({"code":row["code"],"relation":label,"ratio":str(avg),
@@ -210,14 +211,18 @@ def evaluate_turnover(c,run,source_report,record,latest,*,as_of=None):
         wrong_relation=z3.Or(z3.And(classification==-1,ratio>=low),
                             z3.And(classification==0,z3.Or(ratio<low,ratio>high)),
                             z3.And(classification==1,ratio<=high))
+        row_classes=[z3.If(a<lo,-1,z3.If(a>hi,1,0)) for a,lo,hi in relation_rows]
+        wrong_total=z3.Or(*[z3.Sum([z3.If(value==kind,1,0) for value in row_classes])!=bucket[kind]
+                            for kind in (-1,0,1)])
         for name,query,want in (("observed_ratio",z3.BoolVal(True),"SAT"),
-                                 ("wrong_division_or_relation",z3.Or(wrong_division,wrong_relation),"UNSAT")):
+                                 ("wrong_division_or_relation",z3.Or(wrong_division,wrong_relation,wrong_total),"UNSAT")):
             solver=z3.Solver();solver.set(timeout=10000);solver.add(z3.Or(*alternatives),shares>0,query)
             checks.append(record(c,run,"twse_turnover_scope",f"{day}:{offset}:{name}",solver,want,refs,
                 "Historical published amount per reported share, versus OHLC. No scope reconciliation or executable price"))
-    return {"status":"DIAGNOSTIC_Z3" if all(x["matched"] for x in checks) else "FAILED",
+    verified=all(x["matched"] for x in checks)
+    return {"status":"DIAGNOSTIC_Z3" if verified else "FAILED",
             "trading_date":day.isoformat(),"freshness":"TODAY" if day==as_of else "HISTORICAL",
-            "rows":len(same_day),"range_relation":dict(classes),"out_of_range":outside,
+            "rows":len(same_day),"range_relation":dict(classes) if verified else None,"out_of_range":outside if verified else [],
             "rejections":rejected,"checks":checks,
             "missing":"verified matching transaction coverage and currency; ratio is not an OHLC or executable price"}
 

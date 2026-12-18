@@ -87,6 +87,13 @@ class TWSEObservationTests(unittest.TestCase):
                 self.assertEqual(report["rejections"],{"conflicting_identity":1,"invalid_or_missing":1,"future_dated":1})
                 self.assertEqual([(x["code"],x["ratio"]) for x in report["out_of_range"]],[("1102","8999/1000"),("1103","11001/1000")])
                 self.assertTrue(all(x["matched"] and not x["executable_profit"] for x in report["checks"]))
+                def fail_validation(*args):
+                    out=record(*args)
+                    return {**out,"matched":False} if args[3].endswith(":wrong_division_or_relation") else out
+                blocked=evaluate_turnover(c,"invalid-proof",observed,fail_validation,latest,as_of=date(2026,12,15))
+                self.assertEqual((blocked["status"],blocked["range_relation"],blocked["out_of_range"]),
+                                 ("FAILED",None,[]))
+                self.assertEqual(blocked["rows"],3)
             with connect(p) as c:
                 self.assertEqual(reload_solver_models(c,"ratio-testing")["reloaded"],2)
 
