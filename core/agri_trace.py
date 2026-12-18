@@ -24,7 +24,7 @@ def store(c,rows,h):
     if new:
         for i,row in enumerate(rows):
             section(c,doc,str(i),canonical(row))
-    return {"status":"OBSERVED","rows":len(rows),"raw_sha256":h,"semantic_rules":0}
+    return {"status":"OBSERVED","rows":len(rows),"raw_sha256":h,"document_id":doc,"semantic_rules":0}
 
 def identity(row):
     day=row.get("交易日期")
@@ -178,14 +178,23 @@ def compare_archived_groups(c,snapshot,day,crop,market_a,market_b):
 
 
 def evaluate(c,run,report,latest,record,*,as_of=None):
-    if report.get(KEY,{}).get("status")!="OBSERVED":return {"status":"SOURCE_UNAVAILABLE","checks":[]}
-    doc=latest(c,KEY)
-    if not doc:return {"status":"SOURCE_UNAVAILABLE","checks":[]}
-    cutoff=date.fromisoformat(as_of) if as_of else datetime.now(ZoneInfo("Asia/Taipei")).date()
-    raw_hash=report[KEY].get("raw_sha256")
+    receipt=report.get(KEY,{})
+    if receipt.get("status")!="OBSERVED":return {"status":"SOURCE_UNAVAILABLE","checks":[]}
+    doc,raw_hash=receipt.get("document_id"),receipt.get("raw_sha256")
+    if any(not isinstance(x,str) or not re.fullmatch(r"[0-9a-f]{64}",x) for x in (doc,raw_hash)):
+        return {"status":"SOURCE_UNAVAILABLE","reason":"unbound_archive_receipt","checks":[]}
+    reference=date.fromisoformat(as_of) if as_of else datetime.now(ZoneInfo("Asia/Taipei")).date()
     archive=verified_rows(c,doc,raw_hash)
-    if archive is None or len(archive)!=report[KEY].get("rows"):
+    if archive is None or type(receipt.get("rows")) is not int or len(archive)!=receipt["rows"]:
         return {"status":"SOURCE_UNAVAILABLE","reason":"unverified_archive_sections","checks":[]}
+    row=c.execute("SELECT fetched_at FROM documents WHERE id=?",(doc,)).fetchone()
+    try:
+        stamp=datetime.fromisoformat(row[0])
+        if stamp.utcoffset() is None:raise ValueError("missing timezone")
+        captured=stamp.astimezone(ZoneInfo("Asia/Taipei")).date()
+    except (ValueError,TypeError,OverflowError):
+        return {"status":"SOURCE_UNAVAILABLE","reason":"unverified_capture_date","checks":[]}
+    cutoff=min(reference,captured)
     indexed,parsed=zip(*archive)
     groups=defaultdict(list);excluded=Counter();inventory=Counter()
     incomplete_weighted=set();incomplete_range=set()
@@ -205,7 +214,8 @@ def evaluate(c,run,report,latest,record,*,as_of=None):
                     if day<=cutoff:incomplete_weighted.add((day,crop,market))
             continue
         inventory[k[0].isoformat()]+=1
-        if k[0]>cutoff:excluded["future_observation"]+=1;continue
+        if k[0]>reference:excluded["future_observation"]+=1;continue
+        if k[0]>captured:excluded["post_capture_observation"]+=1;continue
         if k[-1]=="休市":excluded["market_closed"]+=1;exclude_cohorts(k);continue
         groups[k].append((row,sec,loc,text))
     ready=[];dates=Counter()
@@ -246,7 +256,8 @@ def evaluate(c,run,report,latest,record,*,as_of=None):
         comparison["reports"]=[]
         comparison["top_historical_spreads"]=[]
         weighted["reports"]=[]
-    return {"status":status,
+    return {"status":status,"archive_document_id":doc,"raw_sha256":raw_hash,
+        "capture_date_taipei":str(captured),"effective_cutoff":str(cutoff),
         "rows_modeled":len(ready),"markets_modeled":len({r[0][2] for r in ready}),"snapshot_rows_by_date":dict(inventory),
         "modeled_by_date":dict(dates),"excluded":dict(excluded),"checks":checks,"scope":SCOPE,
         "market_comparison":comparison,"weighted_market_observations":weighted}

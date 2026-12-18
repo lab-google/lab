@@ -234,3 +234,21 @@ class AgriTraceTest(unittest.TestCase):
             c.execute("UPDATE documents SET metadata=json_set(metadata,'$.source_url','incorrect')")
             result=evaluate(c,"invalid-header",{KEY:info},latest,record,as_of="2026-12-16")
             self.assertEqual((result["status"],result["checks"]),("SOURCE_UNAVAILABLE",[]))
+
+    def test_run_uses_bound_archive_not_later_ingestion_or_future_rows(self):
+        raw=json.dumps([row("known"),row("not-yet",交易日期="2026-12-17")],ensure_ascii=False).encode()
+        later=json.dumps([row("later")],ensure_ascii=False).encode()
+        with connect(":memory:") as c:
+            source(c,KEY,URL,KEY)
+            receipt=index(c,KEY,raw,digest(raw))
+            newer=index(c,KEY,later,digest(later))
+            self.assertNotEqual(receipt["document_id"],newer["document_id"])
+            c.execute("UPDATE documents SET fetched_at=? WHERE id=?",("2026-12-15T16:01:00+00:00",receipt["document_id"]))
+            out=evaluate(c,"same",{KEY:receipt},latest,record,as_of="2026-12-18")
+            self.assertEqual((out["status"],out["archive_document_id"],out["rows_modeled"]),
+                             ("DIAGNOSTIC_Z3",receipt["document_id"],1))
+            self.assertEqual(out["excluded"],{"post_capture_observation":1})
+            self.assertEqual(out["effective_cutoff"],"2026-12-16")
+            for bad in ({"document_id":newer["document_id"]},{"raw_sha256":newer["raw_sha256"]}):
+                invalid=evaluate(c,"bad",{KEY:{**receipt,**bad}},latest,record,as_of="2026-12-18")
+                self.assertEqual(invalid["status"],"SOURCE_UNAVAILABLE")
