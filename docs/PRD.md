@@ -1204,3 +1204,7 @@ TWSE 歷史股票稅額情境分開核對行情與上市公司名冊的官方來
 ### 台電原件快照的分類與小計查核（023／039，局部）
 
 `python -m core.query --db state/lab.sqlite taipower-archived-net-category --raw-dir out/raw --snapshot SHA --source-at ISO8601含時區 --known-at ISO8601含時區 --category 儲能負載`。資料集 #8931 的來源時間按台灣時間表示，限指定快照；保留未知值、精確帶正負號的 kW 及來源列位置。小計和分項分開；有缺值則不標示小計已完全核對。只提供分類彙總、非即時資料、發電量度數、供應能力或設備運行情資判斷。
+
+### 國內信函公告資費兩表核對（068，局部）
+
+`python -m core.query --db state/lab.sqlite post-letter-archived-rate --raw-dir out/raw --full-snapshot SHA --concise-snapshot SHA --grams 21 --service priority-registered --edition-effective 2019-11-01 --known-at ISO8601含時區`。同一發布者的兩種表格按重量與服務重組一致後，使用獨立的掛號和限時加費欄反證同級距四種結果；證據保留原列與欄。僅封存版 1–500 整數公克信函，不判斷實際交寄資格、超重、回執、折扣或現行資費。

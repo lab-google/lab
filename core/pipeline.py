@@ -64,6 +64,8 @@ URLS={
  "commodity_page":"https://data.moa.gov.tw/open_search.aspx?id=037",
  "commodity_csv":"https://data.moa.gov.tw/Service/OpenData/FromM/FarmTransData.aspx?FOTT=CSV&IsTransData=1&UnitId=037",
 }
+from core.post_letter_archive import URLS as POST_LETTER_URLS, store as store_post_letter
+URLS.update(POST_LETTER_URLS)
 from core.taipower_net_archive import SOURCE as TAIPOWER_KEY, URL as TAIPOWER_URL, store as store_taipower
 URLS[TAIPOWER_KEY]=TAIPOWER_URL
 from core.taipei_water_archive import URLS as TAIPEI_WATER_URLS, store as store_taipei_water
@@ -266,6 +268,7 @@ def index(c,key,raw,h):
     if key in LOCAL_ORDINANCE_URLS:return store_local_ordinance(c,key,raw,h)
     if key in VAT_THRESHOLD_URLS:return store_vat_threshold(c,key,raw,h)
     if key==GAZETTE_KEY:return store_gazette(c,raw,h)
+    if key in POST_LETTER_URLS:return store_post_letter(c,key,raw,h)
     if key==TAIPOWER_KEY:return store_taipower(c,raw,h)
     if key in TAIPEI_WATER_URLS:return store_taipei_water(c,key,raw,h)
     if key in CPC_PRICE_URLS:return store_cpc_prices(c,key,raw,h)
@@ -487,6 +490,8 @@ def main():
         report["fsc_remittance_diagnostic"]=remittance_audit(c,run,report,RAW,record)
         from core.lottery_pool import audit as lottery_pool_audit
         report["lottery_pool_diagnostic"]=lottery_pool_audit(c,run,report.get("lottery",{}),RAW,record)
+        from core.post_letter_archive import audit as post_letter_audit
+        report["post_domestic_archived_letter"]=post_letter_audit(c,run,report,RAW,record)
         from core.taipower_net_archive import audit as taipower_audit
         report["taipower_archived_category"]=taipower_audit(c,run,report.get(TAIPOWER_KEY,{}),RAW,record)
         from core.taipei_water_archive import audit as taipei_water_audit

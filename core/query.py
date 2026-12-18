@@ -122,6 +122,11 @@ def main():
     for name in ("snapshot","game","issue","known-at"):
         lottery_pool.add_argument("--"+name,required=True)
     lottery_pool.add_argument("--raw-dir",default="out/raw")
+    post=sub.add_parser("post-letter-archived-rate")
+    for name in ("full-snapshot","concise-snapshot","service","edition-effective","known-at"):
+        post.add_argument("--"+name,required=True)
+    post.add_argument("--grams",required=True,type=int)
+    post.add_argument("--raw-dir",default="out/raw")
     power=sub.add_parser("taipower-archived-net-category")
     for name in ("snapshot","source-at","category","known-at"):
         power.add_argument("--"+name,required=True)
@@ -343,6 +348,12 @@ def main():
         if args.cmd=="lottery-pool-reconciliation":
             from core.lottery_pool import lookup
             try:result=lookup(c,args.raw_dir,args.snapshot,args.game,args.issue,args.known_at)
+            except ValueError as exc:p.error(str(exc))
+            print(json.dumps(result,ensure_ascii=False,indent=2));return
+        if args.cmd=="post-letter-archived-rate":
+            from core.post_letter_archive import lookup
+            try:result=lookup(c,args.raw_dir,(args.full_snapshot,args.concise_snapshot),
+                              args.grams,args.service,args.edition_effective,args.known_at)
             except ValueError as exc:p.error(str(exc))
             print(json.dumps(result,ensure_ascii=False,indent=2));return
         if args.cmd=="taipower-archived-net-category":
