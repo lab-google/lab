@@ -13,7 +13,7 @@ PRIOR_URL="https://invoice.etax.nat.gov.tw/lastNumber.html"
 DRAW_URLS={KEY:URL,PRIOR_KEY:PRIOR_URL}
 TIERS=("特別獎","特獎","頭獎","二獎","三獎","四獎","五獎","六獎")
 DIGITS=(8,8,8,7,6,5,4,3)
-DRAW_ARCHIVE_VERSION=2
+DRAW_ARCHIVE_VERSION=3
 
 def compact(text):
     return re.sub(r"\s+","",text)
@@ -36,16 +36,21 @@ def parse(raw, source_url=URL):
             if label in rows:raise ValueError("duplicate invoice tier")
             text=cells[1].get_text(" ",strip=True)
             normalized=compact(text)
-            m=re.search(r"獎金([0-9][0-9,]*)(萬|千|百)?元",normalized)
-            if not m:raise ValueError("missing invoice award amount")
-            value=int(m.group(1).replace(",",""))*{None:1,"萬":10000,"千":1000,"百":100}[m.group(2)]
-            if value<=0:raise ValueError("invalid invoice award")
-            numbers=[]
+            # Model only the exact referent, both sides' digit widths, and
+            # one complete face value stated by the ordinary prize row.
+            digits=DIGITS[TIERS.index(label)]
             if label in TIERS[:3]:
-                prefix=normalized.split("同期",1)[0]
-                expected=24 if label=="頭獎" else 8
-                if not re.fullmatch(r"[0-9]{"+str(expected)+"}",prefix):raise ValueError("invalid invoice number layout")
-                numbers=[prefix[i:i+8] for i in range(0,expected,8)]
+                length=24 if label=="頭獎" else 8
+                prefix=rf"(?P<numbers>[0-9]{{{length}}})"
+                comparison=f"8位數號碼與{label}號碼相同者"
+            else:
+                prefix=""
+                comparison=f"末{digits}位數號碼與頭獎中獎號碼末{digits}位相同者各得"
+            amount=r"(?P<amount>[1-9][0-9]{0,8}|[1-9][0-9]{0,2}(?:,[0-9]{3}){1,2})(?P<unit>[萬千百]?)元"
+            m=re.fullmatch(prefix+"同期統一發票收執聯"+comparison+"獎金"+amount+r"。?",normalized)
+            if m is None:raise ValueError("unsupported or conflicting invoice tier rule")
+            value=int(m["amount"].replace(",",""))*{"":1,"萬":10000,"千":1000,"百":100}[m["unit"]]
+            numbers=[m["numbers"][i:i+8] for i in range(0,length,8)] if prefix else []
             rows[label]={"tier":label,"amount_twd":value,"suffix_digits":DIGITS[TIERS.index(label)],
                          "numbers":numbers,"text":text,"locator":f"table:{ti}:row:{ri}"}
         if not rows:continue
@@ -62,10 +67,6 @@ def parse(raw, source_url=URL):
         ordered=[rows[x] for x in TIERS]
         if any(a["amount_twd"]<=b["amount_twd"] for a,b in zip(ordered,ordered[1:])):
             raise ValueError("invoice award ordering")
-        # The published table must explicitly specify the number of matching digits.
-        for r in ordered:
-            if not re.search(r"(?:末)?"+str(r["suffix_digits"])+r"位數號碼",compact(r["text"])):
-                raise ValueError("invoice suffix rule mismatch")
         candidates.append((ordered,start,end,ti))
     if not candidates:raise ValueError("no complete invoice draw table")
     def signature(item):

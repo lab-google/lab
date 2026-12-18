@@ -9,7 +9,11 @@ def fixture(conflict=False):
     items=[("特別獎","12345678","8","1,000萬"),("特獎","23456789","8","200萬"),
            ("頭獎","00000 001 12345 678 98765 432","8","20萬"),("二獎","","7","4萬"),
            ("三獎","","6","1萬"),("四獎","","5","4千"),("五獎","","4","1千"),("六獎","","3","2百")]
-    table="<table>"+''.join(f"<tr><td>{k}</td><td>{n} 同期統一發票收執聯末{d}位數號碼相同者獎金{a}元</td></tr>" for k,n,d,a in items)+"<tr><td colspan='2'>領獎期間自115年12月06日起至116年03月05日止</td></tr></table>"
+    def official_row(k,n,d,a):
+        rule=(f"8位數號碼與{k}號碼相同者" if k in ("特別獎","特獎","頭獎") else
+              f"末{d}位數號碼與頭獎中獎號碼末{d}位相同者各得")
+        return f"<tr><td>{k}</td><td>{n} 同期統一發票收執聯{rule}獎金{a}元</td></tr>"
+    table="<table>"+''.join(official_row(*item) for item in items)+"<tr><td colspan='2'>領獎期間自115年12月06日起至116年03月05日止</td></tr></table>"
     return ("<html><a class='etw-on' href='index.html'>115年09-10月中獎號碼單</a><a>115年07-08月中獎號碼單</a>"+table+(table.replace("2百元","3百元") if conflict else table)+"</html>").encode()
 
 class InvoiceDrawTests(unittest.TestCase):
@@ -54,6 +58,18 @@ class InvoiceDrawTests(unittest.TestCase):
         raw = raw.replace(b"</table>", notice+b"</table>", 1)
         with self.assertRaisesRegex(ValueError,"conflicting invoice redemption dates"):
             parse(raw)
+
+    def test_contradictory_published_digits_references_and_prize_amounts_never_reach_sqlite(self):
+        cases=[("頭獎中獎號碼末7位","頭獎中獎號碼末6位"),("頭獎中獎號碼末7位","特獎中獎號碼末7位"),
+               ("與特別獎號碼相同者","與特獎號碼相同者"),("獎金4萬元","獎金4萬元或獎金8萬元"),
+               ("獎金1,000萬元","獎金10,00萬元")]
+        for original,replacement in cases:
+            with self.subTest(invalid=replacement),connect(":memory:") as c:
+                source(c,KEY,URL,KEY)
+                raw=fixture().replace(original.encode(),replacement.encode())
+                with self.assertRaisesRegex(ValueError,"invoice tier rule"):store(c,raw,digest(raw))
+                self.assertEqual(c.execute("SELECT COUNT(*) FROM documents").fetchone()[0],0)
+                self.assertEqual(c.execute("SELECT COUNT(*) FROM solver_results").fetchone()[0],0)
 
     def test_unrelated_table_does_not_block_complete_draw(self):
         raw = fixture().replace(b"</html>", b"<table><tr><td>Intro</td></tr></table></html>")
