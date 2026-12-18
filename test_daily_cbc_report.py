@@ -24,7 +24,10 @@ class DailyCBCReport(unittest.TestCase):
             comp=compare_with_archive(c,"run-cbc",{key:receipt},record,as_of=date(2026,12,16))
             report={"z3_input_audit":{"bank_deposit":{"cbc_term_changes":comp}}}
             good=cbc_digest(c,"run-cbc",report)
-            self.assertEqual((good["status"],good["proof_count"],good["paired_rows"]),("DIAGNOSTIC_Z3",2,1))
+            self.assertEqual((good["status"],good["proof_count"],good["paired_rows"]),("DIAGNOSTIC_Z3",3,1))
             self.assertEqual(good["changed_rows"][0]["newer_locator"],"csv:lines:2-2:fixed")
             stale=cbc_digest(c,"different-run",report)
             self.assertEqual(stale,{"status":"UNAVAILABLE","reason":"comparison_proofs_not_bound_to_run"})
+            c.execute("DELETE FROM solver_results WHERE run_id=? AND json_extract(details,'$.name') LIKE '%:direction_totals'",("run-cbc",))
+            self.assertEqual(cbc_digest(c,"run-cbc",report),
+                             {"status":"UNAVAILABLE","reason":"comparison_proofs_not_bound_to_run"})
