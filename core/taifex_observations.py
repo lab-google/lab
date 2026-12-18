@@ -213,11 +213,22 @@ def evaluate_option_pairs(c,run,report,record,latest,*,as_of=None):
                 "Historical same identity and session, two traded closes; no synchronized quote or net return"))
     session_volumes={}
     if checks and all(x["matched"] for x in checks):
-        for identity,_,_,call_volume,put_volume,_ in pairs:
-            row=session_volumes.setdefault(identity[1],{"call":0,"put":0,"call_minus_put":0})
-            row["call"]+=call_volume
-            row["put"]+=put_volume
-            row["call_minus_put"]+=call_volume-put_volume
+        for session in sorted({identity[1] for identity,*_ in pairs}):
+            volume_rows=[(cv,pv,refs) for identity,_,_,cv,pv,refs in pairs if identity[1]==session]
+            cv=sum(c for c,_,_ in volume_rows)
+            pv=sum(p for _,p,_ in volume_rows)
+            call,put,diff=z3.Ints("session_call_volume session_put_volume session_volume_difference")
+            solver=z3.Solver();solver.set(timeout=10000)
+            solver.add(call==z3.Sum([z3.IntVal(c) for c,_,_ in volume_rows]),
+                       put==z3.Sum([z3.IntVal(p) for _,p,_ in volume_rows]),diff==call-put)
+            solver.add(z3.Or(call!=cv,put!=pv,diff!=cv-pv))
+            check=record(c,run,"taifex_option_pairs",f"session:{session}:wrong_total",solver,"UNSAT",
+                         [ref for _,_,refs in volume_rows for ref in refs],
+                         "Sums only matched archived option legs in one session, not market-wide volume")
+            checks.append(check)
+            session_volumes[session]={"call":cv,"put":pv,"call_minus_put":cv-pv}
+    if any(not x["matched"] for x in checks):
+        session_volumes={}
     return {"status":"DIAGNOSTIC_Z3" if checks and all(x["matched"] for x in checks) else
             "FAILED" if checks else "INVENTORY_ONLY",
             "pairs":len(pairs),"as_of_taipei_date":cutoff,"counts":dict(counts),"sessions":dict(Counter(k[1] for k,*_ in pairs)),

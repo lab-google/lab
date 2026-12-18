@@ -77,10 +77,15 @@ class TaifexObservations(unittest.TestCase):
                 actual=evaluate_option_pairs(c,"options",{"options_day":{"status":"OBSERVED","rows":len(data),"raw_sha256":digest(data),"document_id":doc}},record,latest)
                 self.assertEqual((actual["status"],actual["pairs"],actual["sessions"]),("DIAGNOSTIC_Z3",1,{"一般":1}))
                 self.assertEqual(actual["paired_reported_volumes"],{"一般":{"call":1234,"put":1000,"call_minus_put":234}})
+                def bad_total(*args):
+                    out=record(*args)
+                    return {**out,"matched":False} if args[3].endswith(":wrong_total") else out
+                blocked=evaluate_option_pairs(c,"bad-total",{"options_day":{"status":"OBSERVED","rows":len(data),"raw_sha256":digest(data),"document_id":doc}},bad_total,latest)
+                self.assertEqual((blocked["status"],blocked["paired_reported_volumes"],blocked["pairs"]),("FAILED",{},1))
                 self.assertEqual(actual["counts"]["conflicting_keys"],1)
                 self.assertTrue(all(x["matched"] and not x["executable_profit"] and len(x["evidence"])==2 for x in actual["checks"]))
             with connect(p) as reopened:
-                self.assertEqual(reload_solver_models(reopened,"options")["reloaded"],2)
+                self.assertEqual(reload_solver_models(reopened,"options")["reloaded"],3)
 
     def test_future_dated_rows_are_kept_but_not_eligible_for_models(self):
         from datetime import date
@@ -105,7 +110,7 @@ class TaifexObservations(unittest.TestCase):
             self.assertEqual(c.execute("SELECT count(*) FROM document_sections").fetchone()[0],4)
             earlier=evaluate_option_pairs(c,"early",report,record,latest,as_of=date(2026,12,13))
             self.assertEqual((earlier["status"],earlier["pairs"],earlier["checks"]),("INVENTORY_ONLY",0,[]))
-            self.assertEqual(reload_solver_models(c,"pairs")["reloaded"],2)
+            self.assertEqual(reload_solver_models(c,"pairs")["reloaded"],3)
 
     def test_stale_or_partial_receipt_never_creates_taifex_models(self):
         from core.taifex_observations import evaluate, evaluate_option_pairs
