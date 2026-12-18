@@ -122,6 +122,10 @@ def main():
     for name in ("snapshot","game","issue","known-at"):
         lottery_pool.add_argument("--"+name,required=True)
     lottery_pool.add_argument("--raw-dir",default="out/raw")
+    office=sub.add_parser("dgpa-calendar-check")
+    for name in ("plain-snapshot","update-named-snapshot","press-snapshot","date","known-at"):
+        office.add_argument("--"+name,required=True)
+    office.add_argument("--raw-dir",default="out/raw")
     from core.voucher_archive import KINDS as voucher_scopes, ADOPTION as adoption_cases
     voucher=sub.add_parser("voucher-archive")
     for name in ("rule-snapshot","advisory-snapshot","on","known-at"):
@@ -326,6 +330,11 @@ def main():
         if args.cmd=="lottery-pool-reconciliation":
             from core.lottery_pool import lookup
             try:result=lookup(c,args.raw_dir,args.snapshot,args.game,args.issue,args.known_at)
+            except ValueError as exc:p.error(str(exc))
+            print(json.dumps(result,ensure_ascii=False,indent=2));return
+        if args.cmd=="dgpa-calendar-check":
+            from core.dgpa_calendar import lookup
+            try:result=lookup(c,args.raw_dir,(args.plain_snapshot,args.update_named_snapshot,args.press_snapshot),args.date,args.known_at)
             except ValueError as exc:p.error(str(exc))
             print(json.dumps(result,ensure_ascii=False,indent=2));return
         if args.cmd=="voucher-archive":

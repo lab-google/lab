@@ -1188,3 +1188,7 @@ TWSE 歷史股票稅額情境分開核對行情與上市公司名冊的官方來
 ### 封存禮券規定：履約保障與使用期限分流（014／041，局部）
 
 `python -m core.query --db state/lab.sqlite voucher-archive --raw-dir out/raw --rule-snapshot SHA --advisory-snapshot SHA --on YYYY-MM-DD --known-at ISO8601含時區 --scope assumed-in-scope`。封存聯合公告原文及消保提醒，分開公告後自願採用、一般生效、從出售日起算之履約保障、發行人責任與不得記載的使用期限。不把優惠／供應期限、免費券或未判斷的券種一概視為適用；未取得原件時也不冒稱當時已知。此功能只重現選定公告，不對現行法或個案作認定。
+
+### 114 年行政機關辦公日曆檔名與內容核對（029／039，局部）
+
+`python -m core.query --db state/lab.sqlite dgpa-calendar-check --raw-dir out/raw --plain-snapshot SHA --update-named-snapshot SHA --press-snapshot SHA --date 2025-12-25 --known-at ISO8601含時區`。資料集 #14718 兩個官方檔逐日保留原始代碼、名稱與位置，只有新聞稿明列的五日用原文交叉核對，不因下載名稱包含「更新」自動採信。未入庫不可假稱當時知悉；不得外推其他年度、勞工排班或法定期限。
