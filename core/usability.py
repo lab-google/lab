@@ -91,7 +91,8 @@ def latest(c,key):
     return row[0] if row else None
 
 def lottery(c,run,observations):
-    doc=latest(c,"lottery");checks=[]
+    original=c.execute("SELECT id FROM documents WHERE source_id='lottery' AND external_id='draws' AND system_to IS NULL").fetchone()
+    doc=original[0] if original else None;checks=[]
     if not doc:return {"status":"FAILED","missing":"draw data"}
     for row in observations:
         locator=row["game"]+":"+row["issue"]

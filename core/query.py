@@ -118,6 +118,10 @@ def main():
     for name in ("regulation-snapshot","template-snapshot","known-at"):
         remittance.add_argument("--"+name,required=True)
     remittance.add_argument("--raw-dir",default="out/raw")
+    lottery_pool=sub.add_parser("lottery-pool-reconciliation")
+    for name in ("snapshot","game","issue","known-at"):
+        lottery_pool.add_argument("--"+name,required=True)
+    lottery_pool.add_argument("--raw-dir",default="out/raw")
     employment=sub.add_parser("employment-amendment-evidence")
     for name in ("published-snapshot","predecessor-snapshot","bureau-snapshot","order-snapshot"):
         employment.add_argument("--"+name,required=True)
@@ -305,6 +309,11 @@ def main():
         if args.cmd=="fsc-remittance-evidence":
             from core.payment_remittance import lookup
             try:result=lookup(c,args.raw_dir,args.regulation_snapshot,args.template_snapshot,args.known_at)
+            except ValueError as exc:p.error(str(exc))
+            print(json.dumps(result,ensure_ascii=False,indent=2));return
+        if args.cmd=="lottery-pool-reconciliation":
+            from core.lottery_pool import lookup
+            try:result=lookup(c,args.raw_dir,args.snapshot,args.game,args.issue,args.known_at)
             except ValueError as exc:p.error(str(exc))
             print(json.dumps(result,ensure_ascii=False,indent=2));return
         if args.cmd=="employment-amendment-evidence":

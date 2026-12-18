@@ -1176,3 +1176,7 @@ TWSE 歷史股票稅額情境分開核對行情與上市公司名冊的官方來
 ### 電子支付匯兌子條款（013，局部）
 
 `python -m core.query --db state/lab.sqlite fsc-remittance-evidence --raw-dir out/raw --regulation-snapshot SHA256 --template-snapshot SHA256 --known-at ISO8601含時區`。金管會兩份文件必須都已入庫，原件、第三款位置和 SQLite 行一致，才分列各類帳戶的逐筆或月累計條件。第一類收款、付款不混加；第三類是同機構直系血親或監護人帳戶的收款，不延伸到其他關係或付款。檢核不含結匯、資金來源或個別業者契約，也不構成可匯款、現行適用或完整驗收。
+
+### 發行機構封存的獎池分欄核對（017，局部）
+
+`python -m core.query --db state/lab.sqlite lottery-pool-reconciliation --raw-dir out/raw --snapshot SHA256 --game 威力彩 --issue 115000101 --known-at ISO8601含時區`。限中信銀行公告中具有獎金與前期累積欄的威力彩和大樂透；每期保留原件雜湊及表列位置。總獎池不是當期應發獎金，更不是實際兌領。空的前期欄不補金額；表頭與逐列差額保持未歸因，亦不推論後期累計。不包含注價、規則完整驗收或任何選號、交易與預測。

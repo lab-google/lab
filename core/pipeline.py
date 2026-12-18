@@ -244,10 +244,11 @@ def index(c,key,raw,h):
         return {"status":"INDEXED","rows":len(rows),"links_observed":links,"new_version":new,"raw_sha256":h,"dataset_versions":version_report}
     if key=="lottery":
         from core.lottery import parse
+        from core.lottery_pool import store as store_lottery_pool
         result=parse(raw);doc,new=document(c,key,"draws",h,h,{"status":result["status"],"source_url":URLS[key]})
         if new:
             for item in result["observations"]:section(c,doc,item["game"]+":"+item["issue"],canonical(item))
-        return dict(result,raw_sha256=h,semantic_rules=0)
+        return dict(result,raw_sha256=h,semantic_rules=0,pool_rows=store_lottery_pool(c,raw,h))
     if key in LOCAL_ORDINANCE_URLS:return store_local_ordinance(c,key,raw,h)
     if key in VAT_THRESHOLD_URLS:return store_vat_threshold(c,key,raw,h)
     if key==GAZETTE_KEY:return store_gazette(c,raw,h)
@@ -464,6 +465,8 @@ def main():
         report["fsc_payment_limit_diagnostic"]=payment_limit_audit(c,run,report,RAW,record)
         from core.payment_remittance import audit as remittance_audit
         report["fsc_remittance_diagnostic"]=remittance_audit(c,run,report,RAW,record)
+        from core.lottery_pool import audit as lottery_pool_audit
+        report["lottery_pool_diagnostic"]=lottery_pool_audit(c,run,report.get("lottery",{}),RAW,record)
         from core.gdp_release_vintages import audit as gdp_release_audit
         report["dgbas_gdp_vintage_diagnostic"]=gdp_release_audit(c,run,report,RAW,record)
         from core.interbank_close_evidence import audit as interbank_close_audit
