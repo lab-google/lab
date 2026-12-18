@@ -210,6 +210,22 @@ def issuing_agencies(row):
     return list(dict.fromkeys(x.strip() for x in re.split(r"[;；]",row["PubGovName"]) if x.strip()))
 
 
+def verify_deadline_selection(rows, notices, cutoff, end_day):
+    """Prove which notice IDs belong to the window, including true zero results."""
+    first,last=z3.Ints("deadline_window_as_of deadline_window_through")
+    solver=z3.Solver()
+    solver.set(timeout=5000)
+    solver.add(first==cutoff.toordinal(),last==end_day.toordinal(),first<=last)
+    selected=[entry["meta_id"] for entry in notices]
+    ids=set(selected)
+    candidates={meta for meta,*_ in rows}
+    if len(ids)!=len(selected) or not ids<=candidates:
+        return False
+    mismatch=[z3.And(z3.BoolVal(belongs),published<=first,first<=end,end<=last)!=
+              z3.BoolVal(meta in ids) for meta,belongs,published,end in rows]
+    return solver.check()==z3.sat and solver.check(z3.Or(*mismatch))==z3.unsat
+
+
 def deadline_window(c,snapshot,as_of,through,*,agency=None):
     """Read the stated deadlines from one exact archive, inclusive of both dates."""
     agency=exact_agency_name(agency) if agency is not None else None
@@ -227,14 +243,13 @@ def deadline_window(c,snapshot,as_of,through,*,agency=None):
             continue
         try:
             published=roc(row["Date_Published"])
-            if published>cutoff and agency is None:continue
             end=deadline(row,published)
         except ValueError:
             excluded["invalid_publication_or_deadline"]+=1
             continue
         if end is None:continue
         belongs=agency is None or agency in issuing_agencies(row)
-        if agency is not None:guarded.append((meta_id,belongs,published.toordinal(),end.toordinal()))
+        guarded.append((meta_id,belongs,published.toordinal(),end.toordinal()))
         if not belongs or published>cutoff or not cutoff<=end<=end_day:continue
         calendar=verify_calendar(published,end,cutoff)
         if calendar is None:
@@ -242,15 +257,8 @@ def deadline_window(c,snapshot,as_of,through,*,agency=None):
         notices.append({"meta_id":meta_id,"title":row["Title"],**calendar,
                         "provenance":{"document_id":doc,"section_id":sec,"locator":loc,
                                       "url":URL,"raw_sha256":snapshot}})
-    if agency is not None:
-        first,last=z3.Ints("deadline_window_as_of deadline_window_through")
-        solver=z3.Solver();solver.set(timeout=5000)
-        solver.add(first==cutoff.toordinal(),last==end_day.toordinal(), first<=last)
-        selected={entry["meta_id"] for entry in notices}
-        mismatch=[z3.And(z3.BoolVal(belongs),published<=first,first<=end,end<=last)!=
-                  z3.BoolVal(meta in selected) for meta,belongs,published,end in guarded]
-        if solver.check()!=z3.sat or (mismatch and solver.check(z3.Or(*mismatch))!=z3.unsat):
-            return {"status":"UNVERIFIED_WINDOW","notices":[]}
+    if not verify_deadline_selection(guarded, notices, cutoff, end_day):
+        return {"status":"UNVERIFIED_WINDOW","notices":[]}
     notices.sort(key=lambda item:(item["listed_deadline"],int(item["meta_id"])))
     return {"status":"ARCHIVED_DEADLINE_WINDOW","raw_sha256":snapshot,"as_of_date":as_of,"through_date":through,
             **({"agency":agency} if agency is not None else {}),

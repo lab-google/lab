@@ -1045,7 +1045,7 @@ HTTP 回應開始後若傳輸提早中斷，不把局部位元組留給入庫，
 
 ### 依發文機關篩選公報預告截止日
 
-`python -m core.query --db state/lab.sqlite gazette-deadline-window --snapshot SHA256 --as-of YYYY-MM-DD --through YYYY-MM-DD --agency 機關全銜` 在完整的指定公報封存內，以機關全銜（含共同發文）查詢截止日。Z3 核對結果的機關歸屬、公告日期截點與截止日區間；不存在的機關不會用關鍵字或下屬機關替代。僅核對封存所列日期，不代表現行法規、期限異動或全部公報涵蓋。
+`python -m core.query --db state/lab.sqlite gazette-deadline-window --snapshot SHA256 --as-of YYYY-MM-DD --through YYYY-MM-DD --agency 機關全銜` 在完整的指定公報封存內，以機關全銜（含共同發文）查詢截止日。不論是否指定機關，都由 Z3 核對每一筆入選識別碼、公告日期截點、截止日區間與零筆結果；指定機關時也核對歸屬。驗證失敗不回傳期限清單；不存在的機關不會用關鍵字或下屬機關替代。僅核對封存所列日期，不代表現行法規、期限異動或全部公報涵蓋。
 
 ### 時序求解的查詢範圍回執
 

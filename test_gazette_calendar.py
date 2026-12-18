@@ -255,3 +255,26 @@ class GazetteCalendarTest(unittest.TestCase):
             self.assertEqual((deadline_failed["status"],deadline_failed["publication_dates"],
                               deadline_failed["counts"],deadline_failed["notices"]),
                              ("FAILED",{"2026-12-15":1},{},[]))
+
+    def test_unfiltered_window_requires_exact_notice_membership(self):
+        from unittest.mock import patch
+        from datetime import date
+        as_of=date(2026,12,15)
+        through=date(2026,12,29)
+        day=lambda s: date.fromisoformat(s).toordinal()
+        raw=xml(("1","中華民國115年12月15日","中華民國115年12月29日","14"),
+                ("2","中華民國115年12月16日","中華民國115年12月29日","13"))
+        h=digest(raw)
+        with connect(":memory:") as c:
+            source(c,g.KEY,g.URL,g.KEY)
+            index(c,g.KEY,raw,h)
+            got=g.deadline_window(c,h,str(as_of),str(through))
+            self.assertEqual([n["meta_id"] for n in got["notices"]],["1"])
+            self.assertEqual(g.deadline_window(c,h,str(as_of),str(as_of))["notices"],[])
+            with patch.object(g,"verify_deadline_selection",return_value=False):
+                self.assertEqual(g.deadline_window(c,h,str(as_of),str(through)),
+                                 {"status":"UNVERIFIED_WINDOW","notices":[]})
+        rows=[("1",True,day("2026-12-15"),through.toordinal()),
+              ("2",True,day("2026-12-16"),through.toordinal())]
+        for invalid in ([],[{"meta_id":"2"}],[{"meta_id":"3"}],[{"meta_id":"1"}]*2):
+            self.assertFalse(g.verify_deadline_selection(rows,invalid,as_of,through))
