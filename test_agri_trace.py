@@ -262,6 +262,19 @@ class AgriTraceTest(unittest.TestCase):
             receipt=index(c,KEY,raw,digest(raw))
             result=archived_crop_markets(c,receipt["raw_sha256"],"2026-12-15","A")
             self.assertEqual(result["status"],"PARTIAL_ARCHIVED_CROP_INVENTORY")
+            self.assertIsNone(result["crop_summary"])
             self.assertEqual([(m["market"],m["status"]) for m in result["markets"]],
                              [("104","VERIFIED_ARCHIVED_MARKET_GROUP"),("105","UNVERIFIABLE_GROUP")])
             self.assertEqual(archived_crop_markets(c,"f"*64,"2026-12-15","A")["status"],"SNAPSHOT_UNAVAILABLE")
+
+    def test_crop_inventory_aggregate_weights_all_verified_rows_not_market_means(self):
+        from core.agri_trace import archived_crop_markets
+        raw=json.dumps([row("A",交易金額_元="100",交易量_公斤="5"),
+                        row("A",市場代號="105",交易金額_元="900",交易量_公斤="15")],ensure_ascii=False).encode()
+        with connect(":memory:") as c:
+            source(c,KEY,URL,KEY)
+            receipt=index(c,KEY,raw,digest(raw))
+            result=archived_crop_markets(c,receipt["raw_sha256"],"2026-12-15","A")
+            self.assertEqual(result["status"],"VERIFIED_ARCHIVED_CROP_INVENTORY")
+            self.assertEqual(result["crop_summary"],{"source_rows":2,"reported_amount_twd":"1000",
+                "reported_weight_kg":"20","weighted_twd_per_kg":"50"})

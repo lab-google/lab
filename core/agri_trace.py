@@ -165,6 +165,26 @@ def weighted_group_from_rows(doc,rows,snapshot,day,crop,market):
             "scope":"Historical mass-weighted observation from the specified archive only; not all market volume, live prices or available inventory"}
 
 
+def crop_summary(markets):
+    """Combine the archived amounts and masses, not the market mean prices."""
+    if not markets or any(row["status"]!="VERIFIED_ARCHIVED_MARKET_GROUP" for row in markets):
+        return None
+    amounts=[Fraction(row["reported_amount_twd"]) for row in markets]
+    weights=[Fraction(row["reported_weight_kg"]) for row in markets]
+    total,kg=sum(amounts),sum(weights)
+    if kg<=0:return None
+    price=total/kg
+    total_z,weight_z,price_z=z3.Reals("crop_amount_total crop_weight_total crop_weighted_rate")
+    proof=z3.Solver();proof.set(timeout=5000)
+    proof.add(total_z==z3.Sum([q(a) for a in amounts]),weight_z==z3.Sum([q(w) for w in weights]),
+              weight_z>0,price_z*q(kg)==total_z)
+    claim=z3.And(total_z==q(total),weight_z==q(kg),price_z==q(price))
+    if proof.check(claim)!=z3.sat or proof.check(z3.Not(claim))!=z3.unsat:
+        return None
+    return {"source_rows":sum(row["source_rows"] for row in markets),
+            "reported_amount_twd":str(total),"reported_weight_kg":str(kg),"weighted_twd_per_kg":str(price)}
+
+
 def archived_crop_markets(c,snapshot,day,crop):
     """List all named observed markets for one crop in a verified archive."""
     if not isinstance(crop,str) or not crop or crop.strip()!=crop or len(crop)>32:
@@ -184,9 +204,9 @@ def archived_crop_markets(c,snapshot,day,crop):
     if len(cohorts)>100:return {"status":"RESEARCH_BOUND_EXCEEDED","markets":[]}
     markets=[{"market":market,**weighted_group_from_rows(doc,cohorts[market],snapshot,day,crop,market)}
              for market in sorted(cohorts)]
-    ok=all(m["status"]=="VERIFIED_ARCHIVED_MARKET_GROUP" for m in markets)
-    return {"status":"VERIFIED_ARCHIVED_CROP_INVENTORY" if ok else "PARTIAL_ARCHIVED_CROP_INVENTORY",
-            "date":day,"crop":crop,"markets":markets,
+    summary=crop_summary(markets)
+    return {"status":"VERIFIED_ARCHIVED_CROP_INVENTORY" if summary is not None else "PARTIAL_ARCHIVED_CROP_INVENTORY",
+            "date":day,"crop":crop,"markets":markets,"crop_summary":summary,
             "provenance":{"url":URL,"document_id":doc,"raw_sha256":snapshot},
             "scope":"Markets present for this crop/day in one archived dataset; not live price or complete market coverage."}
 
