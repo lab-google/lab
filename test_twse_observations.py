@@ -62,6 +62,37 @@ class TWSEObservationTests(unittest.TestCase):
                 out=stock_tax(c,"now",report,record,latest)
                 self.assertEqual((out["status"],out["trading_date"],out["exact_company_market_joins"]),("DIAGNOSTIC_Z3","2026-12-14",1))
                 self.assertEqual(reload_solver_models(c,"now")["status"],"PASS")
+    def test_historical_tax_join_bounds_each_source_without_substituting_older_day(self):
+        with connect(":memory:") as c:
+            st=self.put(c,"stock",[ROW,dict(ROW,Date="1151215")])
+            co=self.put(c,"stock_company",[COMPANY,dict(COMPANY,出表日期="1151215")])
+            source(c,"test-tax","https://example.invalid/tax","fixture")
+            tx,_=document(c,"test-tax","snapshot","example","fixture")
+            ev=evidence(c,tx,"test","sample",section(c,tx,"test","sample"))
+            report={"stock":st,"stock_company":co}
+            def capture(receipt,timestamp):
+                c.execute("UPDATE documents SET fetched_at=? WHERE id=?",(timestamp,receipt["document_id"]))
+            with patch("core.cross_source.tax_rule",return_value={"rate":Fraction(3,1000),"evidence":ev}),patch("core.twse_observations.current_day",return_value=date(2026,12,17)):
+                # 16:00 UTC is already the following calendar day in Taiwan.
+                late="2026-12-14T16:00:00+00:00";early="2026-12-14T15:59:59+00:00"
+                capture(st,late);capture(co,early)
+                out=stock_tax(c,"early-company",report,record,latest)
+                self.assertEqual((out["status"],out["trading_date"]),("FAILED","2026-12-15"))
+                self.assertFalse(out.get("checks"))
+                capture(st,early);capture(co,late)
+                out=stock_tax(c,"early-market",report,record,latest)
+                self.assertEqual((out["status"],out["trading_date"],out["exact_company_market_joins"]),("DIAGNOSTIC_Z3","2026-12-14",1))
+                self.assertEqual(reload_solver_models(c,"early-market")["status"],"PASS")
+                capture(st,late)
+                for k in report:
+                    with self.subTest(source=k):
+                        capture(report[k],"2026-12-14T16:00:00")
+                        self.assertEqual(stock_tax(c,"naive-"+k,report,record,latest)["status"],"FAILED")
+                        capture(report[k],late)
+                        c.execute("UPDATE documents SET metadata=json_set(metadata,'$.source_url',?) WHERE id=?",(URLS["stock_company" if k=="stock" else "stock"],report[k]["document_id"]))
+                        self.assertEqual(stock_tax(c,"swapped-"+k,report,record,latest)["status"],"FAILED")
+                        c.execute("UPDATE documents SET metadata=json_set(metadata,'$.source_url',?) WHERE id=?",(URLS[k],report[k]["document_id"]))
+
     def put(self,c,key,rows):
         source(c,key,URLS[key],"market");body=canonical(rows).encode()
         return index(c,key,body,digest(body))

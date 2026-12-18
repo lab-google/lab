@@ -118,7 +118,10 @@ def source_document(c, receipt, key="stock"):
     if row is None:return None
     doc,version,metadata=row
     try:
-        declared=json.loads(metadata).get("rows")
+        from core.pipeline import URLS
+        header=json.loads(metadata)
+        if header.get("source_url")!=URLS[key]:return None
+        declared=header.get("rows")
         if type(declared) is not int or declared!=count:return None
         sections=c.execute("SELECT locator,text FROM document_sections WHERE document_id=? LIMIT ?",(doc,count+1)).fetchall()
         if len(sections)!=count:return None

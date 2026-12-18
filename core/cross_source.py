@@ -10,15 +10,24 @@ def stock_tax(c,run,report,record,latest):
     tax=tax_rule(c)
     if not tax or any(report.get(k,{}).get("status")!="OBSERVED" for k in ("stock","stock_company")):
         return {"status":"FAILED","missing":"fresh tax text, company directory and market rows"}
-    from core.twse_observations import company,company_code,company_identity,quote,quote_code,quote_identity,read,current_day,source_document,latest_observed_trade_day
+    from core.twse_observations import company,company_code,company_identity,quote,quote_code,quote_identity,read,current_day,source_document,latest_observed_trade_day,snapshot_capture_date
     company_doc=source_document(c,report["stock_company"],"stock_company")
     stocks=source_document(c,report["stock"])
     if company_doc is None or stocks is None:
         return {"status":"FAILED","missing":"verified TWSE market and company snapshot receipts"}
-    cutoff=current_day()
-    directory,directory_rejected=read(c,company_doc,company,company_identity,cutoff,code_only=company_code)
-    prices,price_rejected=read(c,stocks,quote,quote_identity,cutoff,code_only=quote_code)
-    day=latest_observed_trade_day(c,stocks,cutoff)
+    market_capture=snapshot_capture_date(c,stocks)
+    directory_capture=snapshot_capture_date(c,company_doc)
+    if market_capture is None or directory_capture is None:
+        return {"status":"FAILED","missing":"timezone-bound capture dates for both TWSE snapshots","checks":[]}
+    today=current_day()
+    # Select the market day independently. An older directory must not shift
+    # the requested scenario to an earlier day on which the join would work.
+    market_cutoff=min(today,market_capture)
+    directory_cutoff=min(today,directory_capture)
+    bounds={"market_capture_date_taipei":str(market_capture),"directory_capture_date_taipei":str(directory_capture)}
+    directory,directory_rejected=read(c,company_doc,company,company_identity,directory_cutoff,code_only=company_code)
+    prices,price_rejected=read(c,stocks,quote,quote_identity,market_cutoff,code_only=quote_code)
+    day=latest_observed_trade_day(c,stocks,market_cutoff)
     members={r[0]["code"]:r[1:] for r in directory if r[0]["directory_date"]==day}
     values=[]
     for row,sec,loc,raw in prices:
@@ -28,7 +37,7 @@ def stock_tax(c,run,report,record,latest):
         delta=b*(1-tax["rate"])-a
         values.append((code,a,b,delta,sec,loc,raw))
     if not values:return {"status":"FAILED","missing":"same trading-date company identity and completed prices",
-                          "trading_date":str(day) if day else None,"directory_rejections":directory_rejected}
+                          **bounds,"trading_date":str(day) if day else None,"directory_rejections":directory_rejected}
     # Use all joined observations; symbolic fee budget and share count.
     # Only retrospective upper bound at two historical prices, ordinary tax case.
     # No assumption that these trades were executable or qualified for reduced tax.
@@ -49,7 +58,7 @@ def stock_tax(c,run,report,record,latest):
             missing=["actual execution","trade eligibility","fee schedule","historical tax version and exceptions","settlement"])
         results.extend(analyze(c,run,"stock_tax_join",str(offset//128),ir)["checks"])
     return {"status":"DIAGNOSTIC_Z3" if all(x["matched"] for x in results) else "FAILED",
-            "exact_company_market_joins":len(values),"trading_date":day.isoformat(),
+            **bounds,"exact_company_market_joins":len(values),"trading_date":day.isoformat(),
             "invalid_price_rows":sum(price_rejected.values()),"directory_rejections":directory_rejected,"checks":results,
             "missing":"actual execution, trade eligibility, fee schedule, tax exceptions, settlement and other costs"}
 
