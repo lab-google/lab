@@ -234,6 +234,44 @@ def compare_archived_groups(c,snapshot,day,crop,market_a,market_b):
             "scope":"Separate observed market mixes in one historical archive; no like-for-like trade, inventory or profit claim."}
 
 
+def trace_comparison_model(amount_a,weight_a,amount_b,weight_b):
+    """Bind both observed source rows, then prove their exact unit-price difference."""
+    if not all(value>0 for value in (amount_a,weight_a,amount_b,weight_b)):
+        raise ValueError("positive source amounts and weights required")
+    a,b=amount_a/weight_a,amount_b/weight_b
+    gap=b-a
+    p_a,p_b,signed,magnitude=z3.Reals("trace_market_a trace_market_b trace_market_signed_gap trace_market_absolute_gap")
+    solver=z3.Solver();solver.set(timeout=5000)
+    solver.add(p_a*q(weight_a)==q(amount_a),p_b*q(weight_b)==q(amount_b),
+               signed==p_b-p_a,magnitude==z3.If(signed<0,-signed,signed))
+    claim=z3.And(p_a==q(a),p_b==q(b),signed==q(gap),magnitude==q(abs(gap)))
+    return solver,claim,gap
+
+
+TRACE_COMPARISON_SCOPE=("Same published trace code in two verified market rows for one crop and day; a code "
+                        "is not a common lot, grade or origin. Not a live quote, inventory or profit claim.")
+
+
+def compare_archived_trace(c,snapshot,day,crop,market_a,market_b,trace):
+    """Compare an explicitly requested source trace category; never substitute a market mix."""
+    if any(not isinstance(v,str) or not v or v.strip()!=v or len(v)>32 for v in (crop,market_a,market_b,trace)):
+        raise ValueError("exact crop, market and trace codes are required")
+    if market_a==market_b:
+        raise ValueError("two distinct market codes are required")
+    a,b=(lookup(c,snapshot,day,crop,market,trace) for market in (market_a,market_b))
+    if any(obs["status"]!="VERIFIED_HISTORICAL_OBSERVATION" for obs in (a,b)):
+        return {"status":"COMPARISON_UNAVAILABLE","market_statuses":[a["status"],b["status"]]}
+    if a["provenance"]["document_id"]!=b["provenance"]["document_id"]:
+        return {"status":"COMPARISON_UNAVAILABLE"}
+    solver,claim,gap=trace_comparison_model(*(Fraction(obs[key]) for obs in (a,b)
+                        for key in ("source_amount_twd","source_weight_kg")))
+    if solver.check(claim)!=z3.sat or solver.check(z3.Not(claim))!=z3.unsat:
+        return {"status":"COMPARISON_UNVERIFIED"}
+    return {"status":"VERIFIED_ARCHIVED_TRACE_COMPARISON","date":day,"crop":crop,"trace_code":trace,
+            "markets":[a,b],"signed_b_minus_a_twd_per_kg":str(gap),
+            "absolute_gap_twd_per_kg":str(abs(gap)),"scope":TRACE_COMPARISON_SCOPE}
+
+
 def evaluate(c,run,report,latest,record,*,as_of=None):
     receipt=report.get(KEY,{})
     if receipt.get("status")!="OBSERVED":return {"status":"SOURCE_UNAVAILABLE","checks":[]}

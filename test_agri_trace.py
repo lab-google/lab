@@ -278,3 +278,37 @@ class AgriTraceTest(unittest.TestCase):
             self.assertEqual(result["status"],"VERIFIED_ARCHIVED_CROP_INVENTORY")
             self.assertEqual(result["crop_summary"],{"source_rows":2,"reported_amount_twd":"1000",
                 "reported_weight_kg":"20","weighted_twd_per_kg":"50"})
+
+    def test_trace_comparison_uses_exact_daily_pair_or_no_gap(self):
+        from core.agri_trace import compare_archived_trace
+        rows=[row("A1",溯源代號="7",交易金額_元="120",交易量_公斤="3"),
+              row("A1",市場代號="105",溯源代號="7",交易金額_元="135",交易量_公斤="5"),
+              row("A1",市場代號="105",溯源代號="6",交易金額_元="800"),
+              row("A1",市場代號="104",溯源代號="6",交易日期="2026-12-14"),
+              row("rest",溯源代號="休市",交易金額_元="0",交易量_公斤="0")]
+        with connect(":memory:") as c:
+            source(c,KEY,URL,KEY)
+            def ingest(items):
+                blob=json.dumps(items,ensure_ascii=False).encode()
+                return index(c,KEY,blob,digest(blob))
+            first=ingest(rows)
+            def query(sha=first["raw_sha256"],crop="A1",a="104",b="105",trace="7"):
+                return compare_archived_trace(c,sha,"2026-12-15",crop,a,b,trace)
+            changes=c.total_changes
+            found=query()
+            self.assertEqual(found["status"],"VERIFIED_ARCHIVED_TRACE_COMPARISON")
+            self.assertEqual(found["signed_b_minus_a_twd_per_kg"],"-13")
+            self.assertEqual(found["absolute_gap_twd_per_kg"],"13")
+            self.assertEqual([obs["provenance"]["locator"] for obs in found["markets"]],["0","1"])
+            self.assertEqual(query(a="105",b="104")["signed_b_minus_a_twd_per_kg"],"13")
+            self.assertEqual(query(trace="6"),{"status":"COMPARISON_UNAVAILABLE",
+                "market_statuses":["NO_OBSERVATION","VERIFIED_HISTORICAL_OBSERVATION"]})
+            self.assertEqual(query(crop="rest",trace="休市"),{"status":"COMPARISON_UNAVAILABLE",
+                "market_statuses":["NO_OBSERVATION","NO_OBSERVATION"]})
+            self.assertEqual(c.total_changes,changes)
+            with self.assertRaises(ValueError):query(a="104",b="104")
+            with self.assertRaises(ValueError):query(trace=" 7")
+            duplicate=ingest([*rows,dict(rows[0],交易金額_元="200")])
+            self.assertEqual(query(duplicate["raw_sha256"])["market_statuses"][0],"AMBIGUOUS_OBSERVATION")
+            c.execute("DELETE FROM document_sections WHERE document_id=? AND locator='0'",(first["document_id"],))
+            self.assertEqual(query()["market_statuses"],["SNAPSHOT_UNAVAILABLE","SNAPSHOT_UNAVAILABLE"])

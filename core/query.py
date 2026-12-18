@@ -92,6 +92,8 @@ def main():
     for name in ("snapshot","date","crop"):agi.add_argument("--"+name,required=True)
     agc=sub.add_parser("agri-weighted-comparison")
     for name in ("snapshot","date","crop","market-a","market-b"):agc.add_argument("--"+name,required=True)
+    agt=sub.add_parser("agri-trace-comparison")
+    for name in ("snapshot","date","crop","market-a","market-b","trace"):agt.add_argument("--"+name,required=True)
     sme=sub.add_parser("sme-award-pair")
     for name in ("tender-sha","award-sha","case","title"):sme.add_argument("--"+name,required=True)
     sme.add_argument("--year",type=int,required=True)
@@ -210,6 +212,11 @@ def main():
         if args.cmd=="agri-weighted-comparison":
             from core.agri_trace import compare_archived_groups
             try:result=compare_archived_groups(c,args.snapshot,args.date,args.crop,args.market_a,args.market_b)
+            except ValueError as exc:p.error(str(exc))
+            print(json.dumps(result,ensure_ascii=False,indent=2));return
+        if args.cmd=="agri-trace-comparison":
+            from core.agri_trace import compare_archived_trace
+            try:result=compare_archived_trace(c,args.snapshot,args.date,args.crop,args.market_a,args.market_b,args.trace)
             except ValueError as exc:p.error(str(exc))
             print(json.dumps(result,ensure_ascii=False,indent=2));return
         if args.cmd=="sme-award-pair":
