@@ -949,7 +949,7 @@ HTTP 回應開始後若傳輸提早中斷，不把局部位元組留給入庫，
 
 ### 雲端百萬元獎完整字軌唯讀核對
 
-`python -m core.query --db state/lab.sqlite cloud-million-check --period YYYY-MM/MM` 從標準輸入讀取兩位英文字軌加八位數字。不寫入、不回顯輸入；以明確期別核對兩版 PDF 一致且筆數與摘要完整的 SQLite 名單。回傳公告日期、PDF 雜湊及命中定位；找不到可驗證版本則回報不可用，不判定其他獎項或申領資格。
+`python -m core.query --db state/lab.sqlite cloud-million-check --period YYYY-MM/MM` 從標準輸入讀取兩位英文字軌加八位數字。不寫入、不回顯輸入；以明確期別核對兩版 PDF 一致且筆數與摘要完整的 SQLite 名單。也可加上 `--snapshot ARCHIVE_SHA256` 明確查驗已封存版本（來源改期或暫時離線時也不換用其他期別）；封存摘要同時綁定網頁、兩版 PDF 與名單順序。回傳公告日期、PDF 雜湊及命中定位；找不到可驗證版本則回報不可用，不判定其他獎項或申領資格。
 
 
 ### 決策 IR 與已保存求解結果獨立重算

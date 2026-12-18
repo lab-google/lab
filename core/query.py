@@ -39,6 +39,7 @@ def main():
     invwin=sub.add_parser("invoice-archived-window")
     for name in ("snapshot","period","as-of"):invwin.add_argument("--"+name,required=True)
     cloud=sub.add_parser("cloud-million-check");cloud.add_argument("--period",required=True)
+    cloud.add_argument("--snapshot")
     gazette=sub.add_parser("gazette-notice")
     for name in ("snapshot","meta-id","as-of"):gazette.add_argument("--"+name,required=True)
     gzagency=sub.add_parser("gazette-agency-notices")
@@ -99,7 +100,7 @@ def main():
                 from getpass import getpass
                 number=getpass(prompt)
             else:number=sys.stdin.readline(64).rstrip("\r\n")
-            try:result=check_number(c,args.period,number,**({"snapshot":args.snapshot} if args.cmd=="invoice-check" else {}))
+            try:result=check_number(c,args.period,number,snapshot=args.snapshot)
             except ValueError as exc:p.error(str(exc))
             print(json.dumps(result,ensure_ascii=False,indent=2));return
         if args.cmd=="invoice-archived-window":

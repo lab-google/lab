@@ -101,3 +101,26 @@ class InvoiceCloud(unittest.TestCase):
             for field in ("period","listing_sha256","entries"):
                 other={**first,field:second[field]}
                 self.assertEqual(evaluate(c,"wrong",{KEY:other},record)["status"],"FAILED")
+
+    def test_explicit_archive_query_uses_packet_hash_even_after_source_changes(self):
+        from core.invoice_cloud import check_number
+        raw=b"%PDF-first"
+        newer=b"%PDF-second"
+        newer_page=PAGE.replace(b"20260910",b"20261112").replace("09-10期".encode(),"11-12期".encode())
+        with connect(":memory:") as c:
+            source(c,KEY,URL,KEY)
+            with patch("core.invoice_cloud.PdfReader",return_value=reader(TITLE+"第1~1筆\nAB00000001")):
+                old=store(c,PAGE,digest(PAGE),lambda _: (raw,digest(raw)))
+            sha=check_number(c,"2026-09/10","AB00000001")["provenance"]["archive_sha256"]
+            with patch("core.invoice_cloud.PdfReader",return_value=reader(TITLE.replace("20260910","20261112")+"第1~1筆\nCD00000001")):
+                store(c,newer_page,digest(newer_page),lambda _: (newer,digest(newer)))
+            source(c,KEY,URL,KEY,status="FAILED")
+            self.assertEqual(check_number(c,"2026-09/10","AB00000001")["status"],"DRAW_UNAVAILABLE")
+            before=c.total_changes
+            self.assertEqual(check_number(c,"2026-09/10","AB00000001",snapshot=sha)["status"],"MATCH_MILLION")
+            self.assertEqual(check_number(c,"2026-09/10","CD00000001",snapshot=sha)["status"],"NO_MATCH_MILLION")
+            for period,wrong in (("2026-11/12",sha),("2026-09/10",digest(PAGE)),("2026-09/10",digest(raw))):
+                self.assertEqual(check_number(c,period,"AB00000001",snapshot=wrong)["status"],"DRAW_UNAVAILABLE")
+            self.assertEqual(c.total_changes,before)
+            c.execute("DELETE FROM document_sections WHERE document_id=? AND locator like 'sorted:%'",(old["document_id"],))
+            self.assertEqual(check_number(c,"2026-09/10","AB00000001",snapshot=sha)["status"],"DRAW_UNAVAILABLE")

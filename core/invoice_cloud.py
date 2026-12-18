@@ -97,20 +97,30 @@ def matching(rows):
     serial=z3.String("cloud_invoice_serial")
     return serial,z3.Or(*[serial==z3.StringVal(item) for item in rows])
 
-def check_number(c,period,number,as_of=None):
+def check_number(c,period,number,as_of=None,*,snapshot=None):
     """Look up the published million list without persisting the input or claiming."""
     if not isinstance(period,str) or not re.fullmatch(r"[0-9]{4}-[0-9]{2}/[0-9]{2}",period):
         raise ValueError("explicit draw period required (YYYY-MM/MM)")
     if not isinstance(number,str) or not re.fullmatch(TOKEN,number):
         raise ValueError("expected two uppercase ASCII letters followed by eight digits")
     cut=date.fromisoformat(as_of) if as_of else datetime.now(ZoneInfo("Asia/Taipei")).date()
-    docs=c.execute("""SELECT d.id,d.fetched_at FROM documents d
-        JOIN sources s ON s.id=d.source_id
-        WHERE d.source_id=? AND d.external_id='published_million' AND s.status='FETCHED'
-          AND d.system_to IS NULL AND json_extract(d.metadata,'$.period')=?""",(KEY,period)).fetchall()
     unavailable={"status":"DRAW_UNAVAILABLE","period":period}
-    if len(docs)!=1:return unavailable
-    doc_id,fetched=docs[0]
+    if snapshot is None:
+        docs=c.execute("""SELECT d.id,d.fetched_at,d.sha256 FROM documents d
+            JOIN sources s ON s.id=d.source_id
+            WHERE d.source_id=? AND d.external_id='published_million' AND s.status='FETCHED'
+              AND d.system_to IS NULL AND json_extract(d.metadata,'$.period')=?""",(KEY,period)).fetchall()
+    else:
+        if not isinstance(snapshot,str) or not re.fullmatch(r"[0-9a-f]{64}",snapshot):
+            raise ValueError("explicit cloud archive SHA-256 required")
+        # The document hash binds the listing, both PDFs and ordered entries.
+        # Reversions can leave several copies of the same packet. Do not use
+        # the current period or source status to substitute for this archive.
+        docs=c.execute("""SELECT id,fetched_at,sha256 FROM documents WHERE source_id=?
+            AND external_id='published_million' AND sha256=? ORDER BY fetched_at DESC,id""",
+            (KEY,snapshot)).fetchall()
+    if not docs or (snapshot is None and len(docs)!=1):return unavailable
+    doc_id,fetched,archive_hash=docs[0]
     try:
         meta,rows,_=read_entries(c,doc_id)
         if meta["period"]!=period:return unavailable
@@ -128,7 +138,7 @@ def check_number(c,period,number,as_of=None):
             "listed_face_value_twd":1_000_000 if match else None,
             "window":{"start":start.isoformat(),"end":end.isoformat(),"as_of":cut.isoformat(),"within":start<=cut<=end},
             "provenance":{"listing_url":URL,"listing_sha256":meta["listing_sha256"],"pdf_urls":urls,"pdf_sha256":hashes,
-                          "document_id":doc_id,"fetched_at":fetched,"sorted_locator":match[3] if match else None,
+                          "document_id":doc_id,"archive_sha256":archive_hash,"fetched_at":fetched,"sorted_locator":match[3] if match else None,
                           "draw_ordinal":match[2] if match else None},
             "scope":"published cloud million-prize list only; no determination of other awards, carrier, eligibility or payment"}
 
@@ -163,4 +173,4 @@ def evaluate(c,run,report,record):
         checks.append(record(c,run,KEY,name,s,expected,refs,
             "Million-prize published serial identity only; no eligibility, assertion of a claim or other award tiers"))
     return {"status":"DIAGNOSTIC_Z3" if all(x["matched"] for x in checks) else "FAILED",
-            "period":meta["period"],"entries":len(rows),"checks":checks}
+            "period":meta["period"],"entries":len(rows),"archive_sha256":digest(meta),"checks":checks}
