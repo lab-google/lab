@@ -90,6 +90,10 @@ def main():
     decision_links.add_argument("--as-of",required=True)
     decision_links.add_argument("--section",choices=("ruling","reasons"))
     decision_links.add_argument("--paragraph",type=int)
+    gdp=sub.add_parser("dgbas-gdp-vintage")
+    for name in ("index-snapshot","period","as-of"):gdp.add_argument("--"+name,required=True)
+    for name in ("july","august","october","november"):gdp.add_argument("--"+name+"-snapshot")
+    gdp.add_argument("--raw-dir",default="out/raw",help="Retained pipeline files named SHA256.gz")
     payment_limits=sub.add_parser("fsc-payment-limit-evidence")
     for name in ("regulation-snapshot","template-snapshot"):
         payment_limits.add_argument("--"+name,required=True)
@@ -238,6 +242,12 @@ def main():
         if args.cmd=="constitutional-111-13":
             from core.constitutional_case import lookup
             try:result=lookup(c,args.snapshot,args.as_of,block=args.section,paragraph=args.paragraph)
+            except ValueError as exc:p.error(str(exc))
+            print(json.dumps(result,ensure_ascii=False,indent=2));return
+        if args.cmd=="dgbas-gdp-vintage":
+            from core.gdp_release_vintages import INDEX,JULY,AUG,OCT,NOV,lookup
+            snapshots={INDEX:args.index_snapshot,JULY:args.july_snapshot,AUG:args.august_snapshot,OCT:args.october_snapshot,NOV:args.november_snapshot}
+            try:result=lookup(c,args.raw_dir,snapshots,args.period,args.as_of)
             except ValueError as exc:p.error(str(exc))
             print(json.dumps(result,ensure_ascii=False,indent=2));return
         if args.cmd=="fsc-payment-limit-evidence":

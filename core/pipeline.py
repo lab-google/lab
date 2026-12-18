@@ -30,6 +30,8 @@ from core.employment_amendment import URLS as EMPLOYMENT_URLS,store as store_emp
 
 from core.payment_limit_evidence import URLS as PAYMENT_LIMIT_URLS,store as store_payment_limits
 
+from core.gdp_release_vintages import URLS as GDP_VINTAGE_URLS,store as store_gdp_vintages
+
 OUT=Path("out")
 RAW=OUT/"raw"
 MAX=160_000_000
@@ -69,6 +71,7 @@ URLS[GAZETTE_KEY]=GAZETTE_URL
 URLS.update(NDC_RULE_URLS)
 URLS.update(EMPLOYMENT_URLS)
 URLS.update(PAYMENT_LIMIT_URLS)
+URLS.update(GDP_VINTAGE_URLS)
 URLS.update(TAIPEI_PARK_URLS)
 URLS.update(KAOHSIUNG_NET_ZERO_URLS)
 URLS[CONSTITUTIONAL_CASE_KEY]=CONSTITUTIONAL_CASE_URL
@@ -247,6 +250,7 @@ def index(c,key,raw,h):
     if key==GAZETTE_KEY:return store_gazette(c,raw,h)
     if key in EMPLOYMENT_URLS:return store_employment_amendment(c,key,raw,h)
     if key in PAYMENT_LIMIT_URLS:return store_payment_limits(c,key,raw,h)
+    if key in GDP_VINTAGE_URLS:return store_gdp_vintages(c,key,raw,h)
     if key in NDC_RULE_URLS:return store_ndc_rules(c,key,raw,h)
     if key in TAIPEI_PARK_URLS:return store_taipei_park(c,key,raw,h)
     if key in KAOHSIUNG_NET_ZERO_URLS:return store_kaohsiung_net_zero(c,key,raw,h)
@@ -454,6 +458,8 @@ def main():
         report["employment_amendment_diagnostic"]=employment_audit(c,run,report,RAW,record)
         from core.payment_limit_evidence import audit as payment_limit_audit
         report["fsc_payment_limit_diagnostic"]=payment_limit_audit(c,run,report,RAW,record)
+        from core.gdp_release_vintages import audit as gdp_release_audit
+        report["dgbas_gdp_vintage_diagnostic"]=gdp_release_audit(c,run,report,RAW,record)
     from core.action_store import run_planner
     from core.references import scan as scan_references
     with c:
