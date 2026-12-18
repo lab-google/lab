@@ -189,6 +189,19 @@ def effective_clock(row):
     return datetime.fromisoformat(row["effective_date"]+"T"+clock[:2]+":"+clock[2:]+":00+08:00")
 
 
+def verified_query_snapshot(c,snapshot):
+    row=c.execute("""SELECT id,metadata FROM documents WHERE source_id='bank_deposit_cbc'
+      AND external_id='snapshot' AND raw_sha256=?
+      AND CASE WHEN json_valid(metadata) THEN json_extract(metadata,'$.locator_scheme') END='csv-physical-lines-and-rate-mode-v1'
+      ORDER BY fetched_at DESC,id LIMIT 1""",(snapshot,)).fetchone()
+    if row is None:return None
+    doc,meta=row
+    try:count=json.loads(meta)["rows"]
+    except (KeyError,TypeError,ValueError):return None
+    snap=validated_snapshot(c,{"status":"OBSERVED","document_id":doc,"raw_sha256":snapshot,"rows":count})
+    return snap if snap and capture_day_iso(snap[1]) is not None else None
+
+
 def lookup(c,snapshot,day,bank,kind,mode,term,*,effective_by=None):
     """Read one source-bound case; ranges stay in CBC's published numeric field."""
     if not isinstance(snapshot,str) or not re.fullmatch(r"[0-9a-f]{64}",snapshot):
@@ -205,21 +218,9 @@ def lookup(c,snapshot,day,bank,kind,mode,term,*,effective_by=None):
         if not isinstance(effective_by,str) or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T(?:[01][0-9]|2[0-3]):[0-5][0-9]\+08:00",effective_by):
             raise ValueError("effective cutoff must be an exact Taipei minute")
         cutoff=datetime.fromisoformat(effective_by)
-    missing={"status":"SNAPSHOT_UNAVAILABLE"}
-    archived=c.execute("""SELECT id,metadata,fetched_at FROM documents WHERE source_id='bank_deposit_cbc'
-      AND external_id='snapshot' AND raw_sha256=?
-      AND CASE WHEN json_valid(metadata) THEN json_extract(metadata,'$.locator_scheme') END='csv-physical-lines-and-rate-mode-v1'
-      ORDER BY fetched_at DESC,id LIMIT 1""",(snapshot,)).fetchall()
-    if not archived:return missing
-    doc,meta,stamp=archived[0]
-    try:
-        fetched=datetime.fromisoformat(stamp)
-        if fetched.utcoffset() is None:return missing
-        count=json.loads(meta)["rows"]
-    except (KeyError,TypeError,ValueError):return missing
-    source=validated_snapshot(c,{"status":"OBSERVED","document_id":doc,"raw_sha256":snapshot,"rows":count})
-    if not source:return missing
-    if observed>fetched.astimezone(ZoneInfo("Asia/Taipei")).date():
+    source=verified_query_snapshot(c,snapshot)
+    if not source:return {"status":"SNAPSHOT_UNAVAILABLE"}
+    if observed.isoformat()>capture_day_iso(source[1]):
         return {"status":"NO_OBSERVATION"}
     matches=[(sec,loc,row) for sec,loc,_,row in source[2]
              if row["bank_code"]==bank and row["kind"]==kind and row["rate_mode"]==mode
@@ -250,9 +251,66 @@ def lookup(c,snapshot,day,bank,kind,mode,term,*,effective_by=None):
                         "upper":row["term_end_field"],"annual_rate_fraction":row["annual_rate"],
                         "effective_at_taipei":effective_clock(row).isoformat() if effective_clock(row) else None,
                         "section_id":sec,"locator":loc} for sec,loc,row in matches],
-            "provenance":{"url":URL,"raw_sha256":snapshot,"document_id":doc},
+            "provenance":{"url":URL,"raw_sha256":snapshot,"document_id":source[0]},
             "effective_by_taipei":effective_by,
             "scope":"Historical CBC nominal rates with source effective time; not when the quote was available to customers, no payout or eligibility."}
+
+
+TERM_BANDS_SCOPE=("Historical CBC nominal observations for the exact source term field; "
+                  "the field is not a calendar conversion, customer eligibility or payout.")
+
+
+def split_term_bands(matches):
+    cuts=sorted({n for _,_,row in matches for n in (row["term_start_field"],row["term_end_field"]+1)})
+    bands=[]
+    for lo,following in zip(cuts,cuts[1:]):
+        options=[{"term_label":r["term_label"],"lower":r["term_start_field"],"upper":r["term_end_field"],
+                  "annual_rate_fraction":r["annual_rate"],"section_id":sec,"locator":loc}
+                 for sec,loc,r in matches if r["term_start_field"]<=lo<=r["term_end_field"]]
+        if not options:continue
+        rates=sorted({Fraction(x["annual_rate_fraction"]) for x in options})
+        bands.append({"lower":lo,"upper":following-1,
+                      "status":"AMBIGUOUS_TERM_RATE" if len(rates)>1 else "VERIFIED_NOMINAL_RATE",
+                      "annual_rate_fractions":[str(r) for r in rates],"source_rows":options})
+    return bands
+
+
+def term_band_coverage_model(source_rows,bands):
+    """Prove the advertised term/rate set equals the source, even across overlap and gaps."""
+    term=z3.Int("cbc_published_term_field")
+    rate=z3.Real("cbc_nominal_annual_rate")
+    def interval(start,end,rates):
+        return z3.And(term>=start,term<=end,z3.Or(*[rate==q(Fraction(r)) for r in rates]))
+    original=z3.Or(*[interval(r["term_start_field"],r["term_end_field"],[r["annual_rate"]]) for r in source_rows])
+    returned=z3.Or(*[interval(b["lower"],b["upper"],b["annual_rate_fractions"]) for b in bands])
+    solver=z3.Solver();solver.set(timeout=5000)
+    solver.add(term>=1,term<=99999)
+    return solver,original,z3.Xor(original,returned)
+
+
+def archived_term_bands(c,snapshot,day,bank,kind,mode):
+    if not isinstance(snapshot,str) or not re.fullmatch(r"[0-9a-f]{64}",snapshot):
+        raise ValueError("snapshot must be a SHA-256")
+    if not isinstance(day,str) or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}",day):
+        raise ValueError("date must be YYYY-MM-DD")
+    observed=date.fromisoformat(day)
+    if not isinstance(bank,str) or not re.fullmatch(r"[0-9]{7}",bank):
+        raise ValueError("bank must be a 7-digit published CBC code")
+    if kind not in KINDS or mode not in ("fixed","floating"):
+        raise ValueError("invalid product or rate mode")
+    captured=verified_query_snapshot(c,snapshot)
+    if not captured:return {"status":"SNAPSHOT_UNAVAILABLE","bands":[]}
+    doc,stamp,rows=captured
+    matches=[(sec,loc,row) for sec,loc,_,row in rows if row["bank_code"]==bank and row["kind"]==kind
+             and row["rate_mode"]==mode and row["quoted_date"]==day] if observed.isoformat()<=capture_day_iso(stamp) else []
+    if not matches:return {"status":"NO_OBSERVATION","bands":[]}
+    if len(matches)>256:return {"status":"RESEARCH_BOUND_EXCEEDED","bands":[]}
+    bands=split_term_bands(matches)
+    solver,original,different=term_band_coverage_model([row for _,_,row in matches],bands)
+    if solver.check(original)!=z3.sat or solver.check(different)!=z3.unsat:
+        return {"status":"UNVERIFIED_TERM_BANDS","bands":[]}
+    return {"status":"VERIFIED_ARCHIVED_TERM_BANDS","date":day,"bank_code":bank,"kind":kind,"rate_mode":mode,
+            "bands":bands,"scope":TERM_BANDS_SCOPE,"provenance":{"url":URL,"raw_sha256":snapshot,"document_id":doc}}
 
 
 def evaluate(c,run,report,record,latest,*,as_of=None):

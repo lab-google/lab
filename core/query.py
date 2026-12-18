@@ -54,6 +54,8 @@ def main():
     for name in ("snapshot","date","bank","kind","mode"):cbc.add_argument("--"+name,required=True)
     cbc.add_argument("--term-field",required=True,type=int)
     cbc.add_argument("--effective-by",help="Filter by published effective minute, not publication time")
+    cbc_bands=sub.add_parser("cbc-term-bands")
+    for name in ("snapshot","date","bank","kind","mode"):cbc_bands.add_argument("--"+name,required=True)
     cbc_change=sub.add_parser("cbc-term-change")
     for name in ("older-snapshot","newer-snapshot","bank","kind","mode","label"):cbc_change.add_argument("--"+name,required=True)
     for name in ("lower","upper"):cbc_change.add_argument("--"+name,required=True,type=int)
@@ -145,6 +147,11 @@ def main():
         if args.cmd=="cbc-term-observation":
             from core.cbc_term_deposits import lookup
             try:result=lookup(c,args.snapshot,args.date,args.bank,args.kind,args.mode,args.term_field,effective_by=args.effective_by)
+            except ValueError as exc:p.error(str(exc))
+            print(json.dumps(result,ensure_ascii=False,indent=2));return
+        if args.cmd=="cbc-term-bands":
+            from core.cbc_term_deposits import archived_term_bands
+            try:result=archived_term_bands(c,args.snapshot,args.date,args.bank,args.kind,args.mode)
             except ValueError as exc:p.error(str(exc))
             print(json.dumps(result,ensure_ascii=False,indent=2));return
         if args.cmd=="cbc-term-change":

@@ -273,3 +273,34 @@ class CBCTermDepositsTests(unittest.TestCase):
                 return {**result,"matched":False} if args[2]=="cbc_mode_comparison" else result
             failed=run("failed",fail)
             self.assertEqual((failed["status"],failed["direction_counts"]),("FAILED",{}))
+
+    def test_term_inventory_exposes_overlap_and_never_fills_a_gap_or_other_product(self):
+        from core.cbc_term_deposits import archived_term_bands,lookup
+        from unittest.mock import patch
+        raw=make([row(upper="00079"),
+                  row(lower="00060",upper="00089",label="區間乙",rate="01350"),
+                  row(lower="00100",upper="00105",label="區間丙",rate="01800"),
+                  row("定期儲蓄存款","40","00090","00099",label="不同商品")])
+        with connect(":memory:") as c:
+            source(c,"bank_deposit_cbc",URL,"CBC")
+            receipt=index(c,"bank_deposit_cbc",raw,digest(raw))
+            def ask(day="2026-12-15",bank="0040000",mode="fixed"):
+                return archived_term_bands(c,receipt["raw_sha256"],day,bank,"term",mode)
+            before=c.total_changes
+            result=ask()
+            self.assertEqual(result["status"],"VERIFIED_ARCHIVED_TERM_BANDS")
+            self.assertEqual([(b["lower"],b["upper"],b["status"],b["annual_rate_fractions"])
+                              for b in result["bands"]],
+                [(30,59,"VERIFIED_NOMINAL_RATE",["49/4000"]),
+                 (60,79,"AMBIGUOUS_TERM_RATE",["49/4000","27/2000"]),
+                 (80,89,"VERIFIED_NOMINAL_RATE",["27/2000"]),
+                 (100,105,"VERIFIED_NOMINAL_RATE",["9/500"])])
+            self.assertEqual(lookup(c,receipt["raw_sha256"],"2026-12-15","0040000","term","fixed",90)["status"],"NO_OBSERVATION")
+            self.assertEqual(ask("2026-12-14")["status"],"NO_OBSERVATION")
+            self.assertEqual(ask(bank="0050000")["status"],"NO_OBSERVATION")
+            self.assertEqual(ask(mode="floating")["status"],"NO_OBSERVATION")
+            self.assertEqual(c.total_changes,before)
+            with patch("core.cbc_term_deposits.split_term_bands",return_value=[]):
+                self.assertEqual(ask(),{"status":"UNVERIFIED_TERM_BANDS","bands":[]})
+            c.execute("UPDATE document_sections SET text='{}' WHERE document_id=?",(receipt["document_id"],))
+            self.assertEqual(ask(),{"status":"SNAPSHOT_UNAVAILABLE","bands":[]})
