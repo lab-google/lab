@@ -10,7 +10,7 @@ from zoneinfo import ZoneInfo
 
 import requests
 from bs4 import BeautifulSoup
-from core.fx_quote_time import explicit_quote_time,quote_instant,pair_candidates,MAX_QUOTE_GAP_SECONDS
+from core.fx_quote_time import source_quote_time,source_quote_scope,quote_instant,pair_candidates,MAX_QUOTE_GAP_SECONDS
 
 SOURCES = {
     "s01": ("BOT", "https://rate.bot.com.tw/xrt?Lang=zh-TW", "cash_first"),
@@ -53,8 +53,7 @@ def fetch(item):
         path.write_bytes(raw)
         meta["snapshot"]=str(path)
         soup = BeautifulSoup(raw, "html.parser")
-        text = soup.get_text(" ", strip=True)
-        quoted = explicit_quote_time(sid,text) if layout!="text" else None
+        quoted = source_quote_time(sid,soup) if layout!="text" else None
         stamp = quote_instant(quoted)
         meta["source_time"] = quoted if stamp and stamp<=datetime.fromisoformat(meta["fetched_at"]) else None
         meta["status"] = "FETCHED"
@@ -72,7 +71,9 @@ def quotes(meta, soup):
     if soup is None:
         return []
     layout = meta["layout"]
-    for row in soup.find_all("tr"):
+    scope = source_quote_scope(meta.get("id"),soup)
+    if scope is None:return []
+    for row in scope.find_all("tr"):
         cells = [c.get_text(" ", strip=True) for c in row.find_all("td", recursive=False)]
         if not cells:
             continue

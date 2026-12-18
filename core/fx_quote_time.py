@@ -17,8 +17,8 @@ def quote_instant(value):
     try:return datetime(*(int(x or 0) for x in m.groups()),tzinfo=TAIPEI)
     except ValueError:return None
 
-def explicit_quote_time(source,text):
-    label=LABELS.get(source)
+def explicit_quote_time(source,text,*,label=None):
+    label=label or LABELS.get(source)
     if not label:return None
     # A damaged second publication label is ambiguity, not evidence that
     # the first label is authoritative. Do not accept a timestamp prefix.
@@ -37,6 +37,30 @@ def explicit_quote_time(source,text):
         if instant is None:return None
         valid[instant]=stamp[0]
     return next(iter(valid.values())) if len(valid)==1 else None
+
+
+def source_quote_scope(source,soup):
+    """The First Bank quote table and its clock share one named panel."""
+    if source!="s04":
+        return soup
+    panels=soup.select("#forex_rate_content")
+    if panels or soup.select_one("#forward_forex_content"):
+        if len(panels)!=1:
+            return None
+        panel,=panels
+        headings=[x.get_text(" ",strip=True) for x in panel.select("table > caption")]
+        return panel if headings==["各幣別牌告匯率表格"] else None
+    return soup  # Previous source format uses explicit quote labels, never effective date.
+
+
+def source_quote_time(source,soup):
+    scope=source_quote_scope(source,soup)
+    if scope is None:
+        return None
+    text=scope.get_text(" ",strip=True)
+    if source=="s04" and scope is not soup:
+        return explicit_quote_time(source,text,label=r"資料生效日期")
+    return explicit_quote_time(source,text)
 
 
 def live_quote_time(value,at):
@@ -65,7 +89,7 @@ def archive_quotes(c, key, meta, raw):
         raise ValueError("bank quote source mismatch")
     soup=BeautifulSoup(raw,"html.parser")
     declared=meta.get("source_time")
-    public=explicit_quote_time(sid,soup.get_text(" ",strip=True))
+    public=source_quote_time(sid,soup)
     if declared is not None and (quote_instant(declared) is None or quote_instant(declared)!=quote_instant(public)):
         raise ValueError("bank quote time not bound to public page")
     # A caller that withheld a timestamp (e.g. future quote) may not regain it.

@@ -173,3 +173,27 @@ class FXQuoteTimeTests(unittest.TestCase):
                     cells[2]=unavailable
                     out=parse(cells)
                     self.assertEqual([(r["kind"],r["bid"],r["ask"]) for r in out],[(kind,"33","34")])
+
+    def test_firstbank_effective_timestamp_belongs_to_the_cash_and_spot_tab(self):
+        from bs4 import BeautifulSoup
+        from core.fx_quote_time import source_quote_time,archive_quotes,lookup
+        from lab import SOURCES
+        url=SOURCES["s04"][1]
+        raw=('''<div id="forex_rate_content"><small>資料生效日期 ： 2026/12/18 14:23:41</small>
+            <table><caption>各幣別牌告匯率表格</caption><tr><td>美金(USD)</td><td>即期</td><td>33.099</td><td>33.199</td></tr></table></div>
+            <div id="forward_forex_content"><small>資料生效日期 ： 2026/12/18 14:26:58</small>
+            <table><caption>遠期外匯匯率表格</caption><tr><td>美金(USD)</td><td>即期</td><td>1</td><td>2</td></tr></table></div>''').encode()
+        soup=BeautifulSoup(raw,"html.parser")
+        self.assertEqual(source_quote_time("s04",soup),"2026/12/18 14:23:41")
+        self.assertIsNone(source_quote_time("s04",BeautifulSoup(raw.replace(b'14:23:41',b'broken'),"html.parser")))
+        duplicate=raw+raw.split(b'<div id="forward_forex_content">')[0]
+        self.assertIsNone(source_quote_time("s04",BeautifulSoup(duplicate,"html.parser")))
+        forward=raw[raw.index(b'<div id="forward_forex_content">'):]
+        self.assertIsNone(source_quote_time("s04",BeautifulSoup(forward,"html.parser")))
+        meta={"id":"s04","url":url,"layout":"separate","source_time":"2026/12/18 14:23:41","sha256":digest(raw)}
+        with connect(":memory:") as c:
+            source(c,"bank:s04",url,"bank")
+            _,rows=archive_quotes(c,"bank:s04",meta,raw)
+            self.assertEqual(len(rows),1)
+            self.assertEqual(lookup(c,digest(raw),"s04","USD","spot","2026-12-18T14:23:41+08:00")["quoted_gap"],"1/10")
+            self.assertEqual(lookup(c,digest(raw),"s04","USD","spot","2026-12-18T14:26:58+08:00")["status"],"OBSERVATION_UNAVAILABLE")
