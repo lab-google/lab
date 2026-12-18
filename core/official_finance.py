@@ -47,7 +47,7 @@ def parse(raw,*,include_terms=False):
         if len(matches)>1:raise ValueError("ambiguous CBC rate columns")
         if not matches:raise ValueError("missing rate fields")
         rates[kind]=matches[0]
-    rows=[];seen={}
+    rows=[];seen={};paired_rows=set()
     while True:
         first_line=reader.line_num+1
         cells=next(reader,None)
@@ -77,21 +77,30 @@ def parse(raw,*,include_terms=False):
             dt=date_value(get("資料日期"));effective=date_value(get("生效日期"))
         except ValueError:continue
         if effective>dt:continue
-        for mode,column in rates.items():
-            raw_rate=unicodedata.normalize("NFKC",str(original.get(column) or "")).strip()
-            rate=rate_value(raw_rate)
-            if rate is None or not 0<rate<=1:continue
+        values={mode:rate_value(unicodedata.normalize("NFKC",str(original.get(col) or "")).strip())
+                for mode,col in rates.items()}
+        valid={mode:value for mode,value in values.items() if value is not None and 0<value<=1}
+        paired=term is not None and len(valid)==2
+        for mode,rate in valid.items():
             key=(bank,kind,mode,dt.isoformat())
             if term:key+=(term["term_start_field"],term["term_end_field"])
             # Equal percentages still need matching effective dates and institutions.
             identity=(rate,effective,bank_name,term)
+            item={"bank_code":bank,"bank_name":bank_name,"kind":kind,"rate_mode":mode,
+                  "annual_rate":str(rate),"quoted_date":dt.isoformat(),"effective_date":effective.isoformat(),
+                  "source_lines":[first_line,reader.line_num],"original":original,**(term or {})}
             if key in seen:
-                if seen[key]!=identity:raise ValueError("conflicting CBC rates")
+                old_identity,i=seen[key]
+                if old_identity!=identity:raise ValueError("conflicting CBC rates")
+                # Prefer a physical row containing both equivalent rates; never
+                # manufacture a pair by joining values from separate rows.
+                if paired and key not in paired_rows:
+                    rows[i]=item
+                    paired_rows.add(key)
                 continue
-            seen[key]=identity
-            rows.append({"bank_code":bank,"bank_name":bank_name,"kind":kind,"rate_mode":mode,
-                         "annual_rate":str(rate),"quoted_date":dt.isoformat(),"effective_date":effective.isoformat(),
-                         "source_lines":[first_line,reader.line_num],"original":original,**(term or {})})
+            seen[key]=identity,len(rows)
+            rows.append(item)
+            if paired:paired_rows.add(key)
     if not rows:raise ValueError("no ordinary deposit rate rows")
     return rows
 

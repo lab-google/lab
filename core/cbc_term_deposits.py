@@ -56,7 +56,7 @@ def inspect_published_pairs(c,run,day,groups,record):
     rows=defaultdict(dict)
     for (kind,mode),bucket in groups.items():
         for row,ref in bucket:
-            key=(kind,canonical(row["original"]))
+            key=(kind,tuple(row["source_lines"]),canonical(row["original"]))
             rows[key][mode]=(row,ref)
     pairs=[];single=0
     counts={"FIXED_HIGHER":0,"EQUAL":0,"FLOATING_HIGHER":0}
@@ -88,8 +88,9 @@ def inspect_published_pairs(c,run,day,groups,record):
             s.add(published,condition)
             checks.append(record(c,run,"cbc_mode_comparison",f"{day}:{start}:{name}",s,want,ev,
                 "Fixed and floating observations for the identical CBC row; no forecast or interest payout"))
-    return {"status":("DIAGNOSTIC_Z3" if all(x["matched"] for x in checks) else "FAILED") if checks else "NO_MODEL",
-            "paired_rows":len(pairs),"unpaired_rows":single,"direction_counts":counts,"checks":checks}
+    status=("DIAGNOSTIC_Z3" if all(x["matched"] for x in checks) else "FAILED") if checks else "NO_MODEL"
+    return {"status":status,"paired_rows":len(pairs),"unpaired_rows":single,
+            "direction_counts":counts if status!="FAILED" else {},"checks":checks}
 
 
 def compare_institutions(c,run,day,groups,record):

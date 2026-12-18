@@ -254,3 +254,22 @@ class CBCTermDepositsTests(unittest.TestCase):
             result=evaluate(c,"bad-proof",{key:receipt},record,latest,as_of=date(2026,12,15))
             self.assertEqual(result["status"],"FAILED")
             self.assertFalse(c.execute("SELECT id FROM solver_results WHERE run_id='bad-proof'").fetchone())
+
+    def test_fixed_floating_prefers_complete_physical_row_and_requires_proof(self):
+        duplicated=row(rate="01100",floating="01000")
+        raw=make([row(rate="01100"),row(rate="00000",floating="01000"),duplicated,duplicated,
+                  row(lower="00060",upper="00089",rate="01000",floating="01100")])
+        self.assertEqual([r["source_lines"] for r in parse(raw,include_terms=True)[:2]],[[4,4],[4,4]])
+        with tempfile.TemporaryDirectory() as d,connect(Path(d)/"proof.sqlite") as c:
+            source(c,"bank_deposit_cbc",URL,"finance")
+            receipt={"bank_deposit_cbc":index(c,"bank_deposit_cbc",raw,digest(raw))}
+            def run(name,rec):
+                return evaluate(c,name,receipt,rec,latest,as_of=date(2026,12,15))["published_mode_comparison"]
+            out=run("ordinary",record)
+            self.assertEqual((out["paired_rows"],out["direction_counts"]),
+                             (2,{"FIXED_HIGHER":1,"EQUAL":0,"FLOATING_HIGHER":1}))
+            def fail(*args):
+                result=record(*args)
+                return {**result,"matched":False} if args[2]=="cbc_mode_comparison" else result
+            failed=run("failed",fail)
+            self.assertEqual((failed["status"],failed["direction_counts"]),("FAILED",{}))
