@@ -21,7 +21,70 @@ def xml(*records):
     return E.tostring(root, encoding="utf-8")
 
 
+def with_body(raw,html):
+    root=E.fromstring(raw)
+    E.SubElement(root[0],"HTMLContent").text=html
+    return E.tostring(root,encoding="utf-8")
+
+
 class GazetteCalendarTest(unittest.TestCase):
+    def test_explicit_original_duration_binds_to_published_not_created_day(self):
+        import gzip
+        from core.query import readonly
+        a,d="中華民國115年12月18日","中華民國116年2月16日"
+        base=E.fromstring(xml(("101",a,d,"60")))
+        E.SubElement(base[0],"Date_Created").text="中華民國115年12月17日"
+        clause="<p>其他資料</p><p>請於本公告刊登公報之次日起六十日內陳述意見或洽詢：</p>"
+        raw=with_body(E.tostring(base,encoding="utf-8"),clause);h=digest(raw)
+        with tempfile.TemporaryDirectory() as temp:
+            path=Path(temp);db=path/"test.sqlite"
+            (path/(h+".gz")).write_bytes(gzip.compress(raw))
+            with connect(db) as c:
+                source(c,g.KEY,g.URL,g.KEY);r=index(c,g.KEY,raw,h)
+                out=g.evaluate(c,"body",{g.KEY:r},record,as_of="2026-12-18")
+                self.assertEqual(out["status"],"DIAGNOSTIC_Z3")
+                self.assertEqual(out["notices"][0]["original_first_calendar_day"],"2026-12-19")
+                self.assertEqual(out["notices"][0]["original_comment_days"],60)
+            original_db=db.read_bytes()
+            with readonly(db) as c:
+                o=g.lookup(c,h,"101","2026-12-18",raw_dir=path)
+                self.assertEqual(o["status"],"VERIFIED_ARCHIVED_DEADLINE")
+                self.assertEqual(o["validation_basis"],"index_and_original_clause")
+                self.assertEqual(o["original_clause"]["locator"],"Record[1]:101/HTMLContent/p[2]")
+                self.assertTrue(o["raw_verified"])
+                self.assertEqual(g.lookup(c,h,"101","2026-12-17"),{"status":"NOT_PUBLISHED_AT_CUTOFF"})
+                self.assertEqual(reload_solver_models(c,"body")["reloaded"],4)
+                self.assertEqual(c.total_changes,0)
+            self.assertEqual(db.read_bytes(),original_db)
+            (path/(h+".gz")).write_bytes(gzip.compress(raw.replace("六十".encode(),"七十".encode())))
+            with readonly(db) as c:
+                self.assertEqual(g.lookup(c,h,"101","2026-12-18",raw_dir=path),{"status":"RAW_ARCHIVE_UNAVAILABLE"})
+
+    def test_source_metadata_can_agree_and_still_conflict_with_original_text(self):
+        a,d="中華民國115年12月18日","中華民國116年1月1日"
+        base=xml(("1",a,d,"14"))
+        good="<p>請於本公告刊登公報隔日起14日內陳述意見或洽詢：</p>"
+        unknown=good.replace("隔日","當日")
+        for body,why in ((good.replace("14","60"),"original_clause_conflicts_with_index"),
+                         (unknown,"original_clause_unverified"),
+                         (good.replace("14日","14工作日"),"original_clause_unverified"),
+                         (good+good,"original_clause_unverified")):
+            with self.subTest(why=why,body=body),connect(":memory:") as c:
+                source(c,g.KEY,g.URL,g.KEY); raw=with_body(base,body); h=digest(raw); src=index(c,g.KEY,raw,h)
+                item=g.lookup(c,h,"1","2026-12-18")
+                self.assertEqual((item["status"],item["reason"]),("UNVERIFIED_DEADLINE",why))
+                self.assertNotIn("listed_deadline",item)
+                run=g.evaluate(c,"bad-body",{g.KEY:src},record,as_of="2026-12-18")
+                self.assertEqual(run["excluded"],{why:1})
+                self.assertEqual(run["checks"],[])
+                window=g.deadline_window(c,h,"2026-12-18","2027-01-01")
+                self.assertEqual((window["status"],window["notices"],window["unresolved_original_clauses"]),
+                                 ("PARTIAL_ARCHIVED_DEADLINE_WINDOW",[],1))
+        with connect(":memory:") as c:
+            source(c,g.KEY,g.URL,g.KEY)
+            h=digest(base);index(c,g.KEY,base,h)
+            self.assertEqual(g.lookup(c,h,"1","2026-12-18")["validation_basis"],"legacy_index_fields_only")
+
     def test_future_conflict_no_deadline_and_exact_snapshot(self):
         a, d = "中華民國115年12月15日", "中華民國115年12月29日"
         raw = xml(("1", a, d, "14"), ("2", a, "", ""), ("3", a, d, "21"),

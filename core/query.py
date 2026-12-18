@@ -52,6 +52,7 @@ def main():
     cloud.add_argument("--snapshot")
     gazette=sub.add_parser("gazette-notice")
     for name in ("snapshot","meta-id","as-of"):gazette.add_argument("--"+name,required=True)
+    gazette.add_argument("--raw-dir",help="Reparse the exact retained official XML named SHA256.gz and compare all indexed rows")
     gzagency=sub.add_parser("gazette-agency-notices")
     for name in ("snapshot","agency","as-of"):gzagency.add_argument("--"+name,required=True)
     gzwin=sub.add_parser("gazette-deadline-window")
@@ -186,7 +187,7 @@ def main():
             print(json.dumps(result,ensure_ascii=False,indent=2));return
         if args.cmd=="gazette-notice":
             from core.gazette_calendar import lookup
-            try:result=lookup(c,args.snapshot,args.meta_id,args.as_of)
+            try:result=lookup(c,args.snapshot,args.meta_id,args.as_of,raw_dir=args.raw_dir)
             except ValueError as exc:p.error(str(exc))
             print(json.dumps(result,ensure_ascii=False,indent=2));return
         if args.cmd=="gazette-agency-notices":
