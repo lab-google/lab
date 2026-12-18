@@ -84,6 +84,10 @@ def main():
     taifex.add_argument("--schedule",required=True,choices=("fees","margin"))
     for name in ("snapshot","contract"):taifex.add_argument("--"+name,required=True)
     taifex.add_argument("--report-date")
+    tpe=sub.add_parser("taipei-park-article")
+    for name in ("statute-snapshot","gazette-snapshot","as-of"):tpe.add_argument("--"+name,required=True)
+    tpe.add_argument("--article",required=True,type=int)
+    tpe.add_argument("--evidence-by")
     local=sub.add_parser("taoyuan-article-observation")
     for name in ("inventory-snapshot","issue-snapshot","as-of"):local.add_argument("--"+name,required=True)
     local.add_argument("--article",required=True,type=int)
@@ -212,6 +216,11 @@ def main():
             from core.taifex_public_costs import lookup_schedule
             key={"fees":"taifex_fee_schedule","margin":"taifex_index_margin"}[args.schedule]
             try:result=lookup_schedule(c,key,args.snapshot,args.contract,args.report_date)
+            except ValueError as exc:p.error(str(exc))
+            print(json.dumps(result,ensure_ascii=False,indent=2));return
+        if args.cmd=="taipei-park-article":
+            from core.taipei_park_ordinance import lookup
+            try:result=lookup(c,args.statute_snapshot,args.gazette_snapshot,args.article,args.as_of,evidence_by=args.evidence_by)
             except ValueError as exc:p.error(str(exc))
             print(json.dumps(result,ensure_ascii=False,indent=2));return
         if args.cmd=="taoyuan-article-observation":
