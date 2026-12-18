@@ -64,6 +64,8 @@ URLS={
  "commodity_page":"https://data.moa.gov.tw/open_search.aspx?id=037",
  "commodity_csv":"https://data.moa.gov.tw/Service/OpenData/FromM/FarmTransData.aspx?FOTT=CSV&IsTransData=1&UnitId=037",
 }
+from core.moe_enrolment_archive import URLS as MOE_ENROLMENT_URLS, store as store_moe_enrolment
+URLS.update(MOE_ENROLMENT_URLS)
 from core.post_letter_archive import URLS as POST_LETTER_URLS, store as store_post_letter
 URLS.update(POST_LETTER_URLS)
 from core.taipower_net_archive import SOURCE as TAIPOWER_KEY, URL as TAIPOWER_URL, store as store_taipower
@@ -268,6 +270,7 @@ def index(c,key,raw,h):
     if key in LOCAL_ORDINANCE_URLS:return store_local_ordinance(c,key,raw,h)
     if key in VAT_THRESHOLD_URLS:return store_vat_threshold(c,key,raw,h)
     if key==GAZETTE_KEY:return store_gazette(c,raw,h)
+    if key in MOE_ENROLMENT_URLS:return store_moe_enrolment(c,key,raw,h)
     if key in POST_LETTER_URLS:return store_post_letter(c,key,raw,h)
     if key==TAIPOWER_KEY:return store_taipower(c,raw,h)
     if key in TAIPEI_WATER_URLS:return store_taipei_water(c,key,raw,h)
@@ -458,7 +461,7 @@ def main():
             try:
                 raw,h=job.result()
                 with c:
-                    source(c,key,URLS[key],key,license="OGDL-1.0" if key in ("law","order","government","bank_deposit_cbc","procurement_sme",SME_AWARD_KEY,AGRI_TRACE_KEY,GAZETTE_KEY,DELIST_KEY,TAIPOWER_KEY,CPC_PRICE_DATA,DGPA_PLAIN,DGPA_DATED,OCCUPATIONAL_JSON,OCCUPATIONAL_CSV,*NDC_RULE_URLS) else None)
+                    source(c,key,URLS[key],key,license="OGDL-1.0" if key in ("law","order","government","bank_deposit_cbc","procurement_sme",SME_AWARD_KEY,AGRI_TRACE_KEY,GAZETTE_KEY,DELIST_KEY,TAIPOWER_KEY,CPC_PRICE_DATA,DGPA_PLAIN,DGPA_DATED,OCCUPATIONAL_JSON,OCCUPATIONAL_CSV,*MOE_ENROLMENT_URLS,*NDC_RULE_URLS) else None)
                     result=laws(c,key,raw,h) if key in ("law","order") else index(c,key,raw,h)
                     task(c,run,key,result["status"],result)
                 report[key]=result
@@ -490,6 +493,8 @@ def main():
         report["fsc_remittance_diagnostic"]=remittance_audit(c,run,report,RAW,record)
         from core.lottery_pool import audit as lottery_pool_audit
         report["lottery_pool_diagnostic"]=lottery_pool_audit(c,run,report.get("lottery",{}),RAW,record)
+        from core.moe_enrolment_archive import audit as moe_enrolment_audit
+        report["moe_enrolment_archive"]=moe_enrolment_audit(c,run,report,RAW,record)
         from core.post_letter_archive import audit as post_letter_audit
         report["post_domestic_archived_letter"]=post_letter_audit(c,run,report,RAW,record)
         from core.taipower_net_archive import audit as taipower_audit

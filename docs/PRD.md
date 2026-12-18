@@ -1208,3 +1208,7 @@ TWSE 歷史股票稅額情境分開核對行情與上市公司名冊的官方來
 ### 國內信函公告資費兩表核對（068，局部）
 
 `python -m core.query --db state/lab.sqlite post-letter-archived-rate --raw-dir out/raw --full-snapshot SHA --concise-snapshot SHA --grams 21 --service priority-registered --edition-effective 2019-11-01 --known-at ISO8601含時區`。同一發布者的兩種表格按重量與服務重組一致後，使用獨立的掛號和限時加費欄反證同級距四種結果；證據保留原列與欄。僅封存版 1–500 整數公克信函，不判斷實際交寄資格、超重、回執、折扣或現行資費。
+
+### 教育部大專學生數的分欄驗算與學年口徑（023／029，局部）
+
+`python -m core.query --db state/lab.sqlite moe-enrolment-archive --raw-dir out/raw --historical-snapshot SHA --rolling-snapshot SHA --catalog-snapshot SHA --from-year 112 --to-year 113 --known-at ISO8601含時區`。資料集 #6231：同一學年取 10 月 15 日為統計標準日，和 LAB 取得時間分開。舊表未列的華語先修分欄不補 0；跨越納入範圍改變時，分別保留正式原件的總數，不輸出同口徑增減。只查匿名學年度總數、適用的表列統計口徑與完整性，非招生、在校資格或人口變化的因果判定。

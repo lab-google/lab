@@ -122,6 +122,12 @@ def main():
     for name in ("snapshot","game","issue","known-at"):
         lottery_pool.add_argument("--"+name,required=True)
     lottery_pool.add_argument("--raw-dir",default="out/raw")
+    education=sub.add_parser("moe-enrolment-archive")
+    for name in ("historical-snapshot","rolling-snapshot","catalog-snapshot","known-at"):
+        education.add_argument("--"+name,required=True)
+    for name in ("from-year","to-year"):
+        education.add_argument("--"+name,type=int,required=True)
+    education.add_argument("--raw-dir",default="out/raw")
     post=sub.add_parser("post-letter-archived-rate")
     for name in ("full-snapshot","concise-snapshot","service","edition-effective","known-at"):
         post.add_argument("--"+name,required=True)
@@ -348,6 +354,12 @@ def main():
         if args.cmd=="lottery-pool-reconciliation":
             from core.lottery_pool import lookup
             try:result=lookup(c,args.raw_dir,args.snapshot,args.game,args.issue,args.known_at)
+            except ValueError as exc:p.error(str(exc))
+            print(json.dumps(result,ensure_ascii=False,indent=2));return
+        if args.cmd=="moe-enrolment-archive":
+            from core.moe_enrolment_archive import lookup
+            try:result=lookup(c,args.raw_dir,(args.historical_snapshot,args.rolling_snapshot,args.catalog_snapshot),
+                              args.from_year,args.to_year,args.known_at)
             except ValueError as exc:p.error(str(exc))
             print(json.dumps(result,ensure_ascii=False,indent=2));return
         if args.cmd=="post-letter-archived-rate":
