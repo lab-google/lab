@@ -89,6 +89,9 @@ def main():
     decision_links.add_argument("--as-of",required=True)
     decision_links.add_argument("--section",choices=("ruling","reasons"))
     decision_links.add_argument("--paragraph",type=int)
+    kh=sub.add_parser("kaohsiung-net-zero-article")
+    for name in ("law-snapshot","process-snapshot","as-of"):kh.add_argument("--"+name,required=True)
+    kh.add_argument("--article",type=int,required=True)
     tpe=sub.add_parser("taipei-park-article")
     for name in ("statute-snapshot","gazette-snapshot","as-of"):tpe.add_argument("--"+name,required=True)
     tpe.add_argument("--article",required=True,type=int)
@@ -226,6 +229,11 @@ def main():
         if args.cmd=="constitutional-111-13":
             from core.constitutional_case import lookup
             try:result=lookup(c,args.snapshot,args.as_of,block=args.section,paragraph=args.paragraph)
+            except ValueError as exc:p.error(str(exc))
+            print(json.dumps(result,ensure_ascii=False,indent=2));return
+        if args.cmd=="kaohsiung-net-zero-article":
+            from core.kaohsiung_net_zero import lookup
+            try:result=lookup(c,args.law_snapshot,args.process_snapshot,args.article,args.as_of)
             except ValueError as exc:p.error(str(exc))
             print(json.dumps(result,ensure_ascii=False,indent=2));return
         if args.cmd=="taipei-park-article":
