@@ -8,6 +8,7 @@ import z3
 from bs4 import BeautifulSoup
 from core.db import canonical,digest,now,source,document,section,evidence,task
 from core.ir import q,exact
+from core import diagnostic_receipt
 
 def record(c,run,domain,name,solver,expected,ev,interpretation):
     result=solver.check()
@@ -16,8 +17,16 @@ def record(c,run,domain,name,solver,expected,ev,interpretation):
              "evidence":ev,"scope":interpretation,"executable_profit":False}
     if result==z3.sat:outcome["witness"]=str(solver.model())
     if result==z3.unknown:outcome["reason"]=solver.reason_unknown()
-    rid=digest([run,domain,name])
-    c.execute("INSERT OR REPLACE INTO solver_results VALUES(?,?,?,?,?)",(rid,run,status,solver.sexpr(),canonical(outcome)))
+    rid=diagnostic_receipt.identity(run,outcome)
+    smt=solver.sexpr()
+    try:receipt=diagnostic_receipt.envelope(c,run,outcome,smt)
+    except ValueError:
+        # One untraceable diagnostic must fail closed, not discard unrelated source work.
+        status="UNKNOWN"
+        outcome={**outcome,"status":status,"matched":False,"reason":"unverified_diagnostic_evidence"}
+        outcome.pop("witness",None);receipt=None
+    stored={**outcome,diagnostic_receipt.FIELD:receipt}
+    c.execute("INSERT OR REPLACE INTO solver_results VALUES(?,?,?,?,?)",(rid,run,status,smt,canonical(stored)))
     return outcome
 
 def partial_rule(c,doc,sec,locator,domain,body,checks):

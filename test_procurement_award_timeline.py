@@ -1,7 +1,7 @@
 from pathlib import Path
 import tempfile
 import unittest
-from core.db import canonical,check,connect,digest,document,section,source
+from core.db import canonical,check,connect,digest,document,section,source,evidence
 from core.pipeline import index
 from core.procurement_award_timeline import eligible_award_observations,evaluate
 from core.procurement_history import URLS,parse,money
@@ -46,7 +46,9 @@ class ProcurementAwardTimelineTests(unittest.TestCase):
             self.assertEqual(index(c,KEY,RAW,h)["rows"],1)
             self.assertNotEqual(latest(c,KEY),legacy)
             self.assertEqual(c.execute("SELECT raw_sha256 FROM documents WHERE id=?",(latest(c,KEY),)).fetchone(),(h,))
-            r={**parse(RAW,KEY)[0],"evidence_id":"fixture-1"}
+            doc=latest(c,KEY)
+            sid,locator,text=c.execute("SELECT id,locator,text FROM document_sections WHERE document_id=?",(doc,)).fetchone()
+            r={**parse(RAW,KEY)[0],"evidence_id":evidence(c,doc,locator,text,sid)}
             early=evaluate(c,"tests-early",[r],"2025-01-08",record)
             self.assertEqual(early["status"],"NO_MODEL")
             out=evaluate(c,"tests",[r],"2025-01-09",record)
@@ -271,6 +273,11 @@ class ProcurementAwardTimelineTests(unittest.TestCase):
         rows=[{**seed,"case":str(i),"publication_date":str(adjudicated+timedelta(days=d))}
               for i,d in enumerate((0,1,7,8,30,31,32))]
         with connect(":memory:") as c:
+            source(c,KEY,URLS[KEY],"procurement")
+            doc,_=document(c,KEY,"lag-fixture",rows,digest(rows))
+            for i,row in enumerate(rows):
+                loc="fixture:"+str(i);body=canonical({k:v for k,v in row.items() if k!="evidence_id"})
+                sid=section(c,doc,loc,body);row["evidence_id"]=evidence(c,doc,loc,body,sid)
             ok=evaluate(c,"lag",rows,"2025-02-07",record)
             self.assertEqual(ok["publication_lag_distribution"],
                              {"same_day":1,"1_to_7_days":2,"8_to_30_days":2,"31_days_or_more":1})

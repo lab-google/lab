@@ -90,6 +90,9 @@ def main():
     decision_links.add_argument("--as-of",required=True)
     decision_links.add_argument("--section",choices=("ruling","reasons"))
     decision_links.add_argument("--paragraph",type=int)
+    replay=sub.add_parser("replay-diagnostics")
+    replay.add_argument("--run",required=True)
+    replay.add_argument("--raw-dir",help="Re-hash distinct retained SHA256.gz files for these source-bound diagnostics")
     period=sub.add_parser("procurement-period-clauses")
     for arg in ("law-snapshot","order-snapshot"):period.add_argument("--"+arg,required=True)
     period.add_argument("--raw-dir",default="out/raw")
@@ -251,6 +254,11 @@ def main():
             from core.constitutional_case import lookup
             try:result=lookup(c,args.snapshot,args.as_of,block=args.section,paragraph=args.paragraph)
             except ValueError as exc:p.error(str(exc))
+            print(json.dumps(result,ensure_ascii=False,indent=2));return
+        if args.cmd=="replay-diagnostics":
+            from core.rehydrate import reload_solver_models
+            result=reload_solver_models(c,args.run,diagnostics_only=True,raw_dir=args.raw_dir)
+            result.update(run=args.run,scope="new versioned diagnostic records only; other rows are not verified by this command")
             print(json.dumps(result,ensure_ascii=False,indent=2));return
         if args.cmd=="procurement-period-clauses":
             from core.procurement_period_clauses import lookup
