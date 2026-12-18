@@ -53,6 +53,8 @@ def main():
     for name in ("snapshot","as-of","through"):gzwin.add_argument("--"+name,required=True)
     gzwin.add_argument("--from",dest="start",help="Inclusive first deadline day; defaults to --as-of")
     gzwin.add_argument("--agency",help="Exact issuing agency name, including co-issuers")
+    delist=sub.add_parser("catalog-delisting")
+    for name in ("snapshot","dataset-id","as-of"):delist.add_argument("--"+name,required=True)
     ndc=sub.add_parser("ndc-rule-coverage")
     for name in ("part-1","part-2","as-of"):ndc.add_argument("--"+name,required=True)
     ndc.add_argument("--rule-id")
@@ -149,6 +151,11 @@ def main():
         if args.cmd=="gazette-deadline-window":
             from core.gazette_calendar import deadline_window
             try:result=deadline_window(c,args.snapshot,args.as_of,args.through,agency=args.agency,start=args.start)
+            except ValueError as exc:p.error(str(exc))
+            print(json.dumps(result,ensure_ascii=False,indent=2));return
+        if args.cmd=="catalog-delisting":
+            from core.catalog_delistings import lookup
+            try:result=lookup(c,args.snapshot,args.dataset_id,args.as_of)
             except ValueError as exc:p.error(str(exc))
             print(json.dumps(result,ensure_ascii=False,indent=2));return
         if args.cmd=="ndc-rule-coverage":

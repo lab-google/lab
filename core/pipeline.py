@@ -17,6 +17,7 @@ from core.sme_award_pairs import KEY as SME_AWARD_KEY,URL as SME_AWARD_URL,store
 from core.local_ordinance import (URLS as LOCAL_ORDINANCE_URLS,GAZ as LOCAL_GAZETTE_KEY,
                                   cached_issue,store as store_local_ordinance)
 from core.vat_threshold import URLS as VAT_THRESHOLD_URLS,store as store_vat_threshold
+from core.catalog_delistings import KEY as DELIST_KEY,URL as DELIST_URL,store as store_delistings
 from core.ndc_rules import URLS as NDC_RULE_URLS,store as store_ndc_rules
 from core.gazette_calendar import KEY as GAZETTE_KEY,URL as GAZETTE_URL,store as store_gazette
 from core.agri_trace import KEY as AGRI_TRACE_KEY,URL as AGRI_TRACE_URL,store as store_agri_trace
@@ -58,6 +59,7 @@ URLS[CLOUD_MILLION_KEY]=CLOUD_MILLION_URL
 URLS[AGRI_TRACE_KEY]=AGRI_TRACE_URL
 URLS[GAZETTE_KEY]=GAZETTE_URL
 URLS.update(NDC_RULE_URLS)
+URLS[DELIST_KEY]=DELIST_URL
 URLS.update(LOCAL_ORDINANCE_URLS)
 URLS.update(VAT_THRESHOLD_URLS)
 URLS.update(PROCUREMENT_HISTORY_URLS)
@@ -230,6 +232,7 @@ def index(c,key,raw,h):
     if key in VAT_THRESHOLD_URLS:return store_vat_threshold(c,key,raw,h)
     if key==GAZETTE_KEY:return store_gazette(c,raw,h)
     if key in NDC_RULE_URLS:return store_ndc_rules(c,key,raw,h)
+    if key==DELIST_KEY:return store_delistings(c,raw,h)
     if key==AGRI_TRACE_KEY:
         if digest(raw)!=h:raise ValueError("agriculture trace raw identity mismatch")
         return store_agri_trace(c,decode_json(raw),h)
@@ -404,7 +407,7 @@ def main():
             try:
                 raw,h=job.result()
                 with c:
-                    source(c,key,URLS[key],key,license="OGDL-1.0" if key in ("law","order","government","bank_deposit_cbc","procurement_sme",SME_AWARD_KEY,AGRI_TRACE_KEY,GAZETTE_KEY,*NDC_RULE_URLS) else None)
+                    source(c,key,URLS[key],key,license="OGDL-1.0" if key in ("law","order","government","bank_deposit_cbc","procurement_sme",SME_AWARD_KEY,AGRI_TRACE_KEY,GAZETTE_KEY,DELIST_KEY,*NDC_RULE_URLS) else None)
                     result=laws(c,key,raw,h) if key in ("law","order") else index(c,key,raw,h)
                     task(c,run,key,result["status"],result)
                 report[key]=result
