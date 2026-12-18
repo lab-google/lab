@@ -89,6 +89,10 @@ def main():
     decision_links.add_argument("--as-of",required=True)
     decision_links.add_argument("--section",choices=("ruling","reasons"))
     decision_links.add_argument("--paragraph",type=int)
+    employment=sub.add_parser("employment-amendment-evidence")
+    for name in ("published-snapshot","predecessor-snapshot","bureau-snapshot","order-snapshot"):
+        employment.add_argument("--"+name,required=True)
+    employment.add_argument("--raw-dir",default="out/raw",help="Retained pipeline files named SHA256.gz")
     kh=sub.add_parser("kaohsiung-net-zero-article")
     for name in ("law-snapshot","process-snapshot","as-of"):kh.add_argument("--"+name,required=True)
     kh.add_argument("--article",type=int,required=True)
@@ -229,6 +233,11 @@ def main():
         if args.cmd=="constitutional-111-13":
             from core.constitutional_case import lookup
             try:result=lookup(c,args.snapshot,args.as_of,block=args.section,paragraph=args.paragraph)
+            except ValueError as exc:p.error(str(exc))
+            print(json.dumps(result,ensure_ascii=False,indent=2));return
+        if args.cmd=="employment-amendment-evidence":
+            from core.employment_amendment import lookup
+            try:result=lookup(c,args.raw_dir,args.published_snapshot,args.predecessor_snapshot,args.bureau_snapshot,args.order_snapshot)
             except ValueError as exc:p.error(str(exc))
             print(json.dumps(result,ensure_ascii=False,indent=2));return
         if args.cmd=="kaohsiung-net-zero-article":

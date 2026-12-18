@@ -26,6 +26,8 @@ from core.ndc_rules import URLS as NDC_RULE_URLS,store as store_ndc_rules
 from core.gazette_calendar import KEY as GAZETTE_KEY,URL as GAZETTE_URL,store as store_gazette
 from core.agri_trace import KEY as AGRI_TRACE_KEY,URL as AGRI_TRACE_URL,store as store_agri_trace
 
+from core.employment_amendment import URLS as EMPLOYMENT_URLS,store as store_employment_amendment
+
 OUT=Path("out")
 RAW=OUT/"raw"
 MAX=160_000_000
@@ -63,6 +65,7 @@ URLS[CLOUD_MILLION_KEY]=CLOUD_MILLION_URL
 URLS[AGRI_TRACE_KEY]=AGRI_TRACE_URL
 URLS[GAZETTE_KEY]=GAZETTE_URL
 URLS.update(NDC_RULE_URLS)
+URLS.update(EMPLOYMENT_URLS)
 URLS.update(TAIPEI_PARK_URLS)
 URLS.update(KAOHSIUNG_NET_ZERO_URLS)
 URLS[CONSTITUTIONAL_CASE_KEY]=CONSTITUTIONAL_CASE_URL
@@ -239,6 +242,7 @@ def index(c,key,raw,h):
     if key in LOCAL_ORDINANCE_URLS:return store_local_ordinance(c,key,raw,h)
     if key in VAT_THRESHOLD_URLS:return store_vat_threshold(c,key,raw,h)
     if key==GAZETTE_KEY:return store_gazette(c,raw,h)
+    if key in EMPLOYMENT_URLS:return store_employment_amendment(c,key,raw,h)
     if key in NDC_RULE_URLS:return store_ndc_rules(c,key,raw,h)
     if key in TAIPEI_PARK_URLS:return store_taipei_park(c,key,raw,h)
     if key in KAOHSIUNG_NET_ZERO_URLS:return store_kaohsiung_net_zero(c,key,raw,h)
@@ -441,6 +445,9 @@ def main():
         from core.commerce import collect as commerce_collect
         report["commerce"]=commerce_collect(c,run,fetch)
         report["z3_input_audit"]=audit(c,run,report)
+        from core.employment_amendment import audit as employment_audit
+        from core.usability import record
+        report["employment_amendment_diagnostic"]=employment_audit(c,run,report,RAW,record)
     from core.action_store import run_planner
     from core.references import scan as scan_references
     with c:
@@ -452,7 +459,6 @@ def main():
         report["public_source_expansion"]=public_sources(c,run,OUT)
         report["source_coverage"]=coverage(c,run)
     from core.semantic_queue import run as semantic_run
-    from core.usability import record
     report["semantic_extraction"]=semantic_run(c,run,record,max(0,min(8,int(os.environ.get("LAB_SEMANTIC_LIMIT","0")))))
     from core.action_proposals import compile_pending
     from core.evidence_search import run as gap_research
