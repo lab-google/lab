@@ -252,3 +252,16 @@ class AgriTraceTest(unittest.TestCase):
             for bad in ({"document_id":newer["document_id"]},{"raw_sha256":newer["raw_sha256"]}):
                 invalid=evaluate(c,"bad",{KEY:{**receipt,**bad}},latest,record,as_of="2026-12-18")
                 self.assertEqual(invalid["status"],"SOURCE_UNAVAILABLE")
+
+    def test_archived_crop_inventory_reports_unverified_markets_without_inventing_data(self):
+        from core.agri_trace import archived_crop_markets
+        raw=json.dumps([row("A"),row("A",市場代號="105",交易量_公斤="0"),
+                        row("B",市場代號="106")],ensure_ascii=False).encode()
+        with connect(":memory:") as c:
+            source(c,KEY,URL,KEY)
+            receipt=index(c,KEY,raw,digest(raw))
+            result=archived_crop_markets(c,receipt["raw_sha256"],"2026-12-15","A")
+            self.assertEqual(result["status"],"PARTIAL_ARCHIVED_CROP_INVENTORY")
+            self.assertEqual([(m["market"],m["status"]) for m in result["markets"]],
+                             [("104","VERIFIED_ARCHIVED_MARKET_GROUP"),("105","UNVERIFIABLE_GROUP")])
+            self.assertEqual(archived_crop_markets(c,"f"*64,"2026-12-15","A")["status"],"SNAPSHOT_UNAVAILABLE")

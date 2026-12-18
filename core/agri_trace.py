@@ -101,27 +101,38 @@ def lookup(c,snapshot,day,crop,market,trace):
             "scope":SCOPE}
 
 
-def lookup_weighted_group(c,snapshot,day,crop,market):
-    """Verify the aggregate of one archived day/crop/market without writing SQLite."""
+def read_market_snapshot(c,snapshot,day):
     if not isinstance(snapshot,str) or not re.fullmatch(r"[0-9a-f]{64}",snapshot):
         raise ValueError("snapshot must be a SHA-256")
     if not isinstance(day,str) or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}",day):
         raise ValueError("date must be YYYY-MM-DD")
     requested=date.fromisoformat(day)
-    if any(not isinstance(v,str) or not v or v.strip()!=v or len(v)>32 for v in (crop,market)):
-        raise ValueError("exact crop and market codes are required")
     docs=c.execute("""SELECT id,fetched_at FROM documents WHERE source_id=?
                        AND external_id='snapshot' AND raw_sha256=? ORDER BY fetched_at DESC,id""",(KEY,snapshot)).fetchall()
-    if not docs:return {"status":"SNAPSHOT_UNAVAILABLE"}
+    if not docs:return None,"SNAPSHOT_UNAVAILABLE"
     try:
         first=min(datetime.fromisoformat(stamp) for _,stamp in docs)
         if first.utcoffset() is None:raise ValueError("missing source timestamp offset")
-    except (TypeError,ValueError):return {"status":"SNAPSHOT_UNAVAILABLE"}
+    except (TypeError,ValueError):return None,"SNAPSHOT_UNAVAILABLE"
     if requested>first.astimezone(ZoneInfo("Asia/Taipei")).date():
-        return {"status":"NO_OBSERVATION"}
+        return None,"NO_OBSERVATION"
     doc=docs[0][0]
     rows=verified_rows(c,doc,snapshot)
-    if rows is None:return {"status":"SNAPSHOT_UNAVAILABLE"}
+    if rows is None:return None,"SNAPSHOT_UNAVAILABLE"
+    return (doc,rows),None
+
+
+def lookup_weighted_group(c,snapshot,day,crop,market):
+    """Verify the aggregate of one archived day/crop/market without writing SQLite."""
+    if any(not isinstance(v,str) or not v or v.strip()!=v or len(v)>32 for v in (crop,market)):
+        raise ValueError("exact crop and market codes are required")
+    data,error=read_market_snapshot(c,snapshot,day)
+    if error:return {"status":error}
+    doc,rows=data
+    return weighted_group_from_rows(doc,rows,snapshot,day,crop,market)
+
+
+def weighted_group_from_rows(doc,rows,snapshot,day,crop,market):
     amounts=[];weights=[];refs=[];traces=set()
     for (loc,sec,_),row in rows:
         if not isinstance(row,dict) or row.get(FIELDS[0])!=day:continue
@@ -152,6 +163,32 @@ def lookup_weighted_group(c,snapshot,day,crop,market):
             "weighted_twd_per_kg":str(ratio),
             "provenance":{"url":URL,"raw_sha256":snapshot,"document_id":doc,"rows":refs},
             "scope":"Historical mass-weighted observation from the specified archive only; not all market volume, live prices or available inventory"}
+
+
+def archived_crop_markets(c,snapshot,day,crop):
+    """List all named observed markets for one crop in a verified archive."""
+    if not isinstance(crop,str) or not crop or crop.strip()!=crop or len(crop)>32:
+        raise ValueError("exact crop code required")
+    data,error=read_market_snapshot(c,snapshot,day)
+    if error:return {"status":error,"markets":[]}
+    doc,rows=data
+    cohorts=defaultdict(list)
+    for entry,row in rows:
+        code=row.get(FIELDS[1]) if isinstance(row,dict) else None
+        if not isinstance(code,str) or code.strip()!=crop or row.get(FIELDS[0])!=day:continue
+        market=row.get(FIELDS[2])
+        if not isinstance(market,str) or not market.strip() or len(market.strip())>32:
+            return {"status":"UNVERIFIABLE_MARKET_IDENTITY","markets":[]}
+        cohorts[market.strip()].append((entry,row))
+    if not cohorts:return {"status":"NO_OBSERVATION","markets":[]}
+    if len(cohorts)>100:return {"status":"RESEARCH_BOUND_EXCEEDED","markets":[]}
+    markets=[{"market":market,**weighted_group_from_rows(doc,cohorts[market],snapshot,day,crop,market)}
+             for market in sorted(cohorts)]
+    ok=all(m["status"]=="VERIFIED_ARCHIVED_MARKET_GROUP" for m in markets)
+    return {"status":"VERIFIED_ARCHIVED_CROP_INVENTORY" if ok else "PARTIAL_ARCHIVED_CROP_INVENTORY",
+            "date":day,"crop":crop,"markets":markets,
+            "provenance":{"url":URL,"document_id":doc,"raw_sha256":snapshot},
+            "scope":"Markets present for this crop/day in one archived dataset; not live price or complete market coverage."}
 
 
 def compare_archived_groups(c,snapshot,day,crop,market_a,market_b):

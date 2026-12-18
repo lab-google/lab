@@ -78,6 +78,8 @@ def main():
     for name in ("snapshot","date","crop","market","trace"):ag.add_argument("--"+name,required=True)
     agw=sub.add_parser("agri-weighted-observation")
     for name in ("snapshot","date","crop","market"):agw.add_argument("--"+name,required=True)
+    agi=sub.add_parser("agri-crop-markets")
+    for name in ("snapshot","date","crop"):agi.add_argument("--"+name,required=True)
     agc=sub.add_parser("agri-weighted-comparison")
     for name in ("snapshot","date","crop","market-a","market-b"):agc.add_argument("--"+name,required=True)
     sme=sub.add_parser("sme-award-pair")
@@ -177,6 +179,11 @@ def main():
         if args.cmd=="agri-weighted-observation":
             from core.agri_trace import lookup_weighted_group
             try:result=lookup_weighted_group(c,args.snapshot,args.date,args.crop,args.market)
+            except ValueError as exc:p.error(str(exc))
+            print(json.dumps(result,ensure_ascii=False,indent=2));return
+        if args.cmd=="agri-crop-markets":
+            from core.agri_trace import archived_crop_markets
+            try:result=archived_crop_markets(c,args.snapshot,args.date,args.crop)
             except ValueError as exc:p.error(str(exc))
             print(json.dumps(result,ensure_ascii=False,indent=2));return
         if args.cmd=="agri-weighted-comparison":
