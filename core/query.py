@@ -122,6 +122,11 @@ def main():
     for name in ("snapshot","game","issue","known-at"):
         lottery_pool.add_argument("--"+name,required=True)
     lottery_pool.add_argument("--raw-dir",default="out/raw")
+    water=sub.add_parser("taipei-water-historical-usage")
+    for name in ("old-snapshot","new-snapshot","day","known-at"):
+        water.add_argument("--"+name,required=True)
+    water.add_argument("--m3",required=True,type=int)
+    water.add_argument("--raw-dir",default="out/raw")
     cpc=sub.add_parser("cpc-corroborated-retail-price")
     for name in ("json-snapshot","board-snapshot","product-code","effective-date","known-at"):
         cpc.add_argument("--"+name,required=True)
@@ -334,6 +339,11 @@ def main():
         if args.cmd=="lottery-pool-reconciliation":
             from core.lottery_pool import lookup
             try:result=lookup(c,args.raw_dir,args.snapshot,args.game,args.issue,args.known_at)
+            except ValueError as exc:p.error(str(exc))
+            print(json.dumps(result,ensure_ascii=False,indent=2));return
+        if args.cmd=="taipei-water-historical-usage":
+            from core.taipei_water_archive import lookup
+            try:result=lookup(c,args.raw_dir,(args.old_snapshot,args.new_snapshot),args.m3,args.day,args.known_at)
             except ValueError as exc:p.error(str(exc))
             print(json.dumps(result,ensure_ascii=False,indent=2));return
         if args.cmd=="cpc-corroborated-retail-price":

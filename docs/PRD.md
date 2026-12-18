@@ -1196,3 +1196,7 @@ TWSE 歷史股票稅額情境分開核對行情與上市公司名冊的官方來
 ### 中油自營站封存參考價格分流（019，局部）
 
 `python -m core.query --db state/lab.sqlite cpc-corroborated-retail-price --raw-dir out/raw --json-snapshot SHA --board-snapshot SHA --product-code "113F 1209500" --effective-date YYYY-MM-DD --known-at ISO8601含時區`。中油 6339 JSON 與官網牌價表，同品號、同生效日、同包裝、對象、地點、計價單位與稅欄才輸出數值。保留精確分數及兩原件列位置；排除漁船站／公秉、封存時未生效及只出現在單一格式者。兩資料源屬同一提供者；不代表成交、庫存、通路或最新價格。
+
+### 北水處 2016 分段用水費歷史重放（039／062，局部）
+
+`python -m core.query --db state/lab.sqlite taipei-water-historical-usage --raw-dir out/raw --old-snapshot SHA --new-snapshot SHA --day 2016-03-01 --m3 25 --known-at ISO8601含時區`。原件標題、表格、範例和四捨五入文字一併核對，舊／新版各保留五級區間；用全量單價扣累進差額與逐級加總互證，精確輸出捨入前後。只取改版相鄰兩月的正整數立方公尺情境，不代表帳單、其他收費、跨月／特殊用戶或現在水價。
