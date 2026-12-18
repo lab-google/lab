@@ -10,9 +10,11 @@ ARTICLE_TAIL=ARTICLE_NUM+r"\s*(?:(?:[-之]\s*"+ARTICLE_NUM+r")\s*條|條(?:\s*�
 ARTICLE=r"第\s*"+ARTICLE_TAIL
 ARTICLE_RE=re.compile(ARTICLE)
 RANGE_END=re.compile(r"\s*(?:至|到|[～~－—–-])\s*(?:第\s*)?("+ARTICLE_TAIL+r")")
-RANGE_REL_END=re.compile(r"\s*(?:至|到|[～~－—–-])\s*([前次]條)")
+RANGE_REL_END=re.compile(r"\s*(?:至|到|[～~－—–-])\s*([前次]條|前\s*[一二兩三四五六七八九十百0-9]{1,6}\s*條)")
 RELATIVE_REF=re.compile(r"([前次]條)(?:\s*第\s*"+ARTICLE_NUM+r"\s*[項款目]|\s*(?:之規定|規定|所定|所列|所稱))")
-RELATIVE_END=re.compile(r"\s*(?:至|到|[～~－—–-])\s*(?:第|前條|次條)")
+PREVIOUS_GROUP=re.compile(r"前\s*([一二兩三四五六七八九十百0-9]{1,6})\s*條"
+                          r"(?:\s*第\s*"+ARTICLE_NUM+r"\s*[項款目])?")
+RELATIVE_END=re.compile(r"\s*(?:至|到|[～~－—–-])\s*(?:第|前|次條)")
 LIST_NEXT=re.compile(r"\s*(?:、|及|與|或)\s*("+ARTICLE+r")")
 SELF=("本條例","本辦法","本規則","本準則","本法")
 REL="CITES_ARTICLE_UNREVIEWED"
@@ -135,7 +137,36 @@ def relative_edges(text,name,trie,lid,sec,key,position,slots,index):
         yield name,dst_key or term+"?",match.group(),dest
 
 
-def scan(c):
+def previous_groups(text,name,trie,lid,sec,key,position,slots,index):
+    """Resolve the full explicit preceding group or retain a single UNKNOWN gap."""
+    for match in PREVIOUS_GROUP.finditer(text):
+        phrase=match.group()
+        try:
+            count=cnint(match[1].replace("兩","二"))
+        except ValueError:
+            count=0
+        prefix=text[:match.start()].rstrip()
+        external=suffix_name(prefix,trie)
+        blocked=(bool(re.search(r"(?:至|到|[～~－—–-])$",prefix) or RELATIVE_END.match(text,match.end()))
+                 or (external and external!=name) or bool(re.search(r"(?:[》」]|修正|增訂|刪除|公布|施行)$",prefix)))
+        known=bool(not blocked and 2<=count<=MAX_RANGE_ARTICLES and position is not None
+                   and re.fullmatch(r"[1-9][0-9]*",key or "") and int(key)>count
+                   and slots.get((lid,position))==[(key,sec)] and index.get((lid,key))=={sec})
+        targets=[]
+        if known:
+            for offset in range(-count,0):
+                where=position+offset
+                expected=str(int(key)+offset)
+                row=slots.get((lid,where),[])
+                if len(row)!=1 or row[0][0]!=expected or index.get((lid,expected))!={row[0][1]}:
+                    targets=[]
+                    break
+                targets.append((where,expected,row[0][1]))
+        yield phrase,count,targets
+
+
+def scan(c,run=None):
+
     rows=c.execute("""SELECT l.name,l.id,a.section_id,a.article_no,s.locator,s.text FROM laws l
     JOIN documents d ON d.id=l.latest_document_id AND d.source_id=l.kind AND d.external_id=l.id AND d.system_to IS NULL
     JOIN sources x ON x.id=d.source_id AND x.status='FETCHED'
@@ -159,7 +190,7 @@ def scan(c):
     # Rebuild the derived reference graph from current listed versions only.
     # Historical original articles and rules are preserved independently.
     c.execute("DELETE FROM statute_references")
-    edges={};expanded=set();relative_count=0;relative_unknown=0
+    edges={};expanded=set();relative_count=0;relative_unknown=0;numbered={}
     for name,lid,sec,no,loc,text in rows:
         for target,k,span,local in references(text,name,trie):
             targets={lid} if local else names.get(target,set())
@@ -177,13 +208,28 @@ def scan(c):
                 if edge not in edges:
                     relative_count+=bool(dest);relative_unknown+=not dest
                 edges[edge]=dest
+        if "前" in text:
+            pos=positions.get(sec);key=article_key(no)
+            for span,count,targets in previous_groups(text,name,trie,lid,sec,key,pos,slots,index):
+                group=(sec,span)
+                numbered[group]=(name,key,pos,count,targets)
+                if targets:
+                    for _,article,dest in targets:
+                        edges[(sec,name,article,span)]=dest
+                else:
+                    edges[(sec,name,span+"?",span)]=None
     c.executemany("INSERT INTO statute_references VALUES(?,?,?,?,?,?)",
         [(sec,name,k,dest,span,"RESOLVED" if dest else "UNKNOWN") for (sec,name,k,span),dest in edges.items()])
     resolved=sum(v is not None for v in edges.values())
+    from core.previous_reference_proof import audit
+    group_proof=audit(c,run,numbered) if run is not None else {}
     return {"resolved":resolved,"unknown":len(edges)-resolved,"articles_scanned":len(rows),
             "complete_ranges_expanded":len(expanded),"relative_articles_resolved":relative_count,
             "relative_articles_unknown":relative_unknown,
-            "scope":"explicit references and verified adjacent same-document relative articles; unreviewed citation only, not paragraph scope, applicability, or legal precedence"}
+            "previous_groups_resolved":sum(bool(x[4]) for x in numbered.values()),
+            "previous_groups_unknown":sum(not x[4] for x in numbered.values()),
+            "previous_group_checks":group_proof,
+            "scope":"explicit references and verified adjacent same-document relative articles or complete preceding groups; unreviewed citation only, not paragraph scope, applicability, or legal precedence"}
 
 def link_rules(c,run):
     # Only active rules, exact source and target article IDs. Rebuild our own

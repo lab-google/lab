@@ -451,7 +451,7 @@ def main():
     from core.action_store import run_planner
     from core.references import scan as scan_references
     with c:
-        report["statute_references"]=scan_references(c)
+        report["statute_references"]=scan_references(c,run)
         from core.discovery import discover,coverage,fetch_discovered
         report["source_discovery"]=discover(c,run)
         report["discovered_fetch"]=fetch_discovered(c,run,OUT)

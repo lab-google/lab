@@ -38,6 +38,7 @@ def main():
     law_archive.add_argument("--kind",required=True,choices=("law","order"))
     law_archive.add_argument("--raw-dir",default="out/raw",help="Retained pipeline files named SHA256.gz")
     law_archive.add_argument("--known-at",help="System cutoff with explicit UTC offset, not legal effective date")
+    law_archive.add_argument("--previous-citations",action="store_true",help="Verify explicit preceding article groups in the current indexed edition")
     dl=sub.add_parser("decisions");dl.add_argument("--run");dl.add_argument("--domain");dl.add_argument("--limit",type=int,default=50);dl.add_argument("--offset",type=int,default=0)
     dd=sub.add_parser("decision");dd.add_argument("decision_id");dd.add_argument("--evidence-limit",type=int,default=20);dd.add_argument("--evidence-offset",type=int,default=0);dd.add_argument("--raw-dir",help="Require original archived gzip bytes for every cited document")
     inv=sub.add_parser("invoice-check");inv.add_argument("--period",required=True);inv.add_argument("--snapshot",help="Exact archived draw SHA-256 (never falls back)")
@@ -322,6 +323,9 @@ def main():
             from core.law_archive_query import lookup
             try:result=lookup(c,args.raw_dir,args.kind,args.snapshot,args.pcode,args.article,known_at=args.known_at)
             except ValueError as exc:p.error(str(exc))
+            if args.previous_citations and result["status"]=="VERIFIED_ARCHIVED_ARTICLE":
+                from core.previous_reference_proof import archived
+                result["previous_citations"]=archived(c,result)
             print(json.dumps(result,ensure_ascii=False,indent=2));return
         if args.cmd=="law-history":
             from core.corpus_reconciliation import history
