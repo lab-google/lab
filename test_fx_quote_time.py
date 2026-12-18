@@ -197,3 +197,30 @@ class FXQuoteTimeTests(unittest.TestCase):
             self.assertEqual(len(rows),1)
             self.assertEqual(lookup(c,digest(raw),"s04","USD","spot","2026-12-18T14:23:41+08:00")["quoted_gap"],"1/10")
             self.assertEqual(lookup(c,digest(raw),"s04","USD","spot","2026-12-18T14:26:58+08:00")["status"],"OBSERVATION_UNAVAILABLE")
+
+    def test_cross_bank_public_quote_pair_uses_exact_kind_time_and_both_directions(self):
+        from core.fx_quote_time import archive_quotes,compare_banks
+        from lab import SOURCES
+        specs=[("s03","2026/12/18 14:24:00","spot_first",
+                '<p>更新時間：2026/12/18 14:24:00</p><table><tr><td>美金(USD)</td><td>33.099</td><td>33.199</td><td>32.719</td><td>33.429</td></tr></table>'),
+               ("s04","2026/12/18 14:23:41","separate",
+                '<p>更新時間：2026/12/18 14:23:41</p><table><tr><td>美金(USD)</td><td>現金</td><td>32.892</td><td>33.407</td></tr></table>')]
+        with connect(":memory:") as c:
+            items=[]
+            for bank,stamp,layout,body in specs:
+                raw=body.encode()
+                url=SOURCES[bank][1]
+                source(c,"bank:"+bank,url,"bank")
+                meta={"id":bank,"url":url,"layout":layout,"sha256":digest(raw),"source_time":stamp}
+                archive_quotes(c,"bank:"+bank,meta,raw)
+                items.append((digest(raw),bank,quote_instant(stamp).isoformat()))
+            a,b=items
+            result=compare_banks(c,a,b,"USD","cash")
+            self.assertEqual(result["status"],"VERIFIED_HISTORICAL_COMPARISON")
+            self.assertEqual(result["quote_gap_seconds"],19)
+            self.assertEqual([x["quoted_difference_per_unit"] for x in result["directions"]],["-537/1000","-86/125"])
+            for args in [(a,a,"USD","cash"),(a,b,"USD","spot"),(a,b,"JPY","cash"),
+                         (a,(b[0],b[1],b[2].replace("14:23","15:23")),"USD","cash")]:
+                self.assertEqual(compare_banks(c,*args)["status"],"OBSERVATION_UNAVAILABLE")
+            c.execute("UPDATE document_sections SET text='{}' WHERE locator='USD:spot'")
+            self.assertEqual(compare_banks(c,a,b,"USD","cash")["status"],"OBSERVATION_UNAVAILABLE")

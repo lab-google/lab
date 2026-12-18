@@ -74,6 +74,12 @@ def main():
     for name in ("group-2","group-3"):vat.add_argument("--"+name,required=True,type=int)
     fx=sub.add_parser("fx-quote-observation")
     for name in ("snapshot","bank","currency","kind","published-at"):fx.add_argument("--"+name,required=True)
+    fxb=sub.add_parser("fx-bank-comparison")
+    for side in ("a","b"):
+        for name in ("snapshot","bank","published-at"):
+            fxb.add_argument("--"+name+"-"+side,required=True)
+    fxb.add_argument("--currency",required=True)
+    fxb.add_argument("--kind",required=True,choices=("cash","spot"))
     fxc=sub.add_parser("fx-kind-comparison")
     for name in ("snapshot","bank","currency","published-at"):fxc.add_argument("--"+name,required=True)
     ag=sub.add_parser("agri-observation")
@@ -172,6 +178,12 @@ def main():
             from core.vat_threshold import calculate
             try:result=calculate(c,args.ministry_snapshot,args.gazette_snapshot,args.as_of,args.group_2,args.group_3)
             except ValueError as exc:p.error(str(exc))
+            print(json.dumps(result,ensure_ascii=False,indent=2));return
+        if args.cmd=="fx-bank-comparison":
+            from core.fx_quote_time import compare_banks
+            try: result=compare_banks(c,(args.snapshot_a,args.bank_a,args.published_at_a),
+                (args.snapshot_b,args.bank_b,args.published_at_b),args.currency,args.kind)
+            except ValueError as exc: p.error(str(exc))
             print(json.dumps(result,ensure_ascii=False,indent=2));return
         if args.cmd=="fx-kind-comparison":
             from core.fx_quote_time import compare_quote_kinds

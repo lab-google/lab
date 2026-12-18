@@ -266,3 +266,35 @@ def compare_quote_kinds(c,raw_hash,bank,currency,published_at):
                           "quote_sections":{"cash":{"section_id":cp["section_id"],"locator":cp["locator"]},
                                             "spot":{"section_id":sp["section_id"],"locator":sp["locator"]}}},
             "scope":"Same bank and publication instant, historical quoted TWD spreads per unit; excludes fees and execution."}
+
+
+def compare_banks(c,left,right,currency,kind):
+    """Compare two explicitly selected historical rows of the same quote kind."""
+    import z3
+    from fractions import Fraction as F
+    from core.ir import q
+
+    unavailable={"status":"OBSERVATION_UNAVAILABLE"}
+    if left[1]==right[1]:
+        return unavailable
+    rows=[lookup(c,raw,bank,currency,kind,stamp) for raw,bank,stamp in (left,right)]
+    if any(r["status"]!="OBSERVED" for r in rows):
+        return unavailable
+    ta,tb=(datetime.fromisoformat(r["published_at_taipei"]) for r in rows)
+    seconds=int(abs((ta-tb).total_seconds()))
+    if ta.date()!=tb.date() or seconds>MAX_QUOTE_GAP_SECONDS:
+        return unavailable
+    a,b=rows
+    prices=[F(r[field]) for r in rows for field in ("bid","ask")]
+    abid,aask,bbid,bask,ab,ba=z3.Reals("bank_a_bid bank_a_ask bank_b_bid bank_b_ask a_to_b b_to_a")
+    expected=[prices[2]-prices[1],prices[0]-prices[3]]
+    solver=z3.Solver();solver.set(timeout=5000)
+    solver.add(*(x==q(y) for x,y in zip((abid,aask,bbid,bask),prices)),ab==bbid-aask,ba==abid-bask)
+    if solver.check()!=z3.sat or solver.check(z3.Or(ab!=q(expected[0]),ba!=q(expected[1])))!=z3.unsat:
+        return {"status":"UNDETERMINED"}
+    return {"status":"VERIFIED_HISTORICAL_COMPARISON","currency":currency,"quote_kind":kind,
+            "quote_gap_seconds":seconds,"quotes":rows,
+            "directions":[{"buy_from":buy["bank"],"sell_to":sell["bank"],"quoted_difference_per_unit":str(delta)}
+                          for (buy,sell),delta in zip(((a,b),(b,a)),expected)],
+            "scope":"Historical public quotes only; excludes actual fees, availability, settlement and eligibility.",
+            "executable_profit":False}
