@@ -267,6 +267,26 @@ class TemporalPlannerTests(unittest.TestCase):
         self.assertEqual(repeat(rules,initial,"cash",[row],{},2,2)["completed"],1)
         with self.assertRaisesRegex(ValueError,"time"):
             replay(rules,initial,[{**row,"time":2}],2,{})
+    def test_zero_spend_noncash_goal_without_cash_account(self):
+        import z3
+        from core.planner import plan
+        # A no-spend entitlement improvement uses only existing noncash rights.
+        # Equal fixed input/output preserves the original right at closure.
+        rules=[self.action("a","existing-right","redeemed-benefit",2,
+                           duration=2,fixed_outputs={"existing-right":F(1)})]
+        def solve(days, budget):
+            return plan(rules,{"existing-right":1},"bank:TWD",1,days,
+                        target=("redeemed-benefit",F(2)),max_spend=budget)
+        self.assertEqual(solve(1,0)["status"],"UNSAT")
+        answer=solve(2,0)
+        self.assertEqual((answer["status"],answer["net"],answer["goal_delta"],answer["replay"]),
+                         ("SAT","0","2","MATCH"))
+        self.assertEqual(answer["objective"],"NONCASH_GOAL")
+        self.assertIs(answer["executable"],False)
+        reloaded=z3.Solver();reloaded.from_string(answer["model"])
+        self.assertEqual(reloaded.check(),z3.sat)
+        self.assertEqual(plan(rules,{"existing-right":1},"bank:TWD",1,2)["status"],"UNSAT")
+
     def test_guard_and_fixed_fee(self):
         from core.planner import plan,stress
         rules=[self.action("a","cash","asset",2,requires=("eligible",)),self.action("b","asset","cash",1)]

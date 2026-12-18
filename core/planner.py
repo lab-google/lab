@@ -240,7 +240,7 @@ def plan(actions,initial,cash,steps=6,horizon=30,facts=None,strict=True,min_gain
         if j>=0:trace.append({"id":eligible[j].id,"time":m.eval(at[i]).as_long(),"qty":str(exact(m.eval(qty[i])))})
     balance,ledger=replay(eligible,initial,trace,horizon,facts,strict,prior,policies,policy_facts)
     assert all(balance.get(k,0)==exact(m.eval(final[k])) for k in assets)
-    report.update(trace=trace,net=str(balance[cash]-initial.get(cash,0)),replay="MATCH",executable=False,
+    report.update(trace=trace,net=str(balance.get(cash,0)-initial.get(cash,0)),replay="MATCH",executable=False,
                   assumptions=sorted({r["id"] for r in trace if qualification(next(a for a in eligible if a.id==r["id"]),facts,policies,policy_facts)!="TRUE"}))
     selected={r["id"] for r in trace}
     report["selected_domains"]=sorted({domain_groups.get(a.id,a.domain) for a in eligible if a.id in selected})
