@@ -18,6 +18,7 @@ from core.local_ordinance import (URLS as LOCAL_ORDINANCE_URLS,GAZ as LOCAL_GAZE
                                   cached_issue,store as store_local_ordinance)
 from core.vat_threshold import URLS as VAT_THRESHOLD_URLS,store as store_vat_threshold
 from core.catalog_delistings import KEY as DELIST_KEY,URL as DELIST_URL,store as store_delistings
+from core.constitutional_case import KEY as CONSTITUTIONAL_CASE_KEY,URL as CONSTITUTIONAL_CASE_URL,store as store_constitutional_case
 from core.taipei_park_ordinance import URLS as TAIPEI_PARK_URLS,store as store_taipei_park
 from core.ndc_rules import URLS as NDC_RULE_URLS,store as store_ndc_rules
 from core.gazette_calendar import KEY as GAZETTE_KEY,URL as GAZETTE_URL,store as store_gazette
@@ -61,6 +62,7 @@ URLS[AGRI_TRACE_KEY]=AGRI_TRACE_URL
 URLS[GAZETTE_KEY]=GAZETTE_URL
 URLS.update(NDC_RULE_URLS)
 URLS.update(TAIPEI_PARK_URLS)
+URLS[CONSTITUTIONAL_CASE_KEY]=CONSTITUTIONAL_CASE_URL
 URLS[DELIST_KEY]=DELIST_URL
 URLS.update(LOCAL_ORDINANCE_URLS)
 URLS.update(VAT_THRESHOLD_URLS)
@@ -235,6 +237,7 @@ def index(c,key,raw,h):
     if key==GAZETTE_KEY:return store_gazette(c,raw,h)
     if key in NDC_RULE_URLS:return store_ndc_rules(c,key,raw,h)
     if key in TAIPEI_PARK_URLS:return store_taipei_park(c,key,raw,h)
+    if key==CONSTITUTIONAL_CASE_KEY:return store_constitutional_case(c,raw,h)
     if key==DELIST_KEY:return store_delistings(c,raw,h)
     if key==AGRI_TRACE_KEY:
         if digest(raw)!=h:raise ValueError("agriculture trace raw identity mismatch")

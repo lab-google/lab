@@ -84,6 +84,11 @@ def main():
     taifex.add_argument("--schedule",required=True,choices=("fees","margin"))
     for name in ("snapshot","contract"):taifex.add_argument("--"+name,required=True)
     taifex.add_argument("--report-date")
+    decision_links=sub.add_parser("constitutional-111-13")
+    decision_links.add_argument("--snapshot",required=True)
+    decision_links.add_argument("--as-of",required=True)
+    decision_links.add_argument("--section",choices=("ruling","reasons"))
+    decision_links.add_argument("--paragraph",type=int)
     tpe=sub.add_parser("taipei-park-article")
     for name in ("statute-snapshot","gazette-snapshot","as-of"):tpe.add_argument("--"+name,required=True)
     tpe.add_argument("--article",required=True,type=int)
@@ -216,6 +221,11 @@ def main():
             from core.taifex_public_costs import lookup_schedule
             key={"fees":"taifex_fee_schedule","margin":"taifex_index_margin"}[args.schedule]
             try:result=lookup_schedule(c,key,args.snapshot,args.contract,args.report_date)
+            except ValueError as exc:p.error(str(exc))
+            print(json.dumps(result,ensure_ascii=False,indent=2));return
+        if args.cmd=="constitutional-111-13":
+            from core.constitutional_case import lookup
+            try:result=lookup(c,args.snapshot,args.as_of,block=args.section,paragraph=args.paragraph)
             except ValueError as exc:p.error(str(exc))
             print(json.dumps(result,ensure_ascii=False,indent=2));return
         if args.cmd=="taipei-park-article":
