@@ -1104,3 +1104,6 @@ TWSE 歷史股票稅額情境分開核對行情與上市公司名冊的官方來
 
 
 財政部封存公告月報：`python -m core.query --db state/lab.sqlite mof-award-publication-summary --snapshot SHA256 --agency 財政部 --as-of YYYY-MM-DD`。以**實際公告月份**歸集截至基準日已公告的決標金額，不把尚未公告的較早決標日期誤當作公開日期。同機關、同案號、同決標序號的相同版本只加計一次並保留所有原列；有衝突、已知晚於基準日、缺公告日或無可信金額則不列。Z3 核對月份與總筆數／總額。只代表所選封存最少可驗證的公告金額，不等於實際付款、預算節省或獲利。
+
+
+期交所歷史選擇權鏈：`python -m core.query --db state/lab.sqlite taifex-option-chain --snapshot SHA256 --date YYYY-MM-DD --product TXO --expiry YYYYMMW1 --session 一般`。鎖定實際發布的商品、到期系列與場次，逐履約價列出都有成交且完整的買／賣權歷史收盤、成交量與來源列；沒有成交、單邊、停牌或各列矛盾則不配對。Z3 核對來源價量和已配對成交量加總。不把夜盤、鄰近履約價或別期拿來補，也不認作即時或可同步成交的報價。

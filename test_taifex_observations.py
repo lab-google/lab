@@ -199,3 +199,40 @@ class TaifexObservations(unittest.TestCase):
             self.assertEqual(observed["sessions"]["盤後"],{"status":"NOT_LISTED"})
             self.assertEqual(observed["spread_rows_excluded"],{"一般":1})
             self.assertEqual(archived_session_volume(c,dup,"2026-12-14","TX")["status"],"AMBIGUOUS_CONTRACT_MONTH")
+
+    def test_archived_option_chain_never_fills_untraded_or_ambiguous_strikes(self):
+        import json
+        from core.pipeline import index
+        from core.taifex_option_chain import lookup
+        key="options_day"
+        def row(strike,right="買權",**extra):
+            return observed_row(key,**{"Contract":"TXO","ContractMonth(Week)":"202612W4",
+                       "StrikePrice":strike,"CallPut":right,"TradingHalt":"",**extra})
+        rows=[row("20000"),row("20,000.0","賣權",Volume="20",Close="3"),row("21000"),
+              row("21000","賣權",TradingSession="盤後"),
+              row("22000"),row("22000","賣權",Volume="0",Close="-"),
+              row("23000"),row("23000",Volume="bad"),row("23000","賣權"),
+              row("24000"),row("24000",Close="3"),row("24000","賣權")]
+        raw=json.dumps(rows,ensure_ascii=False).encode()
+        with connect(":memory:") as db:
+            source(db,key,URLS[key],key)
+            receipt=index(db,key,raw,digest(raw))
+            def ask(day="2026-12-14",session="一般",expiry="202612W4"):
+                return lookup(db,receipt["raw_sha256"],day,"TXO",expiry,session)
+            last=db.total_changes
+            got=ask()
+            self.assertEqual(got["status"],"VERIFIED_ARCHIVED_OPTION_CHAIN")
+            self.assertEqual(got["raw_strike_count"],5)
+            self.assertEqual(got["excluded"],{"ONE_OR_UNTRADED_SIDE":2,"INVALID_STRIKE_ROWS":1,"CONFLICTING_STRIKE_ROWS":1})
+            self.assertEqual(got["total_reported_paired_volume"],{"call":1234,"put":20})
+            [pair]=got["pairs"]
+            self.assertEqual((pair["strike"],pair["call"]["rows"][0]["position"],pair["put"]["rows"][0]["position"]),("20000",0,1))
+            self.assertEqual(ask(expiry="202612")["status"],"NO_OBSERVATION")
+            self.assertEqual(ask(session="盤後")["pairs"],[])
+            self.assertEqual(db.total_changes,last)
+            db.execute("UPDATE documents SET fetched_at='2026-12-13T15:59:59+00:00' WHERE id=?",(receipt["document_id"],))
+            self.assertEqual(ask()["status"],"NO_OBSERVATION")
+            db.execute("UPDATE documents SET fetched_at='2026-12-13T16:00:00+00:00' WHERE id=?",(receipt["document_id"],))
+            self.assertEqual(ask()["status"],"VERIFIED_ARCHIVED_OPTION_CHAIN")
+            db.execute("UPDATE document_sections SET text='{}' WHERE document_id=?",(receipt["document_id"],))
+            self.assertEqual(ask()["status"],"SNAPSHOT_UNAVAILABLE")

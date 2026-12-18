@@ -71,6 +71,8 @@ def main():
     sme.add_argument("--roc-plan-year",required=True,type=int)
     tvol=sub.add_parser("taifex-session-volume")
     for name in ("snapshot","date","contract"):tvol.add_argument("--"+name,required=True)
+    chain=sub.add_parser("taifex-option-chain")
+    for name in ("snapshot","date","product","expiry","session"):chain.add_argument("--"+name,required=True)
     twse=sub.add_parser("twse-turnover-observation")
     for name in ("snapshot","date","code"):twse.add_argument("--"+name,required=True)
     taifex=sub.add_parser("taifex-schedule-observation")
@@ -179,6 +181,11 @@ def main():
         if args.cmd=="taifex-session-volume":
             from core.taifex_observations import archived_session_volume
             try:result=archived_session_volume(c,args.snapshot,args.date,args.contract)
+            except ValueError as exc:p.error(str(exc))
+            print(json.dumps(result,ensure_ascii=False,indent=2));return
+        if args.cmd=="taifex-option-chain":
+            from core.taifex_option_chain import lookup
+            try:result=lookup(c,args.snapshot,args.date,args.product,args.expiry,args.session)
             except ValueError as exc:p.error(str(exc))
             print(json.dumps(result,ensure_ascii=False,indent=2));return
         if args.cmd=="twse-turnover-observation":
