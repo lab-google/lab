@@ -12,17 +12,21 @@ URL="https://pms.sme.gov.tw/PMSApi/v2/ODT/OPN"
 CATALOG="https://data.gov.tw/dataset/16370"
 ARCHIVE_VERSION=3
 ARCHIVE_SOURCES={"procurement_sme":(URL,ARCHIVE_VERSION),
-                 "procurement_sme_award":("https://pms.sme.gov.tw/PMSApi/v2/ODT/ATM",2)}
+                 "procurement_sme_award":("https://pms.sme.gov.tw/PMSApi/v2/ODT/ATM",3)}
 
 
-def parse(raw):
+def decode_official_json(raw):
     def unique(pairs):
         out={}
         for key,value in pairs:
             if key in out:raise ValueError("duplicate SME JSON key")
             out[key]=value
         return out
-    return rows_from(json.loads(raw.decode("utf-8-sig"),object_pairs_hook=unique))
+    return json.loads(raw.decode("utf-8-sig"),object_pairs_hook=unique)
+
+
+def parse(raw):
+    return rows_from(decode_official_json(raw))
 
 
 def official_date(value):

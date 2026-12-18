@@ -93,6 +93,8 @@ class SMEPairTest(unittest.TestCase):
             self.assertEqual((out["status"],out["difference_twd"],out["listed_award_over_planned"]),
                              ("VERIFIED_ARCHIVED_SME_PAIR",-20,"4/5"))
             self.assertFalse(out["publication_date_verified"])
+            for ref in out["provenance"].values():
+                self.assertEqual(ref["original_json_location"],"root[0]")
             self.assertEqual(lookup_pair(c,left,right,115,"dup","dup")["status"],"AMBIGUOUS_PAIR")
             self.assertEqual(lookup_pair(c,left,right,115,"one","changed")["status"],"NO_EXACT_PAIR")
             self.assertEqual(lookup_pair(c,left,"0"*64,115,"one","one")["status"],"SNAPSHOTS_UNAVAILABLE")
@@ -118,3 +120,11 @@ class SMEPairTest(unittest.TestCase):
             for field in ("raw_sha256","document_id"):
                 hybrid={**first,KEY:{**first[KEY],field:newer[KEY][field]}}
                 self.assertEqual(evaluate(c,"hybrid",hybrid,latest,record)["status"],"SOURCE_INCOMPLETE")
+
+    def test_duplicate_award_amount_cannot_become_archived_evidence(self):
+        raw=('['+json.dumps(a("one",amount="80"),ensure_ascii=False)[:-1]+',"決標金額":"999"}]').encode()
+        with connect(":memory:") as c:
+            source(c,KEY,URLS[KEY],KEY)
+            with self.assertRaisesRegex(ValueError,"duplicate SME JSON key"):
+                index(c,KEY,raw,digest(raw))
+            self.assertEqual(c.execute("SELECT count(*) FROM documents").fetchone(),(0,))

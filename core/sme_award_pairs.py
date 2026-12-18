@@ -4,7 +4,7 @@ from fractions import Fraction
 import json,re
 import z3
 from core.db import canonical,document,evidence,section
-from core.official_procurement import ARCHIVE_SOURCES,verified_snapshot
+from core.official_procurement import ARCHIVE_SOURCES,decode_official_json,verified_snapshot
 
 KEY="procurement_sme_award"
 URL,ARCHIVE_VERSION=ARCHIVE_SOURCES[KEY]
@@ -26,10 +26,12 @@ def award_value(row):
     if not re.fullmatch(r"[0-9]+",str(raw)) or int(raw)<=0:raise ValueError("missing positive award amount")
     return int(raw)
 
-def store(c,rows,h):
+def store(c,raw,h):
+    rows=decode_official_json(raw)
     if not isinstance(rows,list) or not rows or not any(isinstance(r,dict) and "決標金額" in r for r in rows):
         raise ValueError("unknown SME award schema")
-    projected=[{k:r.get(k) for k in ("計畫年度","案號","計畫名稱","決標金額")} if isinstance(r,dict) else {} for r in rows]
+    projected=[{**({k:r.get(k) for k in ("計畫年度","案號","計畫名稱","決標金額")} if isinstance(r,dict) else {}),
+                "source_locator":f"root[{pos}]"} for pos,r in enumerate(rows)]
     doc,new=document(c,KEY,"snapshot",[ARCHIVE_VERSION,h,projected],h,{"rows":len(rows),"catalog":CATALOG,"source_url":URL})
     if new:
         for i,row in enumerate(projected):section(c,doc,str(i),canonical(row))
@@ -87,8 +89,10 @@ def lookup_pair(c,tender_sha,award_sha,year,case,title):
         return {"status":"UNVERIFIED_PAIR"}
     return {"status":"VERIFIED_ARCHIVED_SME_PAIR","plan_year_roc":year,"case_number":case,"case_title":title,
             "planned_twd":p,"listed_award_twd":a,"difference_twd":d,"listed_award_over_planned":str(f),
-            "provenance":{"planned":{"document_id":left[0],"raw_sha256":tender_sha,"section_id":ts,"locator":tl},
-                          "listed_award":{"document_id":right[0],"raw_sha256":award_sha,"section_id":ws,"locator":wl}},
+            "provenance":{"planned":{"document_id":left[0],"raw_sha256":tender_sha,"section_id":ts,"locator":tl,
+                                     "original_json_location":trow["source_locator"]},
+                          "listed_award":{"document_id":right[0],"raw_sha256":award_sha,"section_id":ws,"locator":wl,
+                                           "original_json_location":wrow["source_locator"]}},
             "scope":SCOPE,"publication_date_verified":False}
 
 
