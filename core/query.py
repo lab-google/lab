@@ -33,6 +33,11 @@ def main():
     g=sub.add_parser("gaps");g.add_argument("--limit",type=int,default=30)
     ge=sub.add_parser("gap-evidence");ge.add_argument("gap_id");ge.add_argument("--limit",type=int,default=20);ge.add_argument("--include-historical",action="store_true")
     lh=sub.add_parser("law-history");lh.add_argument("law_id");lh.add_argument("--known-at",help="ISO 8601 system cutoff with UTC offset, not legal effective date");lh.add_argument("--article",help="exact article label as it appears in the archived source")
+    law_archive=sub.add_parser("law-article-in-archive")
+    for name in ("snapshot","pcode","article"):law_archive.add_argument("--"+name,required=True)
+    law_archive.add_argument("--kind",required=True,choices=("law","order"))
+    law_archive.add_argument("--raw-dir",default="out/raw",help="Retained pipeline files named SHA256.gz")
+    law_archive.add_argument("--known-at",help="System cutoff with explicit UTC offset, not legal effective date")
     dl=sub.add_parser("decisions");dl.add_argument("--run");dl.add_argument("--domain");dl.add_argument("--limit",type=int,default=50);dl.add_argument("--offset",type=int,default=0)
     dd=sub.add_parser("decision");dd.add_argument("decision_id");dd.add_argument("--evidence-limit",type=int,default=20);dd.add_argument("--evidence-offset",type=int,default=0)
     inv=sub.add_parser("invoice-check");inv.add_argument("--period",required=True);inv.add_argument("--snapshot",help="Exact archived draw SHA-256 (never falls back)")
@@ -245,6 +250,11 @@ def main():
         if args.cmd in ("decisions","decision"):
             from core.decision_query import list_decisions,detail
             result=list_decisions(c,args.run,args.domain,args.limit,args.offset) if args.cmd=="decisions" else detail(c,args.decision_id,args.evidence_limit,args.evidence_offset)
+            print(json.dumps(result,ensure_ascii=False,indent=2));return
+        if args.cmd=="law-article-in-archive":
+            from core.law_archive_query import lookup
+            try:result=lookup(c,args.raw_dir,args.kind,args.snapshot,args.pcode,args.article,known_at=args.known_at)
+            except ValueError as exc:p.error(str(exc))
             print(json.dumps(result,ensure_ascii=False,indent=2));return
         if args.cmd=="law-history":
             from core.corpus_reconciliation import history

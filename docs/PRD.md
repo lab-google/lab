@@ -1096,3 +1096,8 @@ HTTP 回應開始後若傳輸提早中斷，不把局部位元組留給入庫，
 可用 `taifex-session-volume --snapshot SHA256 --date YYYY-MM-DD --contract 代號` 查指定官方期貨封存的一般／盤後交易量，各期別逐筆核對，不把跨月價差混到單一期別量。沒列的時段不假定是零，重複期別則不公布總量。
 
 TWSE 歷史股票稅額情境分開核對行情與上市公司名冊的官方來源及台北封存日：不使用封存日之後才標示的資料，亦不為遷就較舊名冊而回退交易日。兩端同日、同代號且原始封存完整時才可建模；這不證明當時可成交或適用該稅率。
+
+
+可用公開 P-code 從已保留的原始 ZIP 查一條確定版本的條文：
+`python -m core.query --db state/lab.sqlite law-article-in-archive --kind law --snapshot SHA256 --pcode A0030055 --article '第 2 條' --raw-dir out/raw`。
+先重讀同 SHA256 的流水線原始封存，再比對 SQLite 同版本整份條文、文章定位與對帳回執；版本不符就不顯示條文。指定 `--known-at` 時只從當時已擷取並對帳的版本讀取。這是指定系統版本，不是現行條文、生效日或案件適用判斷。
