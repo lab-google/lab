@@ -280,3 +280,43 @@ class ProcurementAwardTimelineTests(unittest.TestCase):
                 return {**outcome,"matched":False} if args[3].endswith("mixed_budget_and_award") else outcome
             bad=evaluate(c,"bad",rows,"2025-02-07",broken)
             self.assertIsNone(bad["publication_lag_distribution"])
+
+    def test_archived_monthly_summary_groups_publications_and_keeps_unique_evidence(self):
+        from core.procurement_history import lookup_mof_publication_summary
+        from unittest.mock import patch
+        text=RAW.decode("utf-8-sig").splitlines()
+        another="測試機關,A02,跨月標案,2025/01/20,2025/02/01,001,,500,"
+        # A01 exact duplicate is a single sequence. A03 conflicting known revisions
+        # must not be added; a different agency's plus a future row must not leak.
+        raw=("\n".join([*text,text[1],another,
+                       "測試機關,A03,衝突,2025/01/20,2025/02/01,001,,300,",
+                       "測試機關,A03,衝突,2025/01/20,2025/02/02,001,,310,",
+                       "其他機關,A04,其他,2025/01/21,2025/01/25,001,,700,",
+                       "測試機關,A05,未來,2025/02/02,2025/03/01,001,,900,"])+"\n").encode("utf-8-sig")
+        with connect(":memory:") as c:
+            source(c,KEY,URLS[KEY],"procurement")
+            r=index(c,KEY,raw,digest(raw))
+            def lookup(as_of="2025-02-02",agency="測試機關"):
+                return lookup_mof_publication_summary(c,r["raw_sha256"],agency,as_of)
+            before=c.total_changes
+            out=lookup()
+            self.assertEqual((out["status"],out["published_award_twd"],out["record_count"]),
+                             ("VERIFIED_ARCHIVED_PUBLICATION_SUMMARY",1700,2))
+            self.assertEqual([(m["month"],m["published_award_twd"],m["record_count"])
+                              for m in out["months"]],[("2025-01",1200,1),("2025-02",500,1)])
+            self.assertEqual([r["locator"] for r in out["months"][0]["records"][0]["rows"]],
+                             ["csv:lines:2-2","csv:lines:3-3"])
+            self.assertEqual(out["excluded"],{"ambiguous":2,"published_after_cutoff":1})
+            self.assertEqual(lookup("2025-01-08")["record_count"],0)
+            self.assertEqual(lookup(agency="測試")["status"],"AGENCY_NOT_IN_ARCHIVE")
+            self.assertEqual(c.total_changes,before)
+            from core.procurement_history import mof_publication_month_model
+            def failing_proof(entries,months,cutoff,count,total):
+                shifted=[{**months[0],"published_award_twd":months[0]["published_award_twd"]+1},*months[1:]]
+                return mof_publication_month_model(entries,shifted,cutoff,count,total)
+            with patch("core.procurement_history.mof_publication_month_model",side_effect=failing_proof):
+                self.assertEqual(lookup(),{"status":"UNVERIFIED_PUBLICATION_SUMMARY"})
+            c.execute("UPDATE documents SET fetched_at='2025-02-02T23:00:00+08:00' WHERE id=?",(out["provenance"]["document_id"],))
+            self.assertEqual(lookup("2025-02-03")["status"],"CUTOFF_AFTER_SNAPSHOT")
+            c.execute("UPDATE document_sections SET text='{}' WHERE document_id=?",(out["provenance"]["document_id"],))
+            self.assertEqual(lookup()["status"],"SNAPSHOT_UNAVAILABLE")

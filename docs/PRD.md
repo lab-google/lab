@@ -1101,3 +1101,6 @@ TWSE 歷史股票稅額情境分開核對行情與上市公司名冊的官方來
 可用公開 P-code 從已保留的原始 ZIP 查一條確定版本的條文：
 `python -m core.query --db state/lab.sqlite law-article-in-archive --kind law --snapshot SHA256 --pcode A0030055 --article '第 2 條' --raw-dir out/raw`。
 先重讀同 SHA256 的流水線原始封存，再比對 SQLite 同版本整份條文、文章定位與對帳回執；版本不符就不顯示條文。指定 `--known-at` 時只從當時已擷取並對帳的版本讀取。這是指定系統版本，不是現行條文、生效日或案件適用判斷。
+
+
+財政部封存公告月報：`python -m core.query --db state/lab.sqlite mof-award-publication-summary --snapshot SHA256 --agency 財政部 --as-of YYYY-MM-DD`。以**實際公告月份**歸集截至基準日已公告的決標金額，不把尚未公告的較早決標日期誤當作公開日期。同機關、同案號、同決標序號的相同版本只加計一次並保留所有原列；有衝突、已知晚於基準日、缺公告日或無可信金額則不列。Z3 核對月份與總筆數／總額。只代表所選封存最少可驗證的公告金額，不等於實際付款、預算節省或獲利。

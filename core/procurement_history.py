@@ -161,6 +161,26 @@ def verified_archive(c,key,doc,sha,count=None,*,current=False):
         raise ValueError("incomplete or altered procurement archive") from exc
 
 
+def verified_mof_snapshot(c,snapshot):
+    key="procurement_mof_award"
+    version=c.execute("""SELECT d.id,d.fetched_at FROM documents d
+        JOIN sources s ON s.id=d.source_id WHERE d.source_id=?
+        AND d.external_id='snapshot' AND d.raw_sha256=? AND s.url=?
+        AND CASE WHEN json_valid(d.metadata) THEN json_extract(d.metadata,'$.locator_version') END=?
+        AND CASE WHEN json_valid(d.metadata) THEN json_extract(d.metadata,'$.source_url') END=?
+        ORDER BY d.fetched_at DESC,d.id LIMIT 1""",(key,snapshot,URLS[key],archive_version(key),URLS[key])).fetchone()
+    if version is None:return None
+    doc,fetched_at=version
+    try:
+        archived=verified_archive(c,key,doc,snapshot)
+        fetched=datetime.fromisoformat(fetched_at)
+        if fetched.utcoffset() is None or any(sec!=digest([doc,loc]) for sec,loc,_,_ in archived):
+            raise ValueError("unverified archive time or location")
+    except (TypeError,ValueError,OverflowError):
+        return None
+    return doc,fetched,archived
+
+
 def lookup_mof_award(c,snapshot,agency,case,sequence,as_of):
     """Read a historical announcement without treating it as a completed payment."""
     import z3
@@ -173,18 +193,9 @@ def lookup_mof_award(c,snapshot,agency,case,sequence,as_of):
     identity=tuple(clean(x) for x in (agency,case,sequence))
     if any(not x or len(x)>160 for x in identity):raise ValueError("invalid procurement case identity")
     key="procurement_mof_award"
-    version=c.execute("""SELECT id,fetched_at FROM documents WHERE source_id=?
-        AND external_id='snapshot' AND raw_sha256=? AND json_valid(metadata)
-        AND CASE WHEN json_valid(metadata) THEN json_extract(metadata,'$.locator_version') END=?
-        ORDER BY fetched_at DESC,id LIMIT 1""",(key,snapshot,archive_version(key))).fetchone()
-    if version is None:return {"status":"SNAPSHOT_UNAVAILABLE"}
-    doc,fetched_at=version
-    try:
-        archived=verified_archive(c,key,doc,snapshot)
-        fetched=datetime.fromisoformat(fetched_at)
-        if fetched.utcoffset() is None:raise ValueError("unverified retrieval time")
-    except (TypeError,ValueError):
-        return {"status":"SNAPSHOT_UNAVAILABLE"}
+    source=verified_mof_snapshot(c,snapshot)
+    if source is None:return {"status":"SNAPSHOT_UNAVAILABLE"}
+    doc,fetched,archived=source
     if cutoff>fetched.astimezone(ZoneInfo("Asia/Taipei")).date():
         return {"status":"CUTOFF_AFTER_SNAPSHOT"}
     matches=[{**row,"evidence_id":sid} for sid,_,_,row in archived
@@ -208,6 +219,80 @@ def lookup_mof_award(c,snapshot,agency,case,sequence,as_of):
             "provenance":{"url":URLS[key],"raw_sha256":snapshot,"document_id":doc,
                           "rows":[{"section_id":sid,"locator":loc} for sid,loc,_,_ in archived if sid in refs]},
             "scope":"historical publication recorded by the official archive; not evidence of payment, profit or a current bid"}
+
+
+MOF_MONTH_SCOPE=("A sum of verified announcement amounts for unique case sequences within this archive, "
+                 "grouped by publication month. Not coverage of all procurement, cash disbursement, savings or profit.")
+
+
+def mof_publication_month_model(eligible,months,cutoff,record_count,amount_total):
+    """Model exact publication-month membership and the amounts, including true zero selection."""
+    import calendar
+    import z3
+    solver=z3.Solver();solver.set(timeout=5000)
+    dates=[z3.Int(f"publication_day_{i}") for i in range(len(eligible))]
+    amounts=[z3.Int(f"published_award_twd_{i}") for i in range(len(eligible))]
+    for d,a,r in zip(dates,amounts,eligible):
+        solver.add(d==r["notice"],a==r["award"])
+    def total(terms):return z3.Sum(terms) if terms else z3.IntVal(0)
+    bounds=[]
+    wrong=[total(amounts)!=amount_total,z3.IntVal(len(eligible))!=record_count]
+    for month in months:
+        start=date.fromisoformat(month["month"]+"-01")
+        end=start.replace(day=calendar.monthrange(start.year,start.month)[1])
+        bounds.append((start.toordinal(),end.toordinal()))
+        entries=[z3.And(d>=start.toordinal(),d<=end.toordinal()) for d in dates]
+        wrong.extend((total([z3.If(p,1,0) for p in entries])!=month["record_count"],
+                      total([z3.If(p,a,0) for p,a in zip(entries,amounts)])!=month["published_award_twd"]))
+    for d,a,r in zip(dates,amounts,eligible):
+        wrong.extend((d>cutoff.toordinal(),d<r["award_date"],a<=0,
+                      total([z3.If(z3.And(d>=lo,d<=hi),1,0) for lo,hi in bounds])!=1))
+    return solver,z3.Or(*wrong)
+
+
+def lookup_mof_publication_summary(c,snapshot,agency,as_of):
+    """Read a versioned, month-by-publication ledger from the exact MOF archive."""
+    import z3
+    from core.procurement_award_timeline import eligible_award_observations
+    if not isinstance(snapshot,str) or not re.fullmatch(r"[0-9a-f]{64}",snapshot):
+        raise ValueError("snapshot must be a SHA-256")
+    if not isinstance(as_of,str) or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}",as_of):
+        raise ValueError("as-of must be YYYY-MM-DD")
+    cutoff=date.fromisoformat(as_of)
+    agency=clean(agency) if isinstance(agency,str) else ""
+    if not agency or len(agency)>160:raise ValueError("exact agency name required")
+    source=verified_mof_snapshot(c,snapshot)
+    if source is None:return {"status":"SNAPSHOT_UNAVAILABLE"}
+    doc,fetched,archive=source
+    captured=fetched.astimezone(ZoneInfo("Asia/Taipei")).date()
+    if cutoff>captured:return {"status":"CUTOFF_AFTER_SNAPSHOT"}
+    scope_rows=[(sid,loc,row) for sid,loc,_,row in archive if row["agency"]==agency]
+    if not scope_rows:return {"status":"AGENCY_NOT_IN_ARCHIVE"}
+    if len(scope_rows)>500:return {"status":"RESEARCH_BOUND_EXCEEDED"}
+    source_rows={sid:(loc,row) for sid,loc,row in scope_rows}
+    eligible,excluded=eligible_award_observations([{**row,"evidence_id":sid} for sid,_,row in scope_rows],
+                                                   as_of,require_budget=False)
+    by_month=defaultdict(list)
+    for award in eligible:
+        _,row=source_rows[award["refs"][0]]
+        published=date.fromordinal(award["notice"]).isoformat()
+        refs=set(award["refs"])
+        by_month[published[:7]].append({"case":row["case"],"award_sequence":row["award_sequence"],
+              "award_date":date.fromordinal(award["award_date"]).isoformat(),"publication_date":published,
+              "published_award_twd":award["award"],"rows":[{"section_id":sid,"locator":loc}
+                                                for sid,(loc,_) in source_rows.items() if sid in refs]})
+    months=[{"month":month,"record_count":len(records),"published_award_twd":sum(r["published_award_twd"] for r in records),
+             "records":sorted(records,key=lambda r:(r["publication_date"],r["case"],r["award_sequence"]))}
+            for month,records in sorted(by_month.items())]
+    total=sum(r["published_award_twd"] for r in months)
+    solver,wrong=mof_publication_month_model(eligible,months,cutoff,len(eligible),total)
+    if solver.check()!=z3.sat or solver.check(wrong)!=z3.unsat:
+        return {"status":"UNVERIFIED_PUBLICATION_SUMMARY"}
+    return {"status":"VERIFIED_ARCHIVED_PUBLICATION_SUMMARY","agency":agency,"as_of":as_of,
+            "record_count":len(eligible),"published_award_twd":total,"months":months,"excluded":excluded,
+            "provenance":{"url":URLS["procurement_mof_award"],"raw_sha256":snapshot,
+                          "document_id":doc,"snapshot_capture_date_taipei":captured.isoformat()},
+            "scope":MOF_MONTH_SCOPE}
 
 
 def evaluate(c,run,report,latest,record,*,as_of=None):

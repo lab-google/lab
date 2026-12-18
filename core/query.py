@@ -55,6 +55,8 @@ def main():
     gzwin.add_argument("--agency",help="Exact issuing agency name, including co-issuers")
     award=sub.add_parser("mof-award-observation")
     for name in ("snapshot","agency","case","sequence","as-of"):award.add_argument("--"+name,required=True)
+    monthly=sub.add_parser("mof-award-publication-summary")
+    for name in ("snapshot","agency","as-of"):monthly.add_argument("--"+name,required=True)
     cbc=sub.add_parser("cbc-term-observation")
     for name in ("snapshot","date","bank","kind","mode"):cbc.add_argument("--"+name,required=True)
     cbc.add_argument("--term-field",required=True,type=int)
@@ -147,6 +149,11 @@ def main():
         if args.cmd=="mof-award-observation":
             from core.procurement_history import lookup_mof_award
             try:result=lookup_mof_award(c,args.snapshot,args.agency,args.case,args.sequence,args.as_of)
+            except ValueError as exc:p.error(str(exc))
+            print(json.dumps(result,ensure_ascii=False,indent=2));return
+        if args.cmd=="mof-award-publication-summary":
+            from core.procurement_history import lookup_mof_publication_summary
+            try:result=lookup_mof_publication_summary(c,args.snapshot,args.agency,args.as_of)
             except ValueError as exc:p.error(str(exc))
             print(json.dumps(result,ensure_ascii=False,indent=2));return
         if args.cmd=="cbc-term-observation":
