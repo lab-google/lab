@@ -53,6 +53,9 @@ def main():
     for name in ("snapshot","as-of","through"):gzwin.add_argument("--"+name,required=True)
     gzwin.add_argument("--from",dest="start",help="Inclusive first deadline day; defaults to --as-of")
     gzwin.add_argument("--agency",help="Exact issuing agency name, including co-issuers")
+    ndc=sub.add_parser("ndc-rule-coverage")
+    for name in ("part-1","part-2","as-of"):ndc.add_argument("--"+name,required=True)
+    ndc.add_argument("--rule-id")
     award=sub.add_parser("mof-award-observation")
     for name in ("snapshot","agency","case","sequence","as-of"):award.add_argument("--"+name,required=True)
     monthly=sub.add_parser("mof-award-publication-summary")
@@ -146,6 +149,11 @@ def main():
         if args.cmd=="gazette-deadline-window":
             from core.gazette_calendar import deadline_window
             try:result=deadline_window(c,args.snapshot,args.as_of,args.through,agency=args.agency,start=args.start)
+            except ValueError as exc:p.error(str(exc))
+            print(json.dumps(result,ensure_ascii=False,indent=2));return
+        if args.cmd=="ndc-rule-coverage":
+            from core.ndc_rules import lookup
+            try:result=lookup(c,args.part_1,args.part_2,args.as_of,args.rule_id)
             except ValueError as exc:p.error(str(exc))
             print(json.dumps(result,ensure_ascii=False,indent=2));return
         if args.cmd=="mof-award-observation":

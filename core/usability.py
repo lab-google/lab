@@ -455,6 +455,8 @@ def audit(c,run,report):
     try:gazette=gazette_calendar(c,run,report,record)
     except (ValueError,KeyError,TypeError) as e:gazette={"status":"FAILED","error":type(e).__name__}
     result["gazette_publication_calendar"]=gazette
+    from core.ndc_rules import evaluate as ndc_coverage
+    result["ndc_administrative_rule_coverage"]=ndc_coverage(c,run,report,record)
     from core.local_ordinance import evaluate as local_ordinance
     try:local=local_ordinance(c,run,report,record)
     except (ValueError,KeyError,TypeError) as e:local={"status":"FAILED","error":type(e).__name__}
