@@ -466,6 +466,8 @@ def main():
         report["dgbas_gdp_vintage_diagnostic"]=gdp_release_audit(c,run,report,RAW,record)
         from core.interbank_close_evidence import audit as interbank_close_audit
         report["cbc_interbank_close_reference"]=interbank_close_audit(c,run,report,RAW,record)
+        from core.procurement_period_clauses import audit as procurement_period_audit
+        report["procurement_period_clauses"]=procurement_period_audit(c,run,report,RAW,record)
     from core.action_store import run_planner
     from core.references import scan as scan_references
     with c:

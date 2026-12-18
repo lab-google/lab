@@ -90,6 +90,10 @@ def main():
     decision_links.add_argument("--as-of",required=True)
     decision_links.add_argument("--section",choices=("ruling","reasons"))
     decision_links.add_argument("--paragraph",type=int)
+    period=sub.add_parser("procurement-period-clauses")
+    for arg in ("law-snapshot","order-snapshot"):period.add_argument("--"+arg,required=True)
+    period.add_argument("--raw-dir",default="out/raw")
+    period.add_argument("--known-at",help="System cutoff with UTC offset, not a legal effective date")
     close=sub.add_parser("cbc-interbank-close-evidence")
     for name in ("daily-snapshot","research-snapshot","date"):close.add_argument("--"+name,required=True)
     close.add_argument("--annual-snapshot",help="Required for a 2025 query")
@@ -246,6 +250,11 @@ def main():
         if args.cmd=="constitutional-111-13":
             from core.constitutional_case import lookup
             try:result=lookup(c,args.snapshot,args.as_of,block=args.section,paragraph=args.paragraph)
+            except ValueError as exc:p.error(str(exc))
+            print(json.dumps(result,ensure_ascii=False,indent=2));return
+        if args.cmd=="procurement-period-clauses":
+            from core.procurement_period_clauses import lookup
+            try:result=lookup(c,args.raw_dir,args.law_snapshot,args.order_snapshot,known_at=args.known_at)
             except ValueError as exc:p.error(str(exc))
             print(json.dumps(result,ensure_ascii=False,indent=2));return
         if args.cmd=="cbc-interbank-close-evidence":

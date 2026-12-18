@@ -1,4 +1,4 @@
-"""Bind one public law code and article to exact official raw bytes and SQLite."""
+"""Bind exact article labels in one public law edition to official bytes and SQLite."""
 from datetime import datetime,timezone
 import gzip
 from pathlib import Path
@@ -30,14 +30,16 @@ def archive_article_model(eligible_positions,selected,fetched,observed,cutoff):
     return solver,z3.And(eligible,position==selected),z3.And(eligible,position!=selected)
 
 
-def lookup(c,raw_dir,kind,snapshot,pcode,article,*,known_at=None):
+def lookup_articles(c,raw_dir,kind,snapshot,pcode,articles,*,known_at=None):
     if kind not in CATALOGUES:raise ValueError("exact law or order corpus required")
     if not isinstance(snapshot,str) or not re.fullmatch(r"[0-9a-f]{64}",snapshot):
         raise ValueError("snapshot must be a lowercase SHA-256")
     if not isinstance(pcode,str) or not re.fullmatch(r"[A-Z][0-9]{7}",pcode):
         raise ValueError("exact MOJ P-code required")
-    if not isinstance(article,str) or not article or article!=article.strip() or len(article)>100:
-        raise ValueError("exact nonempty source article label required")
+    if (not isinstance(articles,(tuple,list)) or not 1<=len(articles)<=12
+            or any(not isinstance(a,str) or not a or a!=a.strip() or len(a)>100 for a in articles)
+            or len(set(articles))!=len(articles)):
+        raise ValueError("1–12 distinct exact source article labels required")
     cutoff=_instant(known_at) if known_at is not None else datetime.now(timezone.utc)
     try:
         with gzip.open(Path(raw_dir)/(snapshot+".gz"),"rb") as f:
@@ -67,10 +69,12 @@ def lookup(c,raw_dir,kind,snapshot,pcode,article,*,known_at=None):
                 source_articles.append((i,label,f"{i}:{label}",text))
     except (AttributeError,ValueError):
         return {"status":"UNVERIFIED_ARTICLE"}
-    eligible=[r for r in source_articles if r[1]==article]
-    if not eligible:return {"status":"ARTICLE_NOT_IN_ARCHIVE"}
-    if len(eligible)!=1:return {"status":"AMBIGUOUS_ARTICLE"}
-    target,_,locator,text=eligible[0]
+    selected=[]
+    for article in articles:
+        eligible=[r for r in source_articles if r[1]==article]
+        if not eligible:return {"status":"ARTICLE_NOT_IN_ARCHIVE"}
+        if len(eligible)!=1:return {"status":"AMBIGUOUS_ARTICLE"}
+        selected.append(eligible[0])
     law_id=digest([kind,law.get("LawPCode") or law.get("PCode") or official_url])
     tables={name for name, in c.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     if not {"corpus_observations","corpus_article_receipts"}<=tables:
@@ -102,12 +106,20 @@ def lookup(c,raw_dir,kind,snapshot,pcode,article,*,known_at=None):
             any(digest([doc,loc])!=sec for _,loc,_,sec in sqlite_articles) or
             _article_digest(doc,book,stored)!=article_digest):
         return {"status":"UNVERIFIED_ARTICLE"}
-    solver,claim,wrong=archive_article_model([r[0] for r in eligible],target,fetched,observed,cutoff)
-    if solver.check(claim)!=z3.sat or solver.check(wrong)!=z3.unsat:
-        return {"status":"UNVERIFIED_ARTICLE"}
-    return {"status":"VERIFIED_ARCHIVED_ARTICLE","pcode":pcode,"kind":kind,"name":law.get("LawName"),
+    verified=[]
+    for position,article,locator,text in selected:
+        solver,claim,wrong=archive_article_model([position],position,fetched,observed,cutoff)
+        if solver.check(claim)!=z3.sat or solver.check(wrong)!=z3.unsat:
+            return {"status":"UNVERIFIED_ARTICLE"}
+        verified.append({"status":"VERIFIED_ARCHIVED_ARTICLE","pcode":pcode,"kind":kind,"name":law.get("LawName"),
             "article":article,"text":text,"source_listing":listing,"document_id":doc,
             "document_sha256":book,"raw_sha256":snapshot,"published_source_url":official_url,
             "archive_source_url":CATALOGUES[kind],"locator":locator,"section_id":digest([doc,locator]),
             "fetched_at":fetched.isoformat(),"reconciled_at":observed.isoformat(),
-            "known_at":cutoff.isoformat(),"scope":ARTICLE_SCOPE}
+            "known_at":cutoff.isoformat(),"scope":ARTICLE_SCOPE})
+    return {"status":"VERIFIED_ARCHIVED_ARTICLES","articles":verified}
+
+
+def lookup(c,raw_dir,kind,snapshot,pcode,article,*,known_at=None):
+    result=lookup_articles(c,raw_dir,kind,snapshot,pcode,(article,),known_at=known_at)
+    return result["articles"][0] if result["status"]=="VERIFIED_ARCHIVED_ARTICLES" else result
