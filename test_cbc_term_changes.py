@@ -15,7 +15,7 @@ class CBCTermChanges(unittest.TestCase):
         self.assertEqual(len(out["changed_rows"]),1)
         self.assertEqual(out["changed_rows"][0]["older_locator"],"csv:lines:2-2:fixed")
         self.assertEqual(out["changed_rows"][0]["signed_percentage_point_change"],"1/5")
-        self.assertEqual((out["paired_rows"],out["older_only"],out["newer_only"],out["models_reloaded"]), (2,1,1,2))
+        self.assertEqual((out["paired_rows"],out["older_only"],out["newer_only"],out["models_reloaded"]), (2,1,1,3))
         self.assertEqual((out["older_date"],out["newer_date"]),("2026-12-15","2026-12-16"))
         with self.assertRaisesRegex(ValueError,"strictly ordered"):
             replay(b,a,digest(b),digest(a))
@@ -46,7 +46,7 @@ class CBCTermChanges(unittest.TestCase):
             self.assertEqual(out["older_sha256"],digest(initial))
             self.assertEqual(out["newer_sha256"],digest(current))
             self.assertEqual(out["directions"],{"increased":1,"decreased":0,"unchanged":0})
-            self.assertEqual(reload_solver_models(c,"daily")["reloaded"],2)
+            self.assertEqual(reload_solver_models(c,"daily")["reloaded"],3)
             self.assertEqual(compare_with_archive(c,"before",{key:receipt},record,as_of=date(2026,12,15))["status"],"NO_MODEL")
             c.execute("UPDATE document_sections SET locator='not-verified' WHERE document_id=?",(receipt["document_id"],))
             self.assertEqual(compare_with_archive(c,"tampered",{key:receipt},record,as_of=date(2026,12,16))["status"],"SOURCE_UNAVAILABLE")
@@ -80,3 +80,26 @@ class CBCTermChanges(unittest.TestCase):
             self.assertEqual(c.total_changes,before)
             c.execute("DELETE FROM document_sections WHERE document_id=? AND locator='csv:lines:2-2:fixed'",(new_receipt["document_id"],))
             self.assertEqual(got()["status"],"SNAPSHOT_UNAVAILABLE")
+
+
+    def test_rejected_batch_direction_proof_does_not_publish_directions_or_changes(self):
+        from datetime import date
+        from core.cbc_term_changes import compare_with_archive
+        from core.db import connect,source
+        from core.official_finance import URL
+        from core.pipeline import index
+        from core.usability import record
+        key="bank_deposit_cbc"
+        with connect(":memory:") as c:
+            source(c,key,URL,"fixture")
+            older=make([row(rate="01100")])
+            newer=make([row(quoted="1151216",rate="01300")])
+            index(c,key,older,digest(older))
+            receipt=index(c,key,newer,digest(newer))
+            def reject(*args):
+                result=record(*args)
+                if args[3].endswith("direction_totals"):
+                    return {**result,"matched":False}
+                return result
+            res=compare_with_archive(c,"reject",{key:receipt},reject,as_of=date(2026,12,16))
+            self.assertEqual((res["status"],res["directions"],res["changed_rows"]),("FAILED",{},[]))

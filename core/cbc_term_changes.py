@@ -36,8 +36,8 @@ def compare(c, run, older, newer, record):
         raise ValueError("CBC comparison requires two strictly ordered publication days")
     both=sorted(a.keys()&b.keys())
     entries=[(*a[k],*b[k]) for k in both]
-    changes=Counter("increased" if before<after else "decreased" if before>after else "unchanged"
-                    for before,_,after,_ in entries)
+    changes=Counter()
+    directions=("increased","decreased","unchanged")
     checks=[]
     for start in range(0,len(entries),128):
         batch=entries[start:start+128]
@@ -52,6 +52,20 @@ def compare(c, run, older, newer, record):
             solver.add(observed,delta==after-before,condition)
             checks.append(record(c,run,"cbc_term_changes",f"{then}:{now}:{start}:{name}",solver,want,refs,
                 "Same dated published term band across CBC snapshots; differences are not realized interest."))
+        # Bind a separate solver value on both dates for every physical
+        # pair before proving the direction totals used by the report.
+        pairs=[z3.Reals(f"older_{n} newer_{n}") for n in range(len(batch))]
+        source=[value==q(rate) for (a,b),(x,_,y,_) in zip(pairs,batch) for value,rate in ((a,x),(b,y))]
+        totals=[sum(test(x,y) for x,_,y,_ in batch) for test in
+                (lambda x,y:x<y, lambda x,y:x>y, lambda x,y:x==y)]
+        changes.update(dict(zip(directions,totals)))
+        indicators=[[z3.If(cond,1,0) for cond in seq] for seq in
+                    ([x<y for x,y in pairs],[x>y for x,y in pairs],[x==y for x,y in pairs])]
+        solver=z3.Solver()
+        solver.set(timeout=10000)
+        solver.add(*source,z3.Or(*[z3.Sum(group)!=count for group,count in zip(indicators,totals)]))
+        checks.append(record(c,run,"cbc_term_changes",f"{then}:{now}:{start}:direction_totals",solver,"UNSAT",refs,
+            "Direction counts, tied to both published snapshots; nominal rate observations only."))
     ok=bool(checks) and all(x["matched"] for x in checks)
     changed=[]
     if ok:
@@ -68,7 +82,7 @@ def compare(c, run, older, newer, record):
     return {"status":"DIAGNOSTIC_Z3" if ok else "FAILED" if checks else "NO_MODEL",
             "older_date":then,"newer_date":now,"paired_rows":len(both),
             "older_only":len(a.keys()-b.keys()),"newer_only":len(b.keys()-a.keys()),
-            "directions":{k:changes[k] for k in ("increased","decreased","unchanged")} if ok else {},
+            "directions":{k:changes[k] for k in directions} if ok else {},
             "changed_rows":changed[:100],"additional_changed_rows":max(0,len(changed)-100),
             "checks":checks,"scope":"historical published ordinary term-rate changes; no payout or recommendation"}
 
