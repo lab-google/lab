@@ -2,7 +2,7 @@
 from fractions import Fraction as F
 import z3
 from core.ir import q
-from core.planner import plan,replay,qualification,amount
+from core.planner import plan,replay,qualification,amount,trace_day
 
 def maximize_cents(actions,initial,cash,steps=6,horizon=30,facts=None,strict=True,timeout=8000,policies=(),policy_facts=None,**group_options):
     # At most steps actions. Ignoring all inputs yields a valid gross upper bound.
@@ -41,11 +41,15 @@ def repeat(actions,initial,cash,trace,facts,cycles,cycle_period,policies=(),poli
     state={k:F(v) for k,v in initial.items()};ledger={};gains=[]
     if not trace:return {"status":"NO_PLAN","completed":0}
     byid={a.id:a for a in actions}
-    if any(int(r["time"])<0 or int(r["time"])+byid[r["id"]].duration>cycle_period for r in trace):
+    try:
+        days = [trace_day(row) for row in trace]
+    except ValueError as exc:
+        return {"status":"INVALID_CYCLE_WINDOW","completed":0,"reason":str(exc)}
+    if any(day+byid[row["id"]].duration>cycle_period for row,day in zip(trace,days)):
         return {"status":"INVALID_CYCLE_WINDOW","completed":0,"reason":"trace settlement outside cycle window"}
     for i in range(cycles):
         offset=i*cycle_period
-        moved=[{**r,"time":r["time"]+offset} for r in trace]
+        moved=[{**row,"time":day+offset} for row,day in zip(trace,days)]
         try:
             # Do not reset lifetime limits or validity. Period buckets are absolute.
             new,ledger=replay(actions,state,moved,(i+1)*cycle_period,facts,True,ledger,policies,policy_facts)

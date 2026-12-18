@@ -115,6 +115,13 @@ def _limits(actions):
             limits[lim.id]=lim
     return limits
 
+def trace_day(row):
+    """Decode a solver/JSON witness day without rounding or coercion."""
+    value = row.get("time")
+    if type(value) is not int or value < 0:
+        raise ValueError("invalid trace day")
+    return value
+
 def replay(actions,initial,trace,horizon,facts,strict=True,prior=None,policies=(),policy_facts=None):
     """Independent event ledger (no solver constraints reused)."""
     byid={a.id:a for a in actions};limits=_limits(actions)
@@ -128,7 +135,7 @@ def replay(actions,initial,trace,horizon,facts,strict=True,prior=None,policies=(
             else:keep.append((due,outputs))
         pending[:]=keep
     for row in trace:
-        a=byid[row["id"]];t=int(row["time"]);x=F(row["qty"])
+        a=byid[row["id"]];t=trace_day(row);x=F(row["qty"])
         status=qualification(a,facts,policies,policy_facts)
         if status=="FALSE" or (strict and status!="TRUE"):raise ValueError("qualification")
         if not (last<=t<=horizon and a.opens<=t<=a.closes and t+a.duration<=horizon):raise ValueError("time")

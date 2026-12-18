@@ -246,6 +246,27 @@ class TemporalPlannerTests(unittest.TestCase):
         self.assertEqual(x["replay"],"MATCH")
         self.assertGreaterEqual(x["trace"][1]["time"],x["trace"][0]["time"]+2)
         self.assertEqual(plan(rules,{"cash":10},"cash",3,1)["status"],"UNSAT")
+    def test_saved_temporal_witness_rejects_coerced_days(self):
+        from core.planner import plan,replay
+        from core.verify import repeat
+        from core.opportunity_verifier import cash_metrics
+        rules=[self.action("a","cash","cash",2,duration=1)]
+        initial={"cash":F(2)}
+        valid=plan(rules,initial,"cash",1,2)
+        self.assertEqual(valid["status"],"SAT")
+        row=valid["trace"][0]
+        self.assertEqual(cash_metrics(rules,initial,[row],"cash",2)["last_cash_settlement"],row["time"]+1)
+        for bad_day in (0.5,-0.5,True,"0",None):
+            with self.subTest(bad_day=bad_day):
+                trace=[{**row,"time":bad_day}]
+                with self.assertRaisesRegex(ValueError,"trace day"):
+                    replay(rules,initial,trace,2,{})
+                with self.assertRaisesRegex(ValueError,"trace day"):
+                    cash_metrics(rules,initial,trace,"cash",2)
+                self.assertEqual(repeat(rules,initial,"cash",trace,{},2,2)["status"],"INVALID_CYCLE_WINDOW")
+        self.assertEqual(repeat(rules,initial,"cash",[row],{},2,2)["completed"],1)
+        with self.assertRaisesRegex(ValueError,"time"):
+            replay(rules,initial,[{**row,"time":2}],2,{})
     def test_guard_and_fixed_fee(self):
         from core.planner import plan,stress
         rules=[self.action("a","cash","asset",2,requires=("eligible",)),self.action("b","asset","cash",1)]

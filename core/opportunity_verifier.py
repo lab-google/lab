@@ -4,7 +4,7 @@ A verified opportunity is not an executed trade or a guarantee of future profit.
 from fractions import Fraction as F
 from collections import defaultdict
 from core.db import canonical,digest,now
-from core.planner import replay,input_keys,output_keys,amount,qualification
+from core.planner import replay,input_keys,output_keys,amount,qualification,trace_day
 from core.review import validate_stored_review,current_evidence
 
 DDL="""
@@ -22,7 +22,7 @@ def cash_metrics(actions,initial,trace,cash,horizon):
             else:keep.append((due,value))
         pending[:]=keep
     for row in trace:
-        a=byid[row["id"]];t=int(row["time"]);x=F(row["qty"])
+        a=byid[row["id"]];t=trace_day(row);x=F(row["qty"])
         settle(t)
         debit=amount(a,cash,x);credit=amount(a,cash,x,output=True)
         cash_now-=debit;minimum=min(minimum,cash_now)
@@ -39,7 +39,11 @@ def classify(c,actions,initial,cash,result,horizon,facts,policies,policy_facts,p
         return {"status":"NOT_A_WITNESS"}
     ids={row["id"] for row in result["trace"]};byid={a.id:a for a in actions}
     chosen=[byid[x] for x in sorted(ids)]
-    metrics=cash_metrics(actions,initial,result["trace"],cash,horizon)
+    try:
+        metrics=cash_metrics(actions,initial,result["trace"],cash,horizon)
+    except ValueError:
+        return {"status":"NOT_A_WITNESS","reason":"invalid cash-flow trace"}
+
     scope={"cash":cash,"trace":result["trace"],"metrics":metrics,"evidence":sorted({e for a in chosen for e in a.evidence}),
            "domains":sorted({a.domain for a in chosen}),"review_ids":{k:proofs[k] for k in ids if k in proofs}}
     reasons=[]
