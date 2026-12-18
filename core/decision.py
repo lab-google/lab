@@ -87,21 +87,49 @@ def compile_ir(ir):
     if not z3.is_arith(obj):raise ValueError("objective not numeric")
     return env,terms,obj
 
-def evidence_set(c,ids):
+def evidence_ids(ir):
+    return sorted({eid for row in ir["constraints"] for eid in row.get("evidence", [])}
+                  | set(ir.get("objective_evidence", [])))
+
+
+def evidence_set(c, ids):
+    """Bind immutable SQLite evidence and document identity, not mutable live status."""
+    rows = []
+    # Never return source excerpts or URLs in the cryptographic receipt.
     for eid in ids:
-        row=c.execute("""SELECT e.verified,d.sha256 FROM evidence e JOIN documents d ON d.id=e.document_id
+        row = c.execute("""SELECT e.id,e.verified,e.locator,e.excerpt,e.section_id,d.id,
+            d.source_id,d.external_id,d.sha256,d.raw_sha256,d.fetched_at,d.metadata,
+            ds.locator,ds.text
+            FROM evidence e JOIN documents d ON d.id=e.document_id
             LEFT JOIN document_sections ds ON ds.id=e.section_id AND ds.document_id=d.id
-            WHERE e.id=? AND (e.section_id IS NULL OR ds.id IS NOT NULL)""",(eid,)).fetchone()
-        if not row or row[0]!=1:raise ValueError("invalid evidence")
+            WHERE e.id=? AND (e.section_id IS NULL OR ds.id IS NOT NULL)""", (eid,)).fetchone()
+        if not row or row[1] != 1:
+            raise ValueError("invalid evidence")
+        rows.append(digest(row))
+    return {"schema": 1, "count": len(rows), "sha256": digest(rows)}
+
+
+def verify_evidence_binding(c, ir, ids):
+    if not ids:
+        raise ValueError("no evidence")
+    actual = evidence_set(c, ids)
+    if "evidence_binding" not in ir:
+        return "LEGACY_UNBOUND"
+    # Canonical equality rejects booleans substituted for numeric fields.
+    if canonical(ir["evidence_binding"]) != canonical(actual):
+        raise ValueError("decision evidence binding mismatch")
+    return "MATCH"
+
 
 def analyze(c,run,domain,key,ir):
     c.execute(DDL.split(";")[0]) # idempotent; avoids implicit transaction commit
     c.execute(DDL.split(";")[1])
     if ir.get("scope") not in ("HISTORICAL","CONDITIONAL","COST_REDUCTION","RANDOM_OBSERVATION"):raise ValueError("scope")
     if not isinstance(ir.get("missing"),list) or not ir["missing"]:raise ValueError("unverified model needs explicit missing fields")
-    ids=sorted({eid for row in ir["constraints"] for eid in row.get("evidence",[])}|set(ir.get("objective_evidence",[])))
+    ids=evidence_ids(ir)
     if not ids:raise ValueError("no evidence")
-    evidence_set(c,ids)
+    if "evidence_binding" in ir:raise ValueError("evidence binding is generated from source records")
+    ir={**ir,"evidence_binding":evidence_set(c,ids)}
     payload=canonical(ir);did=digest([run,domain,key,payload])
     c.execute("INSERT OR IGNORE INTO decision_ir VALUES(?,?,?,?,?,?)",(did,run,domain,payload,digest(ir),now()))
     # Re-load persisted data before compiling, checking the exact hash.
@@ -113,7 +141,7 @@ def analyze(c,run,domain,key,ir):
         s=z3.Solver();s.set(timeout=10000);s.add(*terms,predicate)
         r=s.check();status=str(r).upper()
         out={"domain":domain,"name":str(key)+":"+label,"status":status,"scope":ir["scope"],"evidence":ids,
-             "missing":ir["missing"],"decision_id":did,"executable_profit":False,"matched":status in ("SAT","UNSAT")}
+             "missing":ir["missing"],"decision_id":did,"ir_sha256":h,"executable_profit":False,"matched":status in ("SAT","UNSAT")}
         if r==z3.sat:
             m=s.model();values={}
             for name,v in env.items():

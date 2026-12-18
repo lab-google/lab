@@ -3,7 +3,7 @@ import json
 from fractions import Fraction as F
 import z3
 from core.db import digest
-from core.decision import compile_ir,evidence_set,parse
+from core.decision import compile_ir,evidence_ids,parse,verify_evidence_binding
 
 def replay_witness(ir,query,data):
     witness=data.get("witness")
@@ -32,6 +32,8 @@ def validate_receipt(ir,ids,did,run,domain,query,rid,rr,status,data,*,allow_unkn
         data.get("missing")!=ir["missing"] or data.get("evidence")!=ids or
         data.get("executable_profit") is not False):
         raise ValueError("result identity/evidence mismatch")
+    if ("evidence_binding" in ir or "ir_sha256" in data) and data.get("ir_sha256")!=digest(ir):
+        raise ValueError("result IR binding mismatch")
     if status=="UNKNOWN" and allow_unknown and data.get("matched") is False:
         pass
     elif status not in ("SAT","UNSAT") or data.get("matched") is not True:
@@ -47,9 +49,8 @@ def validate_receipt(ir,ids,did,run,domain,query,rid,rr,status,data,*,allow_unkn
 def verify_one(c,did,run,domain,payload,h):
     ir=json.loads(payload)
     if digest(ir)!=h or ir.get("schema") not in (1, 2):raise ValueError("decision hash/schema")
-    ids=sorted({x for row in ir["constraints"] for x in row.get("evidence",[])}|set(ir.get("objective_evidence",[])))
-    if not ids:raise ValueError("no evidence")
-    evidence_set(c,ids)
+    ids=evidence_ids(ir)
+    verify_evidence_binding(c,ir,ids)
     if domain == "bank_richart" and ir["schema"] == 2:
         from core.campaign_ir import verify_source
         verify_source(c, ir)
@@ -83,20 +84,23 @@ def audit(c,run):
     tables={r[0] for r in c.execute("SELECT name FROM sqlite_master WHERE type='table' AND name IN ('decision_ir','decision_results')")}
     if tables!={"decision_ir","decision_results"}:
         return {"status":"NO_MODEL","checked":0,"passed":0,"failed":0,"details":[]}
-    checked=passed=0;failures=[]
+    checked=passed=bound=legacy=0;failures=[]
     for did,domain,payload,h in c.execute("SELECT id,domain,payload,sha256 FROM decision_ir WHERE run_id=? ORDER BY id",(run,)):
         checked+=1
         try:
             verify_one(c,did,run,domain,payload,h);passed+=1
+            if "evidence_binding" in json.loads(payload):bound+=1
+            else:legacy+=1
         except (ValueError,KeyError,TypeError,AttributeError,ZeroDivisionError,z3.Z3Exception) as exc:
             # Only stable error categories, no raw source or private path in logs.
             failures.append({"decision_id":did,"domain":domain,"error":type(exc).__name__,
                 "reason":str(exc) if type(exc) is ValueError and str(exc) in (
                     "decision hash/schema","no evidence","invalid evidence","scope/missing","incomplete query pair",
-                    "result identity/evidence mismatch","unresolved query","empty stored model",
+                    "result identity/evidence mismatch","result IR binding mismatch","decision evidence binding mismatch","unresolved query","empty stored model",
                     "stored SMT equivalence not proved","recompiled status mismatch","witness variables",
                     "witness bool","witness numeric","witness integer","witness violates constraint",
                     "objective mismatch","objective sign mismatch","missing replay receipt","unexpected non-SAT witness") else "invalid_record"})
     return {"status":"PASS" if checked and not failures else ("FAILED" if failures else "NO_MODEL"),
         "checked":checked,"passed":passed,"failed":len(failures),"details":failures,
+        "sqlite_evidence_binding":{"matched":bound,"legacy_unbound":legacy},
         "scope":"persisted decision IR and exact witness verification; not complete economic/legal acceptance"}

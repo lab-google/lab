@@ -39,7 +39,7 @@ def main():
     law_archive.add_argument("--raw-dir",default="out/raw",help="Retained pipeline files named SHA256.gz")
     law_archive.add_argument("--known-at",help="System cutoff with explicit UTC offset, not legal effective date")
     dl=sub.add_parser("decisions");dl.add_argument("--run");dl.add_argument("--domain");dl.add_argument("--limit",type=int,default=50);dl.add_argument("--offset",type=int,default=0)
-    dd=sub.add_parser("decision");dd.add_argument("decision_id");dd.add_argument("--evidence-limit",type=int,default=20);dd.add_argument("--evidence-offset",type=int,default=0)
+    dd=sub.add_parser("decision");dd.add_argument("decision_id");dd.add_argument("--evidence-limit",type=int,default=20);dd.add_argument("--evidence-offset",type=int,default=0);dd.add_argument("--raw-dir",help="Require original archived gzip bytes for every cited document")
     inv=sub.add_parser("invoice-check");inv.add_argument("--period",required=True);inv.add_argument("--snapshot",help="Exact archived draw SHA-256 (never falls back)")
     invwin=sub.add_parser("invoice-archived-window")
     for name in ("snapshot","period","as-of"):invwin.add_argument("--"+name,required=True)
@@ -314,7 +314,9 @@ def main():
             print(json.dumps(gap_evidence(c,args.gap_id,args.limit,args.include_historical),ensure_ascii=False,indent=2));return
         if args.cmd in ("decisions","decision"):
             from core.decision_query import list_decisions,detail
-            result=list_decisions(c,args.run,args.domain,args.limit,args.offset) if args.cmd=="decisions" else detail(c,args.decision_id,args.evidence_limit,args.evidence_offset)
+            try:
+                result=list_decisions(c,args.run,args.domain,args.limit,args.offset) if args.cmd=="decisions" else detail(c,args.decision_id,args.evidence_limit,args.evidence_offset,raw_dir=args.raw_dir)
+            except (ValueError,KeyError,TypeError,AttributeError):p.error("stored decision, model or evidence integrity could not be verified")
             print(json.dumps(result,ensure_ascii=False,indent=2));return
         if args.cmd=="law-article-in-archive":
             from core.law_archive_query import lookup

@@ -1132,3 +1132,7 @@ TWSE 歷史股票稅額情境分開核對行情與上市公司名冊的官方來
 ### 就業保險法第 18 條：已公布條文與未定生效狀態分開（#020）
 
 `python -m core.query --db state/lab.sqlite employment-amendment-evidence --published-snapshot <sha> --predecessor-snapshot <sha> --bureau-snapshot <sha> --order-snapshot <sha> --raw-dir out/raw` 核對總統府公報第 7896 號、法務部第 18 條的修正文與未定施行狀態、其連結的舊條和勞保局第 18 條。實際封存顯示：兩個修正前來源同載 50%；已公布修正文載 60%，但法務部對第 18 條明載施行日期由行政院另定，雙率列示而不把修正公布當作生效。每筆回到原始 SHA、SQLite 文件、段位與觀測時點；來源缺漏、變造或不一致時不出據。Z3 可回放此封存佐證的三個分支，不能據以斷定現行適用、個人資格、請領時點或金額；正式 #020 尚未完成。
+
+### 保存模型時鎖定實際引用的 SQLite 證據（#027）
+
+新的 Decision IR 都固化所用證據、段落內容雜湊、定位、文件版本、原始 SHA 與觀測時間；重載不只重算 SAT/UNSAT，也核對這些資料是否仍屬同一筆來源。舊決策明示 `LEGACY_UNBOUND`，不冒充已驗證。唯讀 `python -m core.query --db state/lab.sqlite decision <id> --raw-dir out/raw` 可逐一讀回該模型引用的原始 gzip 並驗位元組，包含未顯示在當頁的來源；缺原檔、位元組不符、證據被改皆不顯示已驗證結果。此方法不重做擷取、不更動資料庫、不判定現行政策或可執行收益，也不是 PRD 全來源驗收。

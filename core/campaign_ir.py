@@ -80,7 +80,9 @@ def verify_source(c, ir):
         raise ValueError("campaign evidence mismatch")
     terms = json.loads(row[2])
     extracted = parse_richart(row[3], date.fromisoformat(terms["start"]))
-    if canonical(extracted) != row[2] or canonical(build(extracted, ev)) != canonical(ir):
+    # The generic decision layer separately validates its persistence envelope.
+    semantic_ir = {k: v for k, v in ir.items() if k != "evidence_binding"}
+    if canonical(extracted) != row[2] or canonical(build(extracted, ev)) != canonical(semantic_ir):
         raise ValueError("campaign rule mismatch")
 
 
