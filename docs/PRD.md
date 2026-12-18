@@ -1192,3 +1192,7 @@ TWSE 歷史股票稅額情境分開核對行情與上市公司名冊的官方來
 ### 114 年行政機關辦公日曆檔名與內容核對（029／039，局部）
 
 `python -m core.query --db state/lab.sqlite dgpa-calendar-check --raw-dir out/raw --plain-snapshot SHA --update-named-snapshot SHA --press-snapshot SHA --date 2025-12-25 --known-at ISO8601含時區`。資料集 #14718 兩個官方檔逐日保留原始代碼、名稱與位置，只有新聞稿明列的五日用原文交叉核對，不因下載名稱包含「更新」自動採信。未入庫不可假稱當時知悉；不得外推其他年度、勞工排班或法定期限。
+
+### 中油自營站封存參考價格分流（019，局部）
+
+`python -m core.query --db state/lab.sqlite cpc-corroborated-retail-price --raw-dir out/raw --json-snapshot SHA --board-snapshot SHA --product-code "113F 1209500" --effective-date YYYY-MM-DD --known-at ISO8601含時區`。中油 6339 JSON 與官網牌價表，同品號、同生效日、同包裝、對象、地點、計價單位與稅欄才輸出數值。保留精確分數及兩原件列位置；排除漁船站／公秉、封存時未生效及只出現在單一格式者。兩資料源屬同一提供者；不代表成交、庫存、通路或最新價格。

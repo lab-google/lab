@@ -64,6 +64,8 @@ URLS={
  "commodity_page":"https://data.moa.gov.tw/open_search.aspx?id=037",
  "commodity_csv":"https://data.moa.gov.tw/Service/OpenData/FromM/FarmTransData.aspx?FOTT=CSV&IsTransData=1&UnitId=037",
 }
+from core.cpc_retail_prices import URLS as CPC_PRICE_URLS, DATA as CPC_PRICE_DATA, store as store_cpc_prices
+URLS.update(CPC_PRICE_URLS)
 from core.dgpa_calendar import URLS as DGPA_CALENDAR_URLS, PLAIN as DGPA_PLAIN, DATED as DGPA_DATED, store as store_dgpa_calendar
 URLS.update(DGPA_CALENDAR_URLS)
 from core.voucher_archive import URLS as VOUCHER_URLS, store as store_voucher
@@ -260,6 +262,7 @@ def index(c,key,raw,h):
     if key in LOCAL_ORDINANCE_URLS:return store_local_ordinance(c,key,raw,h)
     if key in VAT_THRESHOLD_URLS:return store_vat_threshold(c,key,raw,h)
     if key==GAZETTE_KEY:return store_gazette(c,raw,h)
+    if key in CPC_PRICE_URLS:return store_cpc_prices(c,key,raw,h)
     if key in DGPA_CALENDAR_URLS:return store_dgpa_calendar(c,key,raw,h)
     if key in VOUCHER_URLS:return store_voucher(c,key,raw,h)
     if key in OCCUPATIONAL_URLS:return store_occupational(c,key,raw,h)
@@ -446,7 +449,7 @@ def main():
             try:
                 raw,h=job.result()
                 with c:
-                    source(c,key,URLS[key],key,license="OGDL-1.0" if key in ("law","order","government","bank_deposit_cbc","procurement_sme",SME_AWARD_KEY,AGRI_TRACE_KEY,GAZETTE_KEY,DELIST_KEY,DGPA_PLAIN,DGPA_DATED,OCCUPATIONAL_JSON,OCCUPATIONAL_CSV,*NDC_RULE_URLS) else None)
+                    source(c,key,URLS[key],key,license="OGDL-1.0" if key in ("law","order","government","bank_deposit_cbc","procurement_sme",SME_AWARD_KEY,AGRI_TRACE_KEY,GAZETTE_KEY,DELIST_KEY,CPC_PRICE_DATA,DGPA_PLAIN,DGPA_DATED,OCCUPATIONAL_JSON,OCCUPATIONAL_CSV,*NDC_RULE_URLS) else None)
                     result=laws(c,key,raw,h) if key in ("law","order") else index(c,key,raw,h)
                     task(c,run,key,result["status"],result)
                 report[key]=result
@@ -478,6 +481,8 @@ def main():
         report["fsc_remittance_diagnostic"]=remittance_audit(c,run,report,RAW,record)
         from core.lottery_pool import audit as lottery_pool_audit
         report["lottery_pool_diagnostic"]=lottery_pool_audit(c,run,report.get("lottery",{}),RAW,record)
+        from core.cpc_retail_prices import audit as cpc_prices_audit
+        report["cpc_archived_retail_prices"]=cpc_prices_audit(c,run,report,RAW,record)
         from core.dgpa_calendar import audit as dgpa_calendar_audit
         report["dgpa_calendar_diagnostic"]=dgpa_calendar_audit(c,run,report,RAW,record)
         from core.voucher_archive import audit as voucher_audit

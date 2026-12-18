@@ -122,6 +122,10 @@ def main():
     for name in ("snapshot","game","issue","known-at"):
         lottery_pool.add_argument("--"+name,required=True)
     lottery_pool.add_argument("--raw-dir",default="out/raw")
+    cpc=sub.add_parser("cpc-corroborated-retail-price")
+    for name in ("json-snapshot","board-snapshot","product-code","effective-date","known-at"):
+        cpc.add_argument("--"+name,required=True)
+    cpc.add_argument("--raw-dir",default="out/raw")
     office=sub.add_parser("dgpa-calendar-check")
     for name in ("plain-snapshot","update-named-snapshot","press-snapshot","date","known-at"):
         office.add_argument("--"+name,required=True)
@@ -330,6 +334,11 @@ def main():
         if args.cmd=="lottery-pool-reconciliation":
             from core.lottery_pool import lookup
             try:result=lookup(c,args.raw_dir,args.snapshot,args.game,args.issue,args.known_at)
+            except ValueError as exc:p.error(str(exc))
+            print(json.dumps(result,ensure_ascii=False,indent=2));return
+        if args.cmd=="cpc-corroborated-retail-price":
+            from core.cpc_retail_prices import lookup
+            try:result=lookup(c,args.raw_dir,(args.json_snapshot,args.board_snapshot),args.product_code,args.effective_date,args.known_at)
             except ValueError as exc:p.error(str(exc))
             print(json.dumps(result,ensure_ascii=False,indent=2));return
         if args.cmd=="dgpa-calendar-check":
