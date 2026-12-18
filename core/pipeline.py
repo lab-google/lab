@@ -17,6 +17,7 @@ from core.sme_award_pairs import KEY as SME_AWARD_KEY,URL as SME_AWARD_URL,store
 from core.local_ordinance import (URLS as LOCAL_ORDINANCE_URLS,GAZ as LOCAL_GAZETTE_KEY,
                                   cached_issue,store as store_local_ordinance)
 from core.vat_threshold import URLS as VAT_THRESHOLD_URLS,store as store_vat_threshold
+from core.catalog_versions import CatalogRejected,read_csv as catalog_csv,update as catalog_update
 from core.catalog_delistings import KEY as DELIST_KEY,URL as DELIST_URL,store as store_delistings
 from core.constitutional_case import KEY as CONSTITUTIONAL_CASE_KEY,URL as CONSTITUTIONAL_CASE_URL,store as store_constitutional_case
 from core.kaohsiung_net_zero import URLS as KAOHSIUNG_NET_ZERO_URLS,store as store_kaohsiung_net_zero
@@ -132,6 +133,9 @@ def failure_info(exc):
     if transport:out["transport_reason"]=transport
     response=getattr(exc,"response",None)
     if response is not None:out["http_status"]=response.status_code
+    if isinstance(exc,CatalogRejected):
+        out["parser_reason"]=str(exc)
+        if exc.coverage is not None:out["catalog_coverage"]=exc.coverage
     if isinstance(exc,ValueError):
         # Only parser errors with an explicitly known public-facing message.
         if str(exc) in {"no quote date","no deposit rows","conflicting rates","invalid rate","unknown observation schema","insufficient text","unknown law schema","official law snapshot coverage dropped sharply","official law article coverage dropped sharply","invalid article list","invalid law abandonment note","unexpected archive","invalid gazette XML","unknown gazette schema","unknown local ordinance inventory","unknown Taoyuan gazette PDF","historical gazette checksum mismatch","unverified VAT order"}:
@@ -214,9 +218,7 @@ def index(c,key,raw,h):
     if key in DRAW_URLS:return store_invoice_draw(c,raw,h,key)
     if key==CLOUD_MILLION_KEY:return store_cloud_million(c,raw,h,fetch)
     if key=="government":
-        rows=list(csv.DictReader(io.StringIO(raw.decode("utf-8-sig"))))
-        if not rows or not any("http" in str(v) for v in rows[0].values()):raise ValueError("unknown catalog")
-        from core.catalog_versions import update as catalog_update
+        rows=catalog_csv(raw,h)
         version_report=catalog_update(c,rows,h)
         doc,new=document(c,key,"catalog",h,h,{"rows":len(rows),"source_url":URLS[key]})
         if new:section(c,doc,"catalog_summary",canonical({"rows":len(rows),"datasets":version_report["datasets"]}))

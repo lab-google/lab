@@ -55,7 +55,7 @@ def summarize(report):
         "integrity": report.get("integrity"),
         "confirmed_profit_count": report.get("confirmed_profit_count"),
         "source_status": {k: v.get("status") for k, v in sources.items() if isinstance(v, dict) and "status" in v},
-        "failed_source_diagnostics": {k:{field:v[field] for field in ("error","http_status","parser_reason","transport_reason") if field in v}
+        "failed_source_diagnostics": {k:{field:v[field] for field in ("error","http_status","parser_reason","transport_reason","catalog_coverage") if field in v}
             for k,v in sources.items() if isinstance(v,dict) and v.get("status")=="FAILED"},
         "reload": {k: v for k, v in sources.get("stored_models_reload", {}).items() if k != "details"},
         "decision_replay": {k:v for k,v in sources.get("decision_replay",{}).items() if k!="details"},
