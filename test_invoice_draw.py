@@ -36,6 +36,29 @@ class InvoiceDrawTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             parse(fixture().replace(b"00000 001",b"00000"))
 
+    def test_incomplete_duplicate_is_not_silently_discarded(self):
+        import re
+        left, right = fixture().split(b"</table>", 1)
+        damaged = re.sub(r"<tr><td>六獎</td>.*?</tr>".encode(), b"", right, count=1)
+        damaged = damaged.replace(b"12345678", b"12345679")
+        raw = left + b"</table>" + damaged
+        with tempfile.TemporaryDirectory() as tmp, connect(Path(tmp)/"test.sqlite") as c:
+            source(c,KEY,URL,KEY)
+            with self.assertRaisesRegex(ValueError,"incomplete invoice draw"):
+                store(c,raw,digest(raw))
+            self.assertEqual(c.execute("SELECT COUNT(*) FROM documents").fetchone()[0],0)
+
+    def test_conflicting_redemption_windows_in_one_table_are_rejected(self):
+        raw = fixture()
+        notice = "<tr><td>領獎期間自115年12月06日起至116年03月06日止</td></tr>".encode()
+        raw = raw.replace(b"</table>", notice+b"</table>", 1)
+        with self.assertRaisesRegex(ValueError,"conflicting invoice redemption dates"):
+            parse(raw)
+
+    def test_unrelated_table_does_not_block_complete_draw(self):
+        raw = fixture().replace(b"</html>", b"<table><tr><td>Intro</td></tr></table></html>")
+        self.assertEqual(parse(raw)["period"],"2026-09/10")
+
     def test_read_only_ordinary_number_check_matches_highest_tier_and_preserves_zeroes(self):
         from core.invoice_draw import check_number
         raw=fixture()

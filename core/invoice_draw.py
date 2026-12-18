@@ -29,9 +29,10 @@ def parse(raw, source_url=URL):
         rows={}
         for ri,tr in enumerate(table.find_all("tr")):
             cells=tr.find_all(["td","th"],recursive=False)
-            if len(cells)<2:continue
+            if not cells:continue
             label=compact(cells[0].get_text())
             if label not in TIERS:continue
+            if len(cells)<2:raise ValueError("incomplete invoice draw row")
             if label in rows:raise ValueError("duplicate invoice tier")
             text=cells[1].get_text(" ",strip=True)
             normalized=compact(text)
@@ -47,11 +48,16 @@ def parse(raw, source_url=URL):
                 numbers=[prefix[i:i+8] for i in range(0,expected,8)]
             rows[label]={"tier":label,"amount_twd":value,"suffix_digits":DIGITS[TIERS.index(label)],
                          "numbers":numbers,"text":text,"locator":f"table:{ti}:row:{ri}"}
-        if set(rows)!=set(TIERS):continue
+        if not rows:continue
+        if set(rows)!=set(TIERS):raise ValueError("incomplete invoice draw table")
         text=compact(table.get_text(" ",strip=True))
-        m=re.search(r"領獎期間自(\d{3})年(\d{1,2})月(\d{1,2})日起至(\d{3})年(\d{1,2})月(\d{1,2})日止",text)
-        if not m:raise ValueError("missing invoice redemption dates")
-        start,end=roc(*m.groups()[:3]),roc(*m.groups()[3:])
+        windows=re.findall(r"領獎期間自(\d{3})年(\d{1,2})月(\d{1,2})日起至(\d{3})年(\d{1,2})月(\d{1,2})日止",text)
+        if not windows:raise ValueError("missing invoice redemption dates")
+        if text.count("領獎期間自")!=len(windows):
+            raise ValueError("incomplete invoice redemption dates")
+        dates={(roc(*w[:3]),roc(*w[3:])) for w in windows}
+        if len(dates)!=1:raise ValueError("conflicting invoice redemption dates")
+        start,end=next(iter(dates))
         if not start<=end:raise ValueError("invalid invoice redemption dates")
         ordered=[rows[x] for x in TIERS]
         if any(a["amount_twd"]<=b["amount_twd"] for a,b in zip(ordered,ordered[1:])):
