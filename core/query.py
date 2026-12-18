@@ -46,6 +46,7 @@ def main():
     for name in ("snapshot","agency","as-of"):gzagency.add_argument("--"+name,required=True)
     gzwin=sub.add_parser("gazette-deadline-window")
     for name in ("snapshot","as-of","through"):gzwin.add_argument("--"+name,required=True)
+    gzwin.add_argument("--from",dest="start",help="Inclusive first deadline day; defaults to --as-of")
     gzwin.add_argument("--agency",help="Exact issuing agency name, including co-issuers")
     award=sub.add_parser("mof-award-observation")
     for name in ("snapshot","agency","case","sequence","as-of"):award.add_argument("--"+name,required=True)
@@ -131,7 +132,7 @@ def main():
             print(json.dumps(result,ensure_ascii=False,indent=2));return
         if args.cmd=="gazette-deadline-window":
             from core.gazette_calendar import deadline_window
-            try:result=deadline_window(c,args.snapshot,args.as_of,args.through,agency=args.agency)
+            try:result=deadline_window(c,args.snapshot,args.as_of,args.through,agency=args.agency,start=args.start)
             except ValueError as exc:p.error(str(exc))
             print(json.dumps(result,ensure_ascii=False,indent=2));return
         if args.cmd=="mof-award-observation":

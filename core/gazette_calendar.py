@@ -210,27 +210,39 @@ def issuing_agencies(row):
     return list(dict.fromkeys(x.strip() for x in re.split(r"[;；]",row["PubGovName"]) if x.strip()))
 
 
-def verify_deadline_selection(rows, notices, cutoff, end_day):
-    """Prove which notice IDs belong to the window, including true zero results."""
-    first,last=z3.Ints("deadline_window_as_of deadline_window_through")
+def deadline_selection_model(rows, notices, cutoff, start_day, end_day):
+    """Membership in a deadline window is distinct from publication by the cutoff."""
+    known_by,first,last=z3.Ints("deadline_window_as_of deadline_window_from deadline_window_through")
     solver=z3.Solver()
     solver.set(timeout=5000)
-    solver.add(first==cutoff.toordinal(),last==end_day.toordinal(),first<=last)
+    solver.add(known_by==cutoff.toordinal(),first==start_day.toordinal(),last==end_day.toordinal(),first<=last)
     selected=[entry["meta_id"] for entry in notices]
     ids=set(selected)
     candidates={meta for meta,*_ in rows}
     if len(ids)!=len(selected) or not ids<=candidates:
-        return False
-    mismatch=[z3.And(z3.BoolVal(belongs),published<=first,first<=end,end<=last)!=
+        return None
+    mismatch=[z3.And(z3.BoolVal(belongs),published<=known_by,first<=end,end<=last)!=
               z3.BoolVal(meta in ids) for meta,belongs,published,end in rows]
-    return solver.check()==z3.sat and solver.check(z3.Or(*mismatch))==z3.unsat
+    return solver,z3.Or(*mismatch)
 
 
-def deadline_window(c,snapshot,as_of,through,*,agency=None):
-    """Read the stated deadlines from one exact archive, inclusive of both dates."""
+def verify_deadline_selection(rows, notices, cutoff, end_day, *, start_day=None):
+    """Prove which notice IDs belong to the window, including true zero results."""
+    model=deadline_selection_model(rows,notices,cutoff,start_day or cutoff,end_day)
+    if model is None:return False
+    solver,mismatch=model
+    return solver.check()==z3.sat and solver.check(mismatch)==z3.unsat
+
+
+def deadline_window(c,snapshot,as_of,through,*,agency=None,start=None):
+    """Read stated deadlines in an inclusive date window, known by as_of."""
     agency=exact_agency_name(agency) if agency is not None else None
     cutoff,end_day=iso_day(as_of),iso_day(through)
-    if not 0<=(end_day-cutoff).days<=366:raise ValueError("deadline window must span 0 to 366 days")
+    start_day=cutoff if start is None else iso_day(start)
+    if not 0<=(end_day-start_day).days<=366:
+        raise ValueError("deadline window must span 0 to 366 days")
+    if max(abs((start_day-cutoff).days),abs((end_day-cutoff).days))>366:
+        raise ValueError("deadline bounds must be within 366 days of as-of")
     archive=exact_archive(c,snapshot)
     if archive is None:return {"status":"SNAPSHOT_UNAVAILABLE"}
     doc,items=archive
@@ -250,17 +262,18 @@ def deadline_window(c,snapshot,as_of,through,*,agency=None):
         if end is None:continue
         belongs=agency is None or agency in issuing_agencies(row)
         guarded.append((meta_id,belongs,published.toordinal(),end.toordinal()))
-        if not belongs or published>cutoff or not cutoff<=end<=end_day:continue
+        if not belongs or published>cutoff or not start_day<=end<=end_day:continue
         calendar=verify_calendar(published,end,cutoff)
         if calendar is None:
             return {"status":"UNVERIFIED_WINDOW","notices":[]}
         notices.append({"meta_id":meta_id,"title":row["Title"],**calendar,
                         "provenance":{"document_id":doc,"section_id":sec,"locator":loc,
                                       "url":URL,"raw_sha256":snapshot}})
-    if not verify_deadline_selection(guarded, notices, cutoff, end_day):
+    if not verify_deadline_selection(guarded,notices,cutoff,end_day,start_day=start_day):
         return {"status":"UNVERIFIED_WINDOW","notices":[]}
     notices.sort(key=lambda item:(item["listed_deadline"],int(item["meta_id"])))
     return {"status":"ARCHIVED_DEADLINE_WINDOW","raw_sha256":snapshot,"as_of_date":as_of,"through_date":through,
+            **({"from_date":str(start_day)} if start is not None else {}),
             **({"agency":agency} if agency is not None else {}),
             "archived_rows":len(items),"notices":notices,"excluded":dict(excluded),"scope":SCOPE}
 

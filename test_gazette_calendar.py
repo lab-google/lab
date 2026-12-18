@@ -278,3 +278,35 @@ class GazetteCalendarTest(unittest.TestCase):
               ("2",True,day("2026-12-16"),through.toordinal())]
         for invalid in ([],[{"meta_id":"2"}],[{"meta_id":"3"}],[{"meta_id":"1"}]*2):
             self.assertFalse(g.verify_deadline_selection(rows,invalid,as_of,through))
+
+
+    def test_retrospective_deadline_bounds_are_independent_from_publication_cutoff(self):
+        from datetime import date
+        a,b,c,d="中華民國115年12月10日","中華民國115年12月15日","中華民國115年12月16日","中華民國115年12月18日"
+        # A, B lie exactly on opposite boundaries; C's deadline is in the
+        # window but had not been published by the query cutoff.
+        root=E.fromstring(xml(("1",a,b,"5"),("2",a,d,"8"),("3",c,d,"2"),("4",a,c,"6"),("5",a,"","")))
+        for node,name in zip(root,("行政院；經濟部","經濟部","經濟部","經濟部產業發展署","經濟部")):
+            E.SubElement(node,"PubGovName").text=name
+        raw=E.tostring(root,encoding="utf-8");sha=digest(raw)
+        with connect(":memory:") as conn:
+            source(conn,g.KEY,g.URL,g.KEY)
+            index(conn,g.KEY,raw,sha)
+            def check(cutoff,first,last,agency="經濟部"):
+                return g.deadline_window(conn,sha,cutoff,last,agency=agency,start=first)
+            data=check("2026-12-15","2026-12-15","2026-12-18")
+            self.assertEqual([(x["meta_id"],x["as_of_relation"]) for x in data["notices"]],
+                             [("1","deadline_day"),("2","before_deadline_day")])
+            self.assertEqual([x["meta_id"] for x in check("2026-12-16","2026-12-15","2026-12-18")["notices"]],["1","2","3"])
+            data=check("2026-12-30","2026-12-15","2026-12-18")
+            self.assertEqual(data["from_date"],"2026-12-15")
+            self.assertEqual([(x["meta_id"],x["signed_calendar_days_until_deadline"]) for x in data["notices"]],
+                             [("1",-15),("2",-12),("3",-12)])
+            self.assertEqual(check("2026-12-30","2026-12-15","2026-12-18","經濟")["notices"],[])
+            for invalid in (("2026-12-19","2026-12-18"),("2025-12-28","2026-12-18"),("2026-12-15","2028-01-01")):
+                with self.assertRaises(ValueError):check("2026-12-30",*invalid)
+        d=lambda s: date.fromisoformat(s)
+        rows=[("1",True,d("2026-12-15").toordinal(),d("2026-12-18").toordinal()),
+              ("2",True,d("2026-12-16").toordinal(),d("2026-12-18").toordinal())]
+        self.assertTrue(g.verify_deadline_selection(rows,[{"meta_id":"1"}],d("2026-12-15"),d("2026-12-18"),start_day=d("2026-12-18")))
+        self.assertFalse(g.verify_deadline_selection(rows,[{"meta_id":"1"},{"meta_id":"2"}],d("2026-12-15"),d("2026-12-18"),start_day=d("2026-12-18")))
