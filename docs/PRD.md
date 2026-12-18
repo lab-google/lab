@@ -1200,3 +1200,7 @@ TWSE 歷史股票稅額情境分開核對行情與上市公司名冊的官方來
 ### 北水處 2016 分段用水費歷史重放（039／062，局部）
 
 `python -m core.query --db state/lab.sqlite taipei-water-historical-usage --raw-dir out/raw --old-snapshot SHA --new-snapshot SHA --day 2016-03-01 --m3 25 --known-at ISO8601含時區`。原件標題、表格、範例和四捨五入文字一併核對，舊／新版各保留五級區間；用全量單價扣累進差額與逐級加總互證，精確輸出捨入前後。只取改版相鄰兩月的正整數立方公尺情境，不代表帳單、其他收費、跨月／特殊用戶或現在水價。
+
+### 台電原件快照的分類與小計查核（023／039，局部）
+
+`python -m core.query --db state/lab.sqlite taipower-archived-net-category --raw-dir out/raw --snapshot SHA --source-at ISO8601含時區 --known-at ISO8601含時區 --category 儲能負載`。資料集 #8931 的來源時間按台灣時間表示，限指定快照；保留未知值、精確帶正負號的 kW 及來源列位置。小計和分項分開；有缺值則不標示小計已完全核對。只提供分類彙總、非即時資料、發電量度數、供應能力或設備運行情資判斷。

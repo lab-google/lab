@@ -122,6 +122,10 @@ def main():
     for name in ("snapshot","game","issue","known-at"):
         lottery_pool.add_argument("--"+name,required=True)
     lottery_pool.add_argument("--raw-dir",default="out/raw")
+    power=sub.add_parser("taipower-archived-net-category")
+    for name in ("snapshot","source-at","category","known-at"):
+        power.add_argument("--"+name,required=True)
+    power.add_argument("--raw-dir",default="out/raw")
     water=sub.add_parser("taipei-water-historical-usage")
     for name in ("old-snapshot","new-snapshot","day","known-at"):
         water.add_argument("--"+name,required=True)
@@ -339,6 +343,11 @@ def main():
         if args.cmd=="lottery-pool-reconciliation":
             from core.lottery_pool import lookup
             try:result=lookup(c,args.raw_dir,args.snapshot,args.game,args.issue,args.known_at)
+            except ValueError as exc:p.error(str(exc))
+            print(json.dumps(result,ensure_ascii=False,indent=2));return
+        if args.cmd=="taipower-archived-net-category":
+            from core.taipower_net_archive import lookup
+            try:result=lookup(c,args.raw_dir,args.snapshot,args.source_at,args.category,args.known_at)
             except ValueError as exc:p.error(str(exc))
             print(json.dumps(result,ensure_ascii=False,indent=2));return
         if args.cmd=="taipei-water-historical-usage":

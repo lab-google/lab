@@ -64,6 +64,8 @@ URLS={
  "commodity_page":"https://data.moa.gov.tw/open_search.aspx?id=037",
  "commodity_csv":"https://data.moa.gov.tw/Service/OpenData/FromM/FarmTransData.aspx?FOTT=CSV&IsTransData=1&UnitId=037",
 }
+from core.taipower_net_archive import SOURCE as TAIPOWER_KEY, URL as TAIPOWER_URL, store as store_taipower
+URLS[TAIPOWER_KEY]=TAIPOWER_URL
 from core.taipei_water_archive import URLS as TAIPEI_WATER_URLS, store as store_taipei_water
 URLS.update(TAIPEI_WATER_URLS)
 from core.cpc_retail_prices import URLS as CPC_PRICE_URLS, DATA as CPC_PRICE_DATA, store as store_cpc_prices
@@ -264,6 +266,7 @@ def index(c,key,raw,h):
     if key in LOCAL_ORDINANCE_URLS:return store_local_ordinance(c,key,raw,h)
     if key in VAT_THRESHOLD_URLS:return store_vat_threshold(c,key,raw,h)
     if key==GAZETTE_KEY:return store_gazette(c,raw,h)
+    if key==TAIPOWER_KEY:return store_taipower(c,raw,h)
     if key in TAIPEI_WATER_URLS:return store_taipei_water(c,key,raw,h)
     if key in CPC_PRICE_URLS:return store_cpc_prices(c,key,raw,h)
     if key in DGPA_CALENDAR_URLS:return store_dgpa_calendar(c,key,raw,h)
@@ -452,7 +455,7 @@ def main():
             try:
                 raw,h=job.result()
                 with c:
-                    source(c,key,URLS[key],key,license="OGDL-1.0" if key in ("law","order","government","bank_deposit_cbc","procurement_sme",SME_AWARD_KEY,AGRI_TRACE_KEY,GAZETTE_KEY,DELIST_KEY,CPC_PRICE_DATA,DGPA_PLAIN,DGPA_DATED,OCCUPATIONAL_JSON,OCCUPATIONAL_CSV,*NDC_RULE_URLS) else None)
+                    source(c,key,URLS[key],key,license="OGDL-1.0" if key in ("law","order","government","bank_deposit_cbc","procurement_sme",SME_AWARD_KEY,AGRI_TRACE_KEY,GAZETTE_KEY,DELIST_KEY,TAIPOWER_KEY,CPC_PRICE_DATA,DGPA_PLAIN,DGPA_DATED,OCCUPATIONAL_JSON,OCCUPATIONAL_CSV,*NDC_RULE_URLS) else None)
                     result=laws(c,key,raw,h) if key in ("law","order") else index(c,key,raw,h)
                     task(c,run,key,result["status"],result)
                 report[key]=result
@@ -484,6 +487,8 @@ def main():
         report["fsc_remittance_diagnostic"]=remittance_audit(c,run,report,RAW,record)
         from core.lottery_pool import audit as lottery_pool_audit
         report["lottery_pool_diagnostic"]=lottery_pool_audit(c,run,report.get("lottery",{}),RAW,record)
+        from core.taipower_net_archive import audit as taipower_audit
+        report["taipower_archived_category"]=taipower_audit(c,run,report.get(TAIPOWER_KEY,{}),RAW,record)
         from core.taipei_water_archive import audit as taipei_water_audit
         report["taipei_water_historical_usage"]=taipei_water_audit(c,run,report,RAW,record)
         from core.cpc_retail_prices import audit as cpc_prices_audit
