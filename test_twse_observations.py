@@ -215,3 +215,19 @@ class TWSERunReceiptTest(unittest.TestCase):
             self.assertEqual(t["rows"],1)
             self.assertEqual(t["rejections"]["quarantined_undated_instrument"],1)
             self.assertEqual(lookup_turnover(c,receipt["raw_sha256"],"2026-12-14","1101")["status"],"UNVERIFIABLE_OBSERVATION")
+
+    def test_later_replay_cannot_validate_trade_after_original_capture(self):
+        from core.twse_observations import evaluate_turnover,lookup_turnover
+        row=dict(ROW,TradeValue="10,001")
+        later=dict(row,Date="1151215",Code="1102")
+        with connect(":memory:") as c:
+            receipt=TWSEObservationTests().put(c,"stock",[row,later])
+            c.execute("UPDATE documents SET fetched_at=? WHERE id=?",("2026-12-14T15:59:59+00:00",receipt["document_id"]))
+            for fn in (evaluate,evaluate_turnover):
+                result=fn(c,fn.__name__,receipt,record,latest,as_of=date(2026,12,18))
+                self.assertEqual((result["status"],result["trading_date"],result["freshness"],result["effective_cutoff"]),
+                                 ("DIAGNOSTIC_Z3","2026-12-14","HISTORICAL","2026-12-14"))
+            self.assertEqual(lookup_turnover(c,receipt["raw_sha256"],"2026-12-15","1102")["status"],"NOT_FOUND")
+            self.assertEqual(lookup_turnover(c,receipt["raw_sha256"],"2026-12-14","1101")["status"],"OBSERVED")
+            c.execute("UPDATE documents SET fetched_at=? WHERE id=?",("2026-12-14T16:00:00+00:00",receipt["document_id"]))
+            self.assertEqual(lookup_turnover(c,receipt["raw_sha256"],"2026-12-15","1102")["status"],"OBSERVED")

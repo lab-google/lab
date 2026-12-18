@@ -132,14 +132,28 @@ def source_document(c, receipt, key="stock"):
 def current_day():
     return datetime.now(ZoneInfo("Asia/Taipei")).date()
 
+def snapshot_capture_date(c,doc):
+    row=c.execute("SELECT fetched_at FROM documents WHERE id=?",(doc,)).fetchone()
+    try:
+        captured=datetime.fromisoformat(row[0])
+        if captured.utcoffset() is not None:
+            return captured.astimezone(ZoneInfo("Asia/Taipei")).date()
+    except (TypeError,ValueError,OverflowError):
+        pass
+    return None
+
+
 def evaluate(c,run,source_report,record,latest,*,as_of=None):
     as_of=as_of or current_day()
     if source_report.get("status")!="OBSERVED":
         return {"status":"FAILED","missing":"TWSE daily trade snapshot"}
     doc=source_document(c,source_report)
     if doc is None:return {"status":"FAILED","missing":"complete TWSE snapshot matching the current source receipt"}
-    rows,rejections=read(c,doc,quote,quote_identity,as_of,code_only=quote_code)
-    day=latest_observed_trade_day(c,doc,as_of)
+    captured=snapshot_capture_date(c,doc)
+    if captured is None:return {"status":"FAILED","missing":"timezone-bound TWSE snapshot capture date","checks":[]}
+    cutoff=min(as_of,captured)
+    rows,rejections=read(c,doc,quote,quote_identity,cutoff,code_only=quote_code)
+    day=latest_observed_trade_day(c,doc,cutoff)
     batch_rows=[r for r in rows if r[0]["trading_date"]==day]
     if not batch_rows:return {"status":"FAILED","rejections":rejections,
        "latest_observed_trade_date":day.isoformat() if day else None,"checks":[],
@@ -166,6 +180,7 @@ def evaluate(c,run,source_report,record,latest,*,as_of=None):
     verified=all(x["matched"] for x in checks)
     return {"status":"DIAGNOSTIC_Z3" if verified else "FAILED",
        "price_movement":movement if verified else [],
+       "capture_date_taipei":str(captured),"effective_cutoff":str(cutoff),
        "trading_date":day.isoformat(),"freshness":"TODAY" if day==as_of else "HISTORICAL",
        "valid_rows":len(batch_rows),"other_date_rows_excluded":len(rows)-len(batch_rows),
        "rejected_rows":sum(rejections.values()),"rejections":rejections,"checks":checks,
@@ -184,8 +199,11 @@ def evaluate_turnover(c,run,source_report,record,latest,*,as_of=None):
     as_of=as_of or current_day()
     doc=source_document(c,source_report)
     if doc is None:return {"status":"SOURCE_UNAVAILABLE","checks":[]}
-    rows,rejected=read(c,doc,turnover_row,quote_identity,as_of,code_only=quote_code)
-    day=latest_observed_trade_day(c,doc,as_of)
+    captured=snapshot_capture_date(c,doc)
+    if captured is None:return {"status":"SOURCE_UNAVAILABLE","reason":"unverified_capture_date","checks":[]}
+    cutoff=min(as_of,captured)
+    rows,rejected=read(c,doc,turnover_row,quote_identity,cutoff,code_only=quote_code)
+    day=latest_observed_trade_day(c,doc,cutoff)
     same_day=[v for v in rows if v[0]["trading_date"]==day]
     if not same_day:return {"status":"INVENTORY_ONLY","rejections":rejected,"checks":[],
        "latest_observed_trade_date":day.isoformat() if day else None}
@@ -221,6 +239,7 @@ def evaluate_turnover(c,run,source_report,record,latest,*,as_of=None):
                 "Historical published amount per reported share, versus OHLC. No scope reconciliation or executable price"))
     verified=all(x["matched"] for x in checks)
     return {"status":"DIAGNOSTIC_Z3" if verified else "FAILED",
+            "capture_date_taipei":str(captured),"effective_cutoff":str(cutoff),
             "trading_date":day.isoformat(),"freshness":"TODAY" if day==as_of else "HISTORICAL",
             "rows":len(same_day),"range_relation":dict(classes) if verified else None,"out_of_range":outside if verified else [],
             "rejections":rejected,"checks":checks,
@@ -241,7 +260,7 @@ def lookup_turnover(c,raw_hash,trade_date,code):
     candidates=c.execute("""SELECT id,sha256,metadata FROM documents WHERE
                     source_id='stock' AND external_id='snapshot' AND raw_sha256=?
                     ORDER BY fetched_at DESC,id""",(raw_hash,)).fetchall()
-    verified={}
+    verified={};captures=[]
     for doc,version,meta in candidates:
         try:
             header=json.loads(meta)
@@ -249,8 +268,13 @@ def lookup_turnover(c,raw_hash,trade_date,code):
         except (ValueError,TypeError):
             continue
         receipt={"status":"OBSERVED","document_id":doc,"raw_sha256":raw_hash,"rows":header.get("rows")}
-        if source_document(c,receipt) is not None:verified.setdefault(version,doc)
+        if source_document(c,receipt) is not None:
+            captured=snapshot_capture_date(c,doc)
+            if captured is None:return {**base,"status":"SOURCE_UNAVAILABLE"}
+            captures.append(captured)
+            verified.setdefault(version,doc)
     if len(verified)!=1:return {**base,"status":"SOURCE_UNAVAILABLE"}
+    if day>min(captures):return {**base,"status":"NOT_FOUND"}
     doc=next(iter(verified.values()))
     found=[]
     for sec,loc,raw in c.execute("SELECT id,locator,text FROM document_sections WHERE document_id=?",(doc,)):
