@@ -1172,3 +1172,7 @@ TWSE 歷史股票稅額情境分開核對行情與上市公司名冊的官方來
 ### 農產同一市場、同一品項的溯源組成（#019、#039）
 
 `agri-trace-mix --snapshot SHA256 --date YYYY-MM-DD --crop 代號 --market 代號 --raw-dir out/raw` 依 [農糧署 H44 公開定義](https://data.gov.tw/dataset/126472) 分開有機（4）、產銷履歷（6、7）與其他（X），保留兩個履歷代號的原列。每組以總金額除以總公斤，不平均各列的單價；重量占比以封存本身有資料的全部重量為分母，沒有列出的類別明示未知而非零。重複或未知代號、量值無效、休市和交易互相矛盾時不組合；原文若明列當日該市場休市，清楚與未觀測到作物區分。Z3 核對分類覆蓋、金額與重量加總，`--raw-dir` 可重驗全份原始 JSON；加 `--verify-codebook` 另核對同目錄以 SHA 命名的 [H44 介接說明書 EIR769 v1.0](https://data.moa.gov.tw/open_detail.aspx?id=H44) 第 67 PDF 頁（印刷頁 64）與代碼表，不用另一版或猜分類。不是單件認證、即時價格或全市場覆蓋，正式驗收不加勾。
+
+### 電子支付匯兌子條款（013，局部）
+
+`python -m core.query --db state/lab.sqlite fsc-remittance-evidence --raw-dir out/raw --regulation-snapshot SHA256 --template-snapshot SHA256 --known-at ISO8601含時區`。金管會兩份文件必須都已入庫，原件、第三款位置和 SQLite 行一致，才分列各類帳戶的逐筆或月累計條件。第一類收款、付款不混加；第三類是同機構直系血親或監護人帳戶的收款，不延伸到其他關係或付款。檢核不含結匯、資金來源或個別業者契約，也不構成可匯款、現行適用或完整驗收。

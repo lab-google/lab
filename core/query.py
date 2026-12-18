@@ -114,6 +114,10 @@ def main():
     for name in ("regulation-snapshot","template-snapshot"):
         payment_limits.add_argument("--"+name,required=True)
     payment_limits.add_argument("--raw-dir",default="out/raw",help="Retained pipeline files named SHA256.gz")
+    remittance=sub.add_parser("fsc-remittance-evidence")
+    for name in ("regulation-snapshot","template-snapshot","known-at"):
+        remittance.add_argument("--"+name,required=True)
+    remittance.add_argument("--raw-dir",default="out/raw")
     employment=sub.add_parser("employment-amendment-evidence")
     for name in ("published-snapshot","predecessor-snapshot","bureau-snapshot","order-snapshot"):
         employment.add_argument("--"+name,required=True)
@@ -296,6 +300,11 @@ def main():
         if args.cmd=="fsc-payment-limit-evidence":
             from core.payment_limit_evidence import lookup
             try:result=lookup(c,args.raw_dir,args.regulation_snapshot,args.template_snapshot)
+            except ValueError as exc:p.error(str(exc))
+            print(json.dumps(result,ensure_ascii=False,indent=2));return
+        if args.cmd=="fsc-remittance-evidence":
+            from core.payment_remittance import lookup
+            try:result=lookup(c,args.raw_dir,args.regulation_snapshot,args.template_snapshot,args.known_at)
             except ValueError as exc:p.error(str(exc))
             print(json.dumps(result,ensure_ascii=False,indent=2));return
         if args.cmd=="employment-amendment-evidence":

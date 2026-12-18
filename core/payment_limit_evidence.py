@@ -50,7 +50,7 @@ def _bound(pattern,text):
     return values,m.group()
 
 
-def parse(key,raw):
+def source_tiers(key,raw):
     if key not in SPECS or len(raw)>MAX:
         raise ValueError("invalid FSC payment source")
     title,begin,end,locator=SPECS[key]
@@ -70,6 +70,18 @@ def parse(key,raw):
     for text in tiers:
         if re.findall(r"（([一二三])）",text)!=list("一二三") or not text.startswith("（一）"):
             raise ValueError("unexpected FSC tier clause ordering")
+    dates=[]
+    for tr in dom.select("table tr"):
+        parsed=re.fullmatch(r"(修正日期|公發布日)：民國([0-9]{2,3})年([0-9]{1,2})月([0-9]{1,2})日",
+                            _compact(tr.get_text(" ",strip=True)))
+        if parsed and parsed[1]==("修正日期" if key==RULE else "公發布日"):
+            dates.append(date(int(parsed[2])+1911,int(parsed[3]),int(parsed[4])).isoformat())
+    edition=_one(dates,"edition date")
+    return locator,edition,tiers
+
+
+def parse(key,raw):
+    locator,edition,tiers=source_tiers(key,raw)
     agency="電子支付機構" if key==RULE else "本公司"
     agreement=_one(re.findall(r"（一）每月累計代理收付實質交易款項之收款及付款金額，由"+agency+r"與使用者約定之。",tiers[0]),
                    "tier-one agreement scope")
@@ -81,13 +93,6 @@ def parse(key,raw):
          r"，且每年累計代理收付實質交易款項之付款金額，以"+NT+r"為限。",tiers[2])
     if not tier3[0]<tier3[1]<tier3[2]:
         raise ValueError("invalid FSC tier-three limit ordering")
-    dates=[]
-    for tr in dom.select("table tr"):
-        parsed=re.fullmatch(r"(修正日期|公發布日)：民國([0-9]{2,3})年([0-9]{1,2})月([0-9]{1,2})日",
-                            _compact(tr.get_text(" ",strip=True)))
-        if parsed and parsed[1]==("修正日期" if key==RULE else "公發布日"):
-            dates.append(date(int(parsed[2])+1911,int(parsed[3]),int(parsed[4])).isoformat())
-    edition=_one(dates,"edition date")
     fragments=[
         ("tier1:monthly-real-trade",{"published_fixed_twd":None,"requires_operator_contract":True},agreement),
         ("tier2:monthly-separate",{"monthly_receipts_twd":sector2[0],"monthly_payments_twd":sector2[0]},sector2_text),
@@ -118,7 +123,9 @@ def store(c,key,raw,sha):
     if new:
         for r in rows:
             section(c,doc,r["locator"],canonical(r))
-    return {"status":"OBSERVED","document_id":doc,"raw_sha256":sha,"rows":len(rows)}
+    from core.payment_remittance import store_if_supported
+    remit=store_if_supported(c,key,raw,sha)
+    return {"status":"OBSERVED","document_id":doc,"raw_sha256":sha,"rows":len(rows),"remittance":remit}
 
 
 def verified(c,raw_dir,key,sha):

@@ -462,6 +462,8 @@ def main():
         report["employment_amendment_diagnostic"]=employment_audit(c,run,report,RAW,record)
         from core.payment_limit_evidence import audit as payment_limit_audit
         report["fsc_payment_limit_diagnostic"]=payment_limit_audit(c,run,report,RAW,record)
+        from core.payment_remittance import audit as remittance_audit
+        report["fsc_remittance_diagnostic"]=remittance_audit(c,run,report,RAW,record)
         from core.gdp_release_vintages import audit as gdp_release_audit
         report["dgbas_gdp_vintage_diagnostic"]=gdp_release_audit(c,run,report,RAW,record)
         from core.interbank_close_evidence import audit as interbank_close_audit
