@@ -170,3 +170,28 @@ class TaifexCosts(unittest.TestCase):
             source(c,FEES,url,FEES,status="FAILED")
             self.assertEqual(report()["reason"],"snapshot_official_source_mismatch")
             self.assertEqual(read(),"VERIFIED_ARCHIVED_SCHEDULE_ROW")
+
+    def test_margin_date_cannot_be_later_than_taipei_capture(self):
+        import json
+        from core.pipeline import index
+        from core.taifex_public_costs import lookup_schedule
+        m={**MARGINS,"Date":"20261215"}
+        raw=json.dumps([m]).encode()
+        sha=digest(raw)
+        with connect(":memory:") as c:
+            source(c,MARGIN,URLS[MARGIN],MARGIN)
+            receipt=index(c,MARGIN,raw,sha)
+            doc=receipt["document_id"]
+            def test_capture(stamp):
+                c.execute("UPDATE documents SET fetched_at=? WHERE id=?",(stamp,doc))
+                checked=evaluate(c,"capture",{MARGIN:receipt},record,latest)["sources"][MARGIN]
+                looked=lookup_schedule(c,MARGIN,sha,m["Contract"],"2026-12-15")
+                return checked,looked
+            early,lookup=test_capture("2026-12-14T15:59:59+00:00")
+            self.assertEqual((early["status"],early["post_capture_rows"],early["normalized_rows"],lookup["status"]),
+                             ("FAILED",1,[],"NO_OBSERVATION"))
+            good,lookup=test_capture("2026-12-14T16:00:00+00:00")
+            self.assertEqual((good["status"],good["capture_date_taipei"],lookup["status"]),
+                             ("DIAGNOSTIC_Z3","2026-12-15","VERIFIED_ARCHIVED_SCHEDULE_ROW"))
+            invalid,lookup=test_capture("2026-12-15T00:00:00")
+            self.assertEqual((invalid["reason"],lookup["status"]),("unverified_capture_date","SNAPSHOT_UNAVAILABLE"))

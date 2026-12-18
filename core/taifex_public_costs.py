@@ -1,5 +1,6 @@
 """TAIFEX exchange schedules, separate from broker cost and customer collateral."""
-from datetime import date
+from datetime import date,datetime
+from zoneinfo import ZoneInfo
 from fractions import Fraction
 import json
 import re
@@ -110,6 +111,17 @@ def schedule_sections(c,doc,key,sha,count,*,historical=False):
     return list(zip(ordered,decoded)),None
 
 
+def capture_day(c,doc):
+    row=c.execute("SELECT fetched_at FROM documents WHERE id=?",(doc,)).fetchone()
+    try:
+        stamp=datetime.fromisoformat(row[0])
+        if stamp.utcoffset() is not None:
+            return stamp.astimezone(ZoneInfo("Asia/Taipei")).date().isoformat()
+    except (TypeError,ValueError,OverflowError):
+        pass
+    return None
+
+
 def lookup_schedule(c,key,snapshot,contract,report_date=None):
     """Read one exact published row, never a live quote or client cost."""
     if key not in FIELDS or not isinstance(snapshot,str) or not re.fullmatch(r"[0-9a-f]{64}",snapshot):
@@ -125,15 +137,21 @@ def lookup_schedule(c,key,snapshot,contract,report_date=None):
         date.fromisoformat(report_date)
     docs=c.execute("""SELECT id,sha256,metadata FROM documents WHERE source_id=?
         AND external_id='snapshot' AND raw_sha256=? ORDER BY fetched_at DESC,id""",(key,snapshot)).fetchall()
-    verified={}
+    verified={};captures=[]
     for doc,version,rawmeta in docs:
         try:
             meta=json.loads(rawmeta)
             if meta.get("source_url")!=URLS[key]:continue
             sections,_=schedule_sections(c,doc,key,snapshot,meta.get("rows"),historical=True)
-            if sections is not None:verified.setdefault(version,(doc,sections))
+            if sections is not None:
+                if key=="taifex_index_margin":
+                    day=capture_day(c,doc)
+                    if day is None:return {"status":"SNAPSHOT_UNAVAILABLE"}
+                    captures.append(day)
+                verified.setdefault(version,(doc,sections))
         except (ValueError,TypeError,AttributeError):continue
     if len(verified)!=1:return {"status":"SNAPSHOT_UNAVAILABLE"}
+    if captures and report_date>min(captures):return {"status":"NO_OBSERVATION"}
     doc,sections=next(iter(verified.values()))
     found=[]
     for (sec,loc,_),row in sections:
@@ -177,6 +195,14 @@ def evaluate(c,run,report,record,latest):
         if reason:
             output["reason"]=reason
             continue
+        capture=None
+        if key=="taifex_index_margin":
+            capture=capture_day(c,doc)
+            if capture is None:
+                output["reason"]="unverified_capture_date"
+                continue
+            output["capture_date_taipei"]=capture
+            output["post_capture_rows"]=0
         candidates={};ambiguous=set();checks=[]
         for (sec,loc,raw),decoded_row in entries:
             try:
@@ -184,6 +210,9 @@ def evaluate(c,run,report,record,latest):
                 if row is None:
                     output["blank_placeholders"]+=1;continue
                 label,day,category,vals=row;identity=(label,day)
+                if capture and day>capture:
+                    output["post_capture_rows"]+=1
+                    continue
                 if identity in candidates and candidates[identity][2]!=row:
                     ambiguous.add(identity)
                 candidates.setdefault(identity,(sec,loc,row,raw))
@@ -215,7 +244,7 @@ def evaluate(c,run,report,record,latest):
             checks+=group_checks
         output["ambiguous_identities"]=len(ambiguous)
         output["checks"]=len(checks)
-        output["status"]="DIAGNOSTIC_Z3" if checks and all(x["matched"] for x in checks) and not ambiguous and not output["malformed_rows"] else "FAILED"
+        output["status"]="DIAGNOSTIC_Z3" if checks and all(x["matched"] for x in checks) and not ambiguous and not output["malformed_rows"] and not output.get("post_capture_rows") else "FAILED"
         if output["status"]!="DIAGNOSTIC_Z3":
             output["normalized_rows"]=[]
             if key=="taifex_index_margin":output["option_risk_comparisons"]=[]
