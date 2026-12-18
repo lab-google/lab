@@ -1085,3 +1085,6 @@ HTTP 回應開始後若傳輸提早中斷，不把局部位元組留給入庫，
 
 
 使用 `agri-crop-markets --snapshot SHA256 --date YYYY-MM-DD --crop 作物代號` 盤點指定農產封存的各市場加權觀測。個別市場資料缺漏會明示、不補值；這不是完整市場涵蓋或即時可交易價格。
+
+
+可用 `taifex-session-volume --snapshot SHA256 --date YYYY-MM-DD --contract 代號` 查指定官方期貨封存的一般／盤後交易量，各期別逐筆核對，不把跨月價差混到單一期別量。沒列的時段不假定是零，重複期別則不公布總量。

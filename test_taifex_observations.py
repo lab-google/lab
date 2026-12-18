@@ -179,3 +179,23 @@ class TaifexObservations(unittest.TestCase):
                 self.assertEqual(r["status"],"FAILED")
                 self.assertEqual(r["sources"][key]["out_of_range_rows"],1)
                 self.assertFalse(r["checks"][0]["matched"])
+
+    def test_session_totals_do_not_include_spreads_or_invent_missing_session(self):
+        import json
+        from core.pipeline import index
+        from core.taifex_observations import archived_session_volume
+        key="futures_day"
+        def take(month,volume,session="一般"):
+            return observed_row(key,**{"ContractMonth(Week)":month,"Volume":volume,"TradingSession":session})
+        with connect(":memory:") as c:
+            source(c,key,URLS[key],key)
+            def put(rows):
+                raw=json.dumps(rows,ensure_ascii=False).encode()
+                return index(c,key,raw,digest(raw))["raw_sha256"]
+            first=put([take("202612","5"),take("202701","0"),take("202612/202701","19")])
+            dup=put([take("202612","1"),take("202612","2")])
+            observed=archived_session_volume(c,first,"2026-12-14","TX")
+            self.assertEqual(observed["sessions"]["一般"]["volume"],5)
+            self.assertEqual(observed["sessions"]["盤後"],{"status":"NOT_LISTED"})
+            self.assertEqual(observed["spread_rows_excluded"],{"一般":1})
+            self.assertEqual(archived_session_volume(c,dup,"2026-12-14","TX")["status"],"AMBIGUOUS_CONTRACT_MONTH")

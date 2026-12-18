@@ -56,7 +56,7 @@ def archive_payload(key,raw_sha,rows):
     return ["taifex_observation_rows_v2",key,raw_sha,rows]
 
 
-def observation_snapshot(c, key, receipt, latest, *, table_rows=False):
+def observation_snapshot(c, key, receipt, latest, *, table_rows=False, historical=False):
     """Reject a previous or incomplete observation snapshot before modeling it."""
     if receipt.get("status") != "OBSERVED":
         return None, [], "source_not_observed"
@@ -64,12 +64,11 @@ def observation_snapshot(c, key, receipt, latest, *, table_rows=False):
     sha=receipt.get("raw_sha256")
     doc=receipt.get("document_id")
     if (type(count) is not int or count<=0 or not isinstance(sha,str)
-            or not re.fullmatch(r"[0-9a-f]{64}",sha) or not doc or latest(c,key)!=doc):
+            or not re.fullmatch(r"[0-9a-f]{64}",sha) or not doc or (not historical and latest(c,key)!=doc)):
         return None, [], "snapshot_receipt_mismatch"
     external="index-futures-product-codes" if table_rows else "snapshot"
-    header=c.execute("""SELECT sha256 FROM documents WHERE id=? AND source_id=?
-                         AND raw_sha256=? AND external_id=? AND system_to IS NULL""",
-                     (doc,key,sha,external)).fetchone()
+    sql="SELECT sha256 FROM documents WHERE id=? AND source_id=? AND raw_sha256=? AND external_id=?"
+    header=c.execute(sql+("" if historical else " AND system_to IS NULL"),(doc,key,sha,external)).fetchone()
     if not header:return None, [], "snapshot_receipt_mismatch"
     rows=c.execute("SELECT id,locator,text FROM document_sections WHERE document_id=?",(doc,)).fetchall()
     locators={item[1] for item in rows}
@@ -91,6 +90,76 @@ def observation_snapshot(c, key, receipt, latest, *, table_rows=False):
     if digest(archive_payload(key,sha,parsed))!=header[0]:
         return None, [], "snapshot_content_mismatch"
     return doc, rows, None
+
+
+def archived_session_volume(c,snapshot,day,contract):
+    """Compare reported rows and volume by session for one futures contract family."""
+    from core.pipeline import URLS
+    key="futures_day"
+    if not isinstance(snapshot,str) or not re.fullmatch(r"[0-9a-f]{64}",snapshot):
+        raise ValueError("explicit futures snapshot SHA-256 expected")
+    if not isinstance(day,str) or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}",day):
+        raise ValueError("date must be YYYY-MM-DD")
+    selected_date=date.fromisoformat(day)
+    if not isinstance(contract,str) or not re.fullmatch(r"[A-Z0-9]{2,16}",contract):
+        raise ValueError("exact futures contract code expected")
+    candidates=c.execute("""SELECT id,sha256,metadata,fetched_at FROM documents WHERE source_id=?
+        AND external_id='snapshot' AND raw_sha256=? ORDER BY fetched_at DESC,id""",(key,snapshot))
+    verified={};captures=[]
+    for doc,version,rawmeta,stamp in candidates:
+        try:
+            meta=json.loads(rawmeta)
+            if meta.get("source_url")!=URLS[key] or not 1<=meta["rows"]<=20000:continue
+            hit,rows,_=observation_snapshot(c,key,{"status":"OBSERVED","rows":meta["rows"],
+                "document_id":doc,"raw_sha256":snapshot},None,historical=True)
+            if not hit:continue
+            captured=datetime.fromisoformat(stamp)
+            if captured.utcoffset() is None:raise ValueError("unverified capture time")
+            captures.append(captured.astimezone(ZoneInfo("Asia/Taipei")).date())
+            verified.setdefault(version,(doc,rows))
+        except (ValueError,TypeError,KeyError,AttributeError,OverflowError):
+            return {"status":"SNAPSHOT_UNAVAILABLE"}
+    if len(verified)!=1:return {"status":"SNAPSHOT_UNAVAILABLE"}
+    if selected_date>min(captures):return {"status":"NO_OBSERVATION"}
+    doc,rows=next(iter(verified.values()))
+    batches={s:[] for s in sorted(SESSIONS)}
+    keys=set();spreads=Counter()
+    month=r"[0-9]{4}(?:0[1-9]|1[0-2])(?:[WF][1-5])?"
+    for sec,loc,text in rows:
+        row=json.loads(text)
+        if row.get("Contract")!=contract:continue
+        try:observed,session,volume,_=parse(row,key)
+        except (KeyError,TypeError,ValueError):
+            if str(row.get("Date"))==day.replace("-",""):return {"status":"UNVERIFIABLE_SESSION"}
+            continue
+        if observed!=selected_date:continue
+        expiry=row["ContractMonth(Week)"].strip()
+        if re.fullmatch(month+"/"+month,expiry):
+            spreads[session]+=1
+            continue
+        if not re.fullmatch(month,expiry):return {"status":"UNVERIFIABLE_SESSION"}
+        if (session,expiry) in keys:return {"status":"AMBIGUOUS_CONTRACT_MONTH"}
+        keys.add((session,expiry))
+        batches[session].append((volume,sec,loc))
+    if not keys:return {"status":"NO_OBSERVATION"}
+    result={}
+    for session,entries in batches.items():
+        if not entries:
+            result[session]={"status":"NOT_LISTED"}
+            continue
+        total=sum(n for n,*_ in entries)
+        volumes=[z3.Int(f"source_volume_{i}") for i in range(len(entries))]
+        solver=z3.Solver()
+        solver.set(timeout=5000)
+        solver.add(*(v==n for v,(n,_,_) in zip(volumes,entries)))
+        claim=z3.Sum(volumes)==total
+        if solver.check(claim)!=z3.sat or solver.check(z3.Not(claim))!=z3.unsat:
+            return {"status":"UNVERIFIABLE_SESSION"}
+        result[session]={"status":"OBSERVED","contracts":len(entries),"volume":total,
+            "rows":[{"section_id":sec,"position":int(loc)} for _,sec,loc in entries]}
+    return {"status":"VERIFIED_ARCHIVED_SESSION_VOLUME","date":day,"contract":contract,"sessions":result,"spread_rows_excluded":dict(spreads),
+            "provenance":{"url":URLS[key],"raw_sha256":snapshot,"document_id":doc},
+            "scope":"Sum of archived published volume for listed outright contract-month rows, not an order book or a cross-contract economic total."}
 
 
 def evaluate(c, run, report, record, latest, *, as_of=None):

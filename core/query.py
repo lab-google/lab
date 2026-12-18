@@ -58,6 +58,8 @@ def main():
     sme=sub.add_parser("sme-notice-calendar")
     for name in ("snapshot","case","as-of"):sme.add_argument("--"+name,required=True)
     sme.add_argument("--roc-plan-year",required=True,type=int)
+    tvol=sub.add_parser("taifex-session-volume")
+    for name in ("snapshot","date","contract"):tvol.add_argument("--"+name,required=True)
     twse=sub.add_parser("twse-turnover-observation")
     for name in ("snapshot","date","code"):twse.add_argument("--"+name,required=True)
     taifex=sub.add_parser("taifex-schedule-observation")
@@ -143,6 +145,11 @@ def main():
         if args.cmd=="sme-notice-calendar":
             from core.official_procurement import lookup_notice
             try:result=lookup_notice(c,args.snapshot,args.case,args.roc_plan_year,args.as_of)
+            except ValueError as exc:p.error(str(exc))
+            print(json.dumps(result,ensure_ascii=False,indent=2));return
+        if args.cmd=="taifex-session-volume":
+            from core.taifex_observations import archived_session_volume
+            try:result=archived_session_volume(c,args.snapshot,args.date,args.contract)
             except ValueError as exc:p.error(str(exc))
             print(json.dumps(result,ensure_ascii=False,indent=2));return
         if args.cmd=="twse-turnover-observation":
