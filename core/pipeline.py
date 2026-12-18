@@ -28,6 +28,8 @@ from core.agri_trace import KEY as AGRI_TRACE_KEY,URL as AGRI_TRACE_URL,store as
 
 from core.employment_amendment import URLS as EMPLOYMENT_URLS,store as store_employment_amendment
 
+from core.payment_limit_evidence import URLS as PAYMENT_LIMIT_URLS,store as store_payment_limits
+
 OUT=Path("out")
 RAW=OUT/"raw"
 MAX=160_000_000
@@ -66,6 +68,7 @@ URLS[AGRI_TRACE_KEY]=AGRI_TRACE_URL
 URLS[GAZETTE_KEY]=GAZETTE_URL
 URLS.update(NDC_RULE_URLS)
 URLS.update(EMPLOYMENT_URLS)
+URLS.update(PAYMENT_LIMIT_URLS)
 URLS.update(TAIPEI_PARK_URLS)
 URLS.update(KAOHSIUNG_NET_ZERO_URLS)
 URLS[CONSTITUTIONAL_CASE_KEY]=CONSTITUTIONAL_CASE_URL
@@ -243,6 +246,7 @@ def index(c,key,raw,h):
     if key in VAT_THRESHOLD_URLS:return store_vat_threshold(c,key,raw,h)
     if key==GAZETTE_KEY:return store_gazette(c,raw,h)
     if key in EMPLOYMENT_URLS:return store_employment_amendment(c,key,raw,h)
+    if key in PAYMENT_LIMIT_URLS:return store_payment_limits(c,key,raw,h)
     if key in NDC_RULE_URLS:return store_ndc_rules(c,key,raw,h)
     if key in TAIPEI_PARK_URLS:return store_taipei_park(c,key,raw,h)
     if key in KAOHSIUNG_NET_ZERO_URLS:return store_kaohsiung_net_zero(c,key,raw,h)
@@ -448,6 +452,8 @@ def main():
         from core.employment_amendment import audit as employment_audit
         from core.usability import record
         report["employment_amendment_diagnostic"]=employment_audit(c,run,report,RAW,record)
+        from core.payment_limit_evidence import audit as payment_limit_audit
+        report["fsc_payment_limit_diagnostic"]=payment_limit_audit(c,run,report,RAW,record)
     from core.action_store import run_planner
     from core.references import scan as scan_references
     with c:

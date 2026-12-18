@@ -90,6 +90,10 @@ def main():
     decision_links.add_argument("--as-of",required=True)
     decision_links.add_argument("--section",choices=("ruling","reasons"))
     decision_links.add_argument("--paragraph",type=int)
+    payment_limits=sub.add_parser("fsc-payment-limit-evidence")
+    for name in ("regulation-snapshot","template-snapshot"):
+        payment_limits.add_argument("--"+name,required=True)
+    payment_limits.add_argument("--raw-dir",default="out/raw",help="Retained pipeline files named SHA256.gz")
     employment=sub.add_parser("employment-amendment-evidence")
     for name in ("published-snapshot","predecessor-snapshot","bureau-snapshot","order-snapshot"):
         employment.add_argument("--"+name,required=True)
@@ -234,6 +238,11 @@ def main():
         if args.cmd=="constitutional-111-13":
             from core.constitutional_case import lookup
             try:result=lookup(c,args.snapshot,args.as_of,block=args.section,paragraph=args.paragraph)
+            except ValueError as exc:p.error(str(exc))
+            print(json.dumps(result,ensure_ascii=False,indent=2));return
+        if args.cmd=="fsc-payment-limit-evidence":
+            from core.payment_limit_evidence import lookup
+            try:result=lookup(c,args.raw_dir,args.regulation_snapshot,args.template_snapshot)
             except ValueError as exc:p.error(str(exc))
             print(json.dumps(result,ensure_ascii=False,indent=2));return
         if args.cmd=="employment-amendment-evidence":
