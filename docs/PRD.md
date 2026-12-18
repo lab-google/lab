@@ -1180,3 +1180,7 @@ TWSE 歷史股票稅額情境分開核對行情與上市公司名冊的官方來
 ### 發行機構封存的獎池分欄核對（017，局部）
 
 `python -m core.query --db state/lab.sqlite lottery-pool-reconciliation --raw-dir out/raw --snapshot SHA256 --game 威力彩 --issue 115000101 --known-at ISO8601含時區`。限中信銀行公告中具有獎金與前期累積欄的威力彩和大樂透；每期保留原件雜湊及表列位置。總獎池不是當期應發獎金，更不是實際兌領。空的前期欄不補金額；表頭與逐列差額保持未歸因，亦不推論後期累計。不包含注價、規則完整驗收或任何選號、交易與預測。
+
+### 勞保局災保級距的封存版次（020／029，局部）
+
+`python -m core.query --db state/lab.sqlite occupational-wage-band --raw-dir out/raw --csv-snapshot SHA --json-snapshot SHA --notice-snapshot SHA --wage-twd 69801 --effective-on 2026-12-18 --known-at ISO8601含時區`。開放資料 #170557 的兩種格式須完全一致，另驗勞保局公告的下一版日期；首末列保留開放端點。資料未入庫時不得回溯聲稱當時已知，並拒絕把舊表用到 116 年。只證實表列正整元界線，不計個人保費、給付、資格或法規適用。

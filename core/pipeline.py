@@ -64,6 +64,10 @@ URLS={
  "commodity_page":"https://data.moa.gov.tw/open_search.aspx?id=037",
  "commodity_csv":"https://data.moa.gov.tw/Service/OpenData/FromM/FarmTransData.aspx?FOTT=CSV&IsTransData=1&UnitId=037",
 }
+from core.occupational_wage_bands import (
+    CSV as OCCUPATIONAL_CSV, JSON as OCCUPATIONAL_JSON, URLS as OCCUPATIONAL_URLS, store as store_occupational,
+)
+URLS.update(OCCUPATIONAL_URLS)
 from core.invoice_draw import DRAW_URLS,store as store_invoice_draw
 URLS.update(DRAW_URLS)
 from core.invoice_cloud import KEY as CLOUD_MILLION_KEY,URL as CLOUD_MILLION_URL,store as store_cloud_million
@@ -252,6 +256,7 @@ def index(c,key,raw,h):
     if key in LOCAL_ORDINANCE_URLS:return store_local_ordinance(c,key,raw,h)
     if key in VAT_THRESHOLD_URLS:return store_vat_threshold(c,key,raw,h)
     if key==GAZETTE_KEY:return store_gazette(c,raw,h)
+    if key in OCCUPATIONAL_URLS:return store_occupational(c,key,raw,h)
     if key in EMPLOYMENT_URLS:return store_employment_amendment(c,key,raw,h)
     if key in PAYMENT_LIMIT_URLS:return store_payment_limits(c,key,raw,h)
     if key in GDP_VINTAGE_URLS:return store_gdp_vintages(c,key,raw,h)
@@ -435,7 +440,7 @@ def main():
             try:
                 raw,h=job.result()
                 with c:
-                    source(c,key,URLS[key],key,license="OGDL-1.0" if key in ("law","order","government","bank_deposit_cbc","procurement_sme",SME_AWARD_KEY,AGRI_TRACE_KEY,GAZETTE_KEY,DELIST_KEY,*NDC_RULE_URLS) else None)
+                    source(c,key,URLS[key],key,license="OGDL-1.0" if key in ("law","order","government","bank_deposit_cbc","procurement_sme",SME_AWARD_KEY,AGRI_TRACE_KEY,GAZETTE_KEY,DELIST_KEY,OCCUPATIONAL_JSON,OCCUPATIONAL_CSV,*NDC_RULE_URLS) else None)
                     result=laws(c,key,raw,h) if key in ("law","order") else index(c,key,raw,h)
                     task(c,run,key,result["status"],result)
                 report[key]=result
@@ -467,6 +472,8 @@ def main():
         report["fsc_remittance_diagnostic"]=remittance_audit(c,run,report,RAW,record)
         from core.lottery_pool import audit as lottery_pool_audit
         report["lottery_pool_diagnostic"]=lottery_pool_audit(c,run,report.get("lottery",{}),RAW,record)
+        from core.occupational_wage_bands import audit as occupational_audit
+        report["occupational_wage_bands"]=occupational_audit(c,run,report,RAW,record)
         from core.gdp_release_vintages import audit as gdp_release_audit
         report["dgbas_gdp_vintage_diagnostic"]=gdp_release_audit(c,run,report,RAW,record)
         from core.interbank_close_evidence import audit as interbank_close_audit

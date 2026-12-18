@@ -122,6 +122,11 @@ def main():
     for name in ("snapshot","game","issue","known-at"):
         lottery_pool.add_argument("--"+name,required=True)
     lottery_pool.add_argument("--raw-dir",default="out/raw")
+    wage=sub.add_parser("occupational-wage-band")
+    for name in ("csv-snapshot","json-snapshot","notice-snapshot","effective-on","known-at"):
+        wage.add_argument("--"+name,required=True)
+    wage.add_argument("--wage-twd",required=True,type=int)
+    wage.add_argument("--raw-dir",default="out/raw")
     employment=sub.add_parser("employment-amendment-evidence")
     for name in ("published-snapshot","predecessor-snapshot","bureau-snapshot","order-snapshot"):
         employment.add_argument("--"+name,required=True)
@@ -314,6 +319,12 @@ def main():
         if args.cmd=="lottery-pool-reconciliation":
             from core.lottery_pool import lookup
             try:result=lookup(c,args.raw_dir,args.snapshot,args.game,args.issue,args.known_at)
+            except ValueError as exc:p.error(str(exc))
+            print(json.dumps(result,ensure_ascii=False,indent=2));return
+        if args.cmd=="occupational-wage-band":
+            from core.occupational_wage_bands import lookup
+            try:result=lookup(c,args.raw_dir,(args.csv_snapshot,args.json_snapshot,args.notice_snapshot),
+                              args.wage_twd,args.effective_on,args.known_at)
             except ValueError as exc:p.error(str(exc))
             print(json.dumps(result,ensure_ascii=False,indent=2));return
         if args.cmd=="employment-amendment-evidence":
