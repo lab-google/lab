@@ -297,7 +297,7 @@ def index(c,key,raw,h):
                 label=locator(row) if key=="bank_deposit_cbc" else str(i)
                 section(c,doc,label,canonical(row))
         result={"status":"OBSERVED","rows":len(rows),"raw_sha256":h,"semantic_rules":0}
-        if key in TAIFEX_COST_URLS or key in ("bank_deposit","bank_deposit_en","bank_deposit_dated","bank_deposit_cbc","stock","stock_company","futures_day","options_day"):result["document_id"]=doc
+        if key in TAIFEX_COST_URLS or key in ("procurement_sme","bank_deposit","bank_deposit_en","bank_deposit_dated","bank_deposit_cbc","stock","stock_company","futures_day","options_day"):result["document_id"]=doc
         return result
     from bs4 import BeautifulSoup
     soup=BeautifulSoup(raw,"html.parser");t=" ".join(soup.stripped_strings)

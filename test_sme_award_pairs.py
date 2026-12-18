@@ -101,3 +101,20 @@ class SMEPairTest(unittest.TestCase):
             self.assertEqual(lookup_pair(c,left,right,115,"one","one")["difference_twd"],-20)
             c.execute("DELETE FROM document_sections WHERE document_id=?",(out["provenance"]["listed_award"]["document_id"],))
             self.assertEqual(lookup_pair(c,left,right,115,"one","one")["status"],"SNAPSHOTS_UNAVAILABLE")
+
+    def test_run_keeps_both_receipts_after_sources_are_superseded(self):
+        tender="procurement_sme"
+        with connect(":memory:") as c:
+            def put(k,r):
+                source(c,k,URLS[k],k)
+                raw=json.dumps(r,ensure_ascii=False).encode()
+                return index(c,k,raw,digest(raw))
+            first={tender:put(tender,[t("A")]),KEY:put(KEY,[a("A",amount="80")])}
+            newer={tender:put(tender,[t("B")]),KEY:put(KEY,[a("B",amount="90")])}
+            result=evaluate(c,"old",first,latest,record)
+            self.assertEqual((result["status"],result["paired"]),("DIAGNOSTIC_Z3",1))
+            self.assertEqual(result["largest_amount_differences"][0]["case_number"],"A")
+            self.assertEqual(result["snapshot_receipts"]["award"]["document_id"],first[KEY]["document_id"])
+            for field in ("raw_sha256","document_id"):
+                hybrid={**first,KEY:{**first[KEY],field:newer[KEY][field]}}
+                self.assertEqual(evaluate(c,"hybrid",hybrid,latest,record)["status"],"SOURCE_INCOMPLETE")

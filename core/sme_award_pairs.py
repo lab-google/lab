@@ -33,7 +33,7 @@ def store(c,rows,h):
     doc,new=document(c,KEY,"snapshot",[ARCHIVE_VERSION,h,projected],h,{"rows":len(rows),"catalog":CATALOG,"source_url":URL})
     if new:
         for i,row in enumerate(projected):section(c,doc,str(i),canonical(row))
-    return {"status":"OBSERVED","rows":len(rows),"raw_sha256":h,"semantic_rules":0}
+    return {"status":"OBSERVED","rows":len(rows),"raw_sha256":h,"document_id":doc,"semantic_rules":0}
 
 def groups(sections,*,tender):
     found=defaultdict(list);rejected=0
@@ -96,10 +96,11 @@ def evaluate(c,run,report,latest,record):
     tender_key="procurement_sme"
     if any(report.get(k,{}).get("status")!="OBSERVED" for k in (KEY,tender_key)):
         return {"status":"SOURCE_UNAVAILABLE","checks":[]}
-    td,ad=(latest(c,k) for k in (tender_key,KEY))
-    if not td or not ad:return {"status":"SOURCE_UNAVAILABLE","checks":[]}
-    ts=verified_snapshot(c,tender_key,report[tender_key],td)
-    ars=verified_snapshot(c,KEY,report[KEY],ad)
+    td,ad=(report[k].get("document_id") for k in (tender_key,KEY))
+    if any(not isinstance(d,str) or not re.fullmatch(r"[0-9a-f]{64}",d) for d in (td,ad)):
+        return {"status":"SOURCE_INCOMPLETE","reason":"unbound_snapshot_receipts","checks":[]}
+    ts=verified_snapshot(c,tender_key,report[tender_key],td,historical=True)
+    ars=verified_snapshot(c,KEY,report[KEY],ad,historical=True)
     if ts is None or ars is None:return {"status":"SOURCE_INCOMPLETE","checks":[]}
     tender,tr=groups(ts,tender=True);award,ar=groups(ars,tender=False)
     counts=Counter();pairs=[];details=[]
@@ -157,7 +158,9 @@ def evaluate(c,run,report,latest,record):
     relative=sorted(details,key=lambda x:(-abs(Fraction(x["listed_award_over_planned"])-1),x["plan_year_roc"],x["case_number"],x["case_title"]))
     amount_comparison=({label:sum(h[label] for h in annual.values())
                         for label in ("below","equal","above")} if status=="DIAGNOSTIC_Z3" else None)
-    return {"status":status,
+    return {"status":status,"snapshot_receipts":{
+                "tender":{"document_id":td,"raw_sha256":report[tender_key]["raw_sha256"]},
+                "award":{"document_id":ad,"raw_sha256":report[KEY]["raw_sha256"]}},
             "largest_amount_differences":ranked[:DETAIL_LIMIT] if status=="DIAGNOSTIC_Z3" else [],
             "largest_relative_amount_differences":relative[:DETAIL_LIMIT] if status=="DIAGNOSTIC_Z3" else [],
             "amount_comparison_by_plan_year_roc":{str(y):dict(h) for y,h in sorted(annual.items())} if status=="DIAGNOSTIC_Z3" else {},
