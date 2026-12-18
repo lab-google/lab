@@ -23,11 +23,23 @@ def instant(value):
     if d.tzinfo is None:raise ValueError("timezone required")
     return d.astimezone(timezone.utc)
 
-def current_evidence(c,eid):
-    row=c.execute("""SELECT e.verified,d.system_to,s.status,d.sha256,e.section_id,e.excerpt,ds.text
+def timestamp_issue(value,at):
+    """User-independent observation time, separate from legal validity."""
+    try:
+        observed=instant(value)
+        if at.utcoffset() is None:raise ValueError("timezone required")
+        return "FUTURE" if observed>at else None
+    except (AttributeError,TypeError,ValueError,OverflowError):
+        return "UNVERIFIED"
+
+
+def current_evidence(c,eid,at=None):
+    at=at or datetime.now(timezone.utc)
+
+    row=c.execute("""SELECT e.verified,d.system_to,s.status,d.sha256,e.section_id,e.excerpt,ds.text,d.fetched_at
     FROM evidence e JOIN documents d ON d.id=e.document_id JOIN sources s ON s.id=d.source_id
     LEFT JOIN document_sections ds ON ds.id=e.section_id AND ds.document_id=d.id WHERE e.id=?""",(eid,)).fetchone()
-    return bool(row and row[0]==1 and row[1] is None and row[2]=="FETCHED" and (row[4] is None or row[6] is not None) and not c.execute("""SELECT 1 FROM evidence e JOIN documents d ON d.id=e.document_id
+    return bool(row and row[0]==1 and row[1] is None and row[2]=="FETCHED" and timestamp_issue(row[7],at) is None and (row[4] is None or row[6] is not None) and not c.execute("""SELECT 1 FROM evidence e JOIN documents d ON d.id=e.document_id
         WHERE e.id=? AND d.source_id IN ('law','order') AND NOT EXISTS(SELECT 1 FROM laws l WHERE l.latest_document_id=d.id AND l.status='LISTED')""",(eid,)).fetchone()),row
 
 def validate_review(c,obj,at=None):
@@ -35,10 +47,12 @@ def validate_review(c,obj,at=None):
     keys={"action_id","action_hash","reviewer","reviewed_at","valid_until","obligations","policy_ids"}
     if not isinstance(obj,dict) or set(obj)!=keys:raise ValueError("review schema")
     if not isinstance(obj["reviewer"],str) or not obj["reviewer"].strip():raise ValueError("reviewer")
-    a=c.execute("SELECT payload,version_hash FROM action_ir WHERE id=?",(obj["action_id"],)).fetchone()
+    a=c.execute("""SELECT a.payload,a.version_hash,a.created_at,r.system_from FROM action_ir a
+        JOIN rules r ON r.id=a.source_rule_id WHERE a.id=?""",(obj["action_id"],)).fetchone()
     if not a or obj["action_hash"]!=a[1] or digest(json.loads(a[0]))!=a[1]:raise ValueError("action version")
     start,end=instant(obj["reviewed_at"]),instant(obj["valid_until"])
     if not start<=at<=end:raise ValueError("review validity")
+    if any(timestamp_issue(value,start) for value in a[2:]):raise ValueError("action version not yet recorded by review")
     if not isinstance(obj["obligations"],dict) or set(obj["obligations"])!=set(REQUIRED):raise ValueError("incomplete obligations")
     action=json.loads(a[0])
     all_evidence=set(action["evidence"])
@@ -48,14 +62,14 @@ def validate_review(c,obj,at=None):
         if not isinstance(proof["evidence"],list) or not proof["evidence"]:raise ValueError("missing evidence")
         for entry in proof["evidence"]:
             if not isinstance(entry,dict) or set(entry)!={"id","document_sha256","quote"}:raise ValueError("proof shape")
-            good,row=current_evidence(c,entry["id"])
+            good,row=current_evidence(c,entry["id"],start)
             quote=entry["quote"]
             if not good or row[3]!=entry["document_sha256"] or not isinstance(quote,str) or not quote or row[6] is None or quote not in row[6]:raise ValueError("source version/span invalid")
             all_evidence.add(entry["id"])
     if not isinstance(obj["policy_ids"],list) or len(set(obj["policy_ids"]))!=len(obj["policy_ids"]):raise ValueError("policy IDs")
     registered={r[0] for r in c.execute("SELECT id FROM policy_bindings WHERE action_id=?",(obj["action_id"],))}
     if set(obj["policy_ids"])!=registered:raise ValueError("review must cover all registered policies")
-    if not all(current_evidence(c,e)[0] for e in all_evidence):raise ValueError("stale evidence")
+    if not all(current_evidence(c,e,start)[0] for e in all_evidence):raise ValueError("stale evidence")
     from core.references import evidence_dependencies
     # Even an independent review cannot silently omit an identified cited provision.
     # This is a necessary review-completeness check, not legal interpretation.
@@ -120,8 +134,9 @@ def resolve(c,actions,at=None):
             proofs[a.id]=valid
         for pid,eid,raw,rid in c.execute("SELECT id,evidence_id,payload,review_id FROM policy_bindings WHERE action_id=?",(a.id,)):
             p=json.loads(raw)
-            p["reviewed"]=bool(valid and rid==valid and current_evidence(c,eid)[0])
-            if not current_evidence(c,eid)[0]:
+            evidenced=current_evidence(c,eid,at)[0]
+            p["reviewed"]=bool(valid and rid==valid and evidenced)
+            if not evidenced:
                 p={"id":pid,"applies_to":[a.id],"effect":"require","when":{"op":"const","value":True},"predicate":{"op":"fact","name":"current_policy_"+pid[:12]},"exceptions":[],"evidence":[eid],"reviewed":False}
             policies.append(p)
         result.append(a)

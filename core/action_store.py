@@ -21,6 +21,7 @@ def init(c):
     c.executescript(REVIEW_DDL)
 
 def market_actions(c,allowed_ids,at=None):
+    from core.review import instant
     at=at or datetime.now(timezone.utc)
     rows=c.execute("""SELECT r.id,r.ir,r.evidence_id,s.domain,d.fetched_at
     FROM rules r JOIN evidence e ON e.id=r.evidence_id JOIN documents d ON d.id=e.document_id
@@ -32,7 +33,8 @@ def market_actions(c,allowed_ids,at=None):
         if rid not in allowed_ids:continue
         obj=json.loads(raw)
         # Age guard: do not import historical books into current relaxed models.
-        age=(at-datetime.fromisoformat(stamp)).total_seconds()
+        try:age=(at-instant(stamp)).total_seconds()
+        except (ValueError,TypeError,OverflowError):continue
         if not 0<=age<=600:continue
         payload={"id":rid,"domain":domain,"evidence":[ev],"inputs":obj["inputs"],"outputs":obj["outputs"],
                  "minimum":obj["minimum"],"maximum":obj["capacity"],"limit":{"id":rid,"max_uses":obj["uses"],"max_volume":obj["capacity"]},
@@ -60,18 +62,24 @@ def load(c,ids):
 
 def action_rejection(c,action,at=None):
     """Return the first cause an action cannot be used, or None when current."""
-    from core.review import current_evidence,instant
+    from core.review import current_evidence,instant,timestamp_issue
     at=at or datetime.now(timezone.utc)
-    row=c.execute("""SELECT r.system_to,r.valid_from,r.valid_to
+    row=c.execute("""SELECT r.system_to,r.valid_from,r.valid_to,r.system_from,a.created_at
       FROM action_ir a JOIN rules r ON r.id=a.source_rule_id WHERE a.id=?""",(action.id,)).fetchone()
     if not row or row[0] is not None:return "RULE_INACTIVE"
     for idx,check in ((1,lambda x:x<=at),(2,lambda x:at<=x)):
         if row[idx] is not None:
             try:
                 if not check(instant(row[idx])):return "RULE_OUTSIDE_VALIDITY"
-            except ValueError:return "RULE_VALIDITY_UNVERIFIED"
+            except (ValueError,TypeError,OverflowError):return "RULE_VALIDITY_UNVERIFIED"
     for ev in action.evidence:
-        if not current_evidence(c,ev)[0]:return "EVIDENCE_UNVERIFIED"
+        good,receipt=current_evidence(c,ev,at)
+        if not good:
+            if receipt:
+                timing=timestamp_issue(receipt[7],at)
+                if timing=="FUTURE":return "EVIDENCE_NOT_KNOWN_AT_QUERY"
+                if timing:return "EVIDENCE_CAPTURE_UNVERIFIED"
+            return "EVIDENCE_UNVERIFIED"
         doc=c.execute("""SELECT d.fetched_at,s.id,d.metadata FROM evidence e JOIN documents d ON d.id=e.document_id
               JOIN sources s ON s.id=d.source_id WHERE e.id=?""",(ev,)).fetchone()
         if not doc:return "EVIDENCE_UNVERIFIED"
@@ -91,8 +99,12 @@ def action_rejection(c,action,at=None):
         # independently versioned and reviewed; do not confuse them with ticks.
         if action.domain in ("market","crypto_fee_scenario","fx_cash") and not doc[1].startswith("market_terms:"):
             try:age=(at-instant(doc[0])).total_seconds()
-            except ValueError:return "MARKET_CAPTURE_UNVERIFIED"
+            except (ValueError,TypeError,OverflowError):return "MARKET_CAPTURE_UNVERIFIED"
             if not 0<=age<=600:return "MARKET_CAPTURE_STALE"
+    for value,label in ((row[3],"RULE"),(row[4],"ACTION")):
+        timing=timestamp_issue(value,at)
+        if timing=="FUTURE":return label+"_NOT_KNOWN_AT_QUERY"
+        if timing:return label+"_REGISTRATION_TIME_UNVERIFIED"
     return None
 
 def action_is_current(c,action,at=None):
@@ -175,7 +187,9 @@ def run_planner(c,run,market_report,audit=None):
     fresh.extend(audit.get("fx_action_ids",[]))
     fresh.extend(audit.get("semantic_action_ids",[]))
     fresh.extend(audit.get("bank_alternative",{}).get("action_ids",[]))
-    return plan_action_ids(c,run,fresh,_as_of=at)
+    # Market normalization may have registered new actions after the
+    # collector's common quote cutoff; planning begins after registration.
+    return plan_action_ids(c,run,fresh)
 
 def save_opportunity(c,run,rid,cash,result,actions,horizon,policies,proofs,query_type):
     from core.opportunity_verifier import classify,persist,witness_diagnostics

@@ -20,6 +20,7 @@ class ReviewReceiptTests(unittest.TestCase):
         self.ev=evidence(self.c,doc,"section",quote,sec)
         self.a=self.make_action('2')
         self.b=self.make_action('3')
+        self.review_timestamp=now()
         self.proof={"id":self.ev,"document_sha256":digest({"fixture":1}),"quote":quote}
     def make_action(self,multiplier):
         return save(self.c,self.ev,"receipt-"+multiplier,
@@ -29,7 +30,7 @@ class ReviewReceiptTests(unittest.TestCase):
     def receipt(self,aid):
         h,=self.c.execute("SELECT version_hash FROM action_ir WHERE id=?",(aid,)).fetchone()
         return {"action_id":aid,"action_hash":h,"reviewer":"isolated fixture",
-                "reviewed_at":"2020-01-01T00:00:00Z","valid_until":"2090-01-01T00:00:00Z",
+                "reviewed_at":self.review_timestamp,"valid_until":"2090-01-01T00:00:00Z",
                 "obligations":{k:{"status":"VERIFIED","basis":"synthetic", "evidence":[self.proof]} for k in REQUIRED},
                 "policy_ids":[]}
     def store(self,obj):

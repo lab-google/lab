@@ -49,9 +49,17 @@ class FXQuoteTimeTests(unittest.TestCase):
             doc,rows=archive_quotes(c,"bank:s04",meta,raw)
             c.execute("UPDATE documents SET fetched_at=? WHERE id=?",(at.isoformat(),doc))
             r=next(row for row in rows if row["kind"]=="cash")
-            ids=fx_actions(c,[r],at=at);self.assertEqual(len(ids),2)
+            def register_at_fixture(q):
+                registered=fx_actions(c,[q],at=at)
+                # Replay a fully materialized historical fixture rather than
+                # implicitly letting present-day actions enter that old query.
+                for rid in registered:
+                    c.execute("UPDATE rules SET system_from=? WHERE id=?",(at.isoformat(),rid))
+                    c.execute("UPDATE action_ir SET created_at=? WHERE id=?",(at.isoformat(),rid))
+                return registered
+            ids=register_at_fixture(r);self.assertEqual(len(ids),2)
             self.assertEqual(len(current_actions(c,ids,at)),2)
-            forged=fx_actions(c,[{**r,"ask":"33"}],at=at)
+            forged=register_at_fixture({**r,"ask":"33"})
             self.assertEqual(len(current_actions(c,forged,at)),1)
             sec,original=c.execute("SELECT id,text FROM document_sections WHERE document_id=? AND locator='USD:spot'",(doc,)).fetchone()
             c.execute("UPDATE document_sections SET text='tampered' WHERE id=?",(sec,))

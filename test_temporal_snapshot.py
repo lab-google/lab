@@ -25,6 +25,11 @@ class TemporalSnapshot(unittest.TestCase):
             doc,rows=archive_quotes(c,"bank:s04",meta,raw)
             c.execute("UPDATE documents SET fetched_at=? WHERE id=?",(quote_instant(stamp).isoformat(),doc))
             ids=fx_actions(c,rows,at=boundary)
+            # The historical fixture's IR was actually registered by its
+            # requested planning instant; real wall-clock fixture writes are later.
+            for rid in ids:
+                c.execute("UPDATE rules SET system_from=? WHERE id=?",(boundary.isoformat(),rid))
+                c.execute("UPDATE action_ir SET created_at=? WHERE id=?",(boundary.isoformat(),rid))
             with patch("core.action_store.datetime") as clock:
                 clock.now.side_effect = [boundary, boundary + timedelta(microseconds=1)]
                 self.assertEqual(len(current_actions(c, ids)), 2)
