@@ -90,6 +90,10 @@ def main():
     decision_links.add_argument("--as-of",required=True)
     decision_links.add_argument("--section",choices=("ruling","reasons"))
     decision_links.add_argument("--paragraph",type=int)
+    close=sub.add_parser("cbc-interbank-close-evidence")
+    for name in ("daily-snapshot","research-snapshot","date"):close.add_argument("--"+name,required=True)
+    close.add_argument("--annual-snapshot",help="Required for a 2025 query")
+    close.add_argument("--raw-dir",default="out/raw",help="Retained pipeline files named SHA256.gz")
     gdp=sub.add_parser("dgbas-gdp-vintage")
     for name in ("index-snapshot","period","as-of"):gdp.add_argument("--"+name,required=True)
     for name in ("july","august","october","november"):gdp.add_argument("--"+name+"-snapshot")
@@ -242,6 +246,12 @@ def main():
         if args.cmd=="constitutional-111-13":
             from core.constitutional_case import lookup
             try:result=lookup(c,args.snapshot,args.as_of,block=args.section,paragraph=args.paragraph)
+            except ValueError as exc:p.error(str(exc))
+            print(json.dumps(result,ensure_ascii=False,indent=2));return
+        if args.cmd=="cbc-interbank-close-evidence":
+            from core.interbank_close_evidence import DAILY,RESEARCH,ANNUAL,lookup
+            inputs={DAILY:args.daily_snapshot,RESEARCH:args.research_snapshot,ANNUAL:args.annual_snapshot}
+            try:result=lookup(c,args.raw_dir,inputs,args.date)
             except ValueError as exc:p.error(str(exc))
             print(json.dumps(result,ensure_ascii=False,indent=2));return
         if args.cmd=="dgbas-gdp-vintage":

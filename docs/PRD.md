@@ -1148,3 +1148,7 @@ TWSE 歷史股票稅額情境分開核對行情與上市公司名冊的官方來
 ### 主計總處同一季度數據的發布版次重播（#021、#039）
 
 唯讀 `dgbas-gdp-vintage --period 2026Q2 --as-of YYYY-MM-DD --index-snapshot <sha> --july-snapshot <sha> --august-snapshot <sha> --november-snapshot <sha>` 對照四份具明確版次的主計總處 2026 年新聞稿與公開發布清單；查 Q3 改用 `--october-snapshot` 與 11 月發布版。只認同季同基期的未季調實質 GDP 年增率，不混入季調年率或預測值。建立「概估→初步→修正」的版本鏈，確認每次所載原值與上一份封存吻合；缺檔、相互矛盾或缺發布日就不以舊值代替。用臺灣發布日的日末重播；各 SHA、段位及實際擷取時點另列，不聲稱當日已由系統擷取，也不代表完整全期資料或當前數值。以精確百分點核對版次，正式驗收不加分。
+
+### 銀行間收盤行情與跨出版來源的同日佐證（#011）
+
+`cbc-interbank-close-evidence --date YYYY-MM-DD --daily-snapshot <sha> --research-snapshot <sha> --annual-snapshot <sha>` 對照 [央行日資料](https://data.gov.tw/dataset/7232) 與 [經研處日表](https://data.gov.tw/dataset/10818)，查 2025 年時另須央行年度表；查 2026 年使用兩份日表。只比較同日的銀行間收盤欄與明確 NTD/USD 順序，保留經研處原欄標示，不混用其銀行對客戶買賣、日平均或遠期利率。研究表明列「-」、資料首末日無覆蓋，或同日兩份數字有差，都不輸出匯率，也不借鄰日補值。唯讀核對整份 SHA、SQLite 原列與證明；這不是報價來源獨立性、可成交價格、費用或個人交易驗收。
