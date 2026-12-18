@@ -234,3 +234,24 @@ class GazetteCalendarTest(unittest.TestCase):
             c.execute("DELETE FROM document_sections WHERE document_id=? AND locator LIKE 'Record[2]%'",
                       (r["document_id"],))
             self.assertEqual(check("經濟部")["status"],"SNAPSHOT_UNAVAILABLE")
+
+    def test_calendar_and_publication_outputs_require_their_proofs(self):
+        raw=xml(("1","中華民國115年12月15日","中華民國115年12月29日","14"))
+        with connect(":memory:") as c:
+            source(c,g.KEY,g.URL,g.KEY)
+            src={g.KEY:index(c,g.KEY,raw,digest(raw))}
+            def inject(fail_coverage):
+                def proof(*args):
+                    out=record(*args)
+                    if args[3].startswith("publication:")==fail_coverage:
+                        return {**out,"matched":False}
+                    return out
+                return g.evaluate(c,str(fail_coverage),src,proof,as_of="2026-12-16")
+            failed=inject(True)
+            self.assertEqual((failed["status"],failed["publication_dates"],failed["counts"],failed["notices"]),
+                             ("FAILED",{},{},[]))
+            self.assertTrue(all(check["matched"] for check in failed["checks"]))
+            deadline_failed=inject(False)
+            self.assertEqual((deadline_failed["status"],deadline_failed["publication_dates"],
+                              deadline_failed["counts"],deadline_failed["notices"]),
+                             ("FAILED",{"2026-12-15":1},{},[]))

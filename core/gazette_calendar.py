@@ -340,8 +340,15 @@ def evaluate(c,run,report,record,*,as_of=None):
         "FAILED" if coverage else "NO_MODEL")
     status = "DIAGNOSTIC_Z3" if checks and all(x["matched"] for x in checks) else (
         "FAILED" if checks else ("INVENTORY_ONLY" if by_day else "NO_MODEL"))
+    if coverage_status=="FAILED":
+        status="FAILED"
+    # Keep proof diagnostics and input counts even on failure, but do not
+    # publish either unverified family of derived calendar results.
+    calendar_verified=status in ("DIAGNOSTIC_Z3","INVENTORY_ONLY") and coverage_status=="DIAGNOSTIC_Z3"
     return {"status": status, "scope": SCOPE, "as_of_date": str(cutoff),
-            "raw_sha256": source["raw_sha256"], "publication_dates": dict(by_day),
+            "raw_sha256": source["raw_sha256"],
+            "publication_dates": dict(by_day) if coverage_status=="DIAGNOSTIC_Z3" else {},
             "publication_coverage": {"status": coverage_status, "archived_rows": len(publications),
                                      "checks": coverage},
-            "counts": dict(counts), "excluded": dict(excluded), "notices": notices, "checks": checks}
+            "counts": dict(counts) if calendar_verified else {}, "excluded": dict(excluded),
+            "notices": notices if calendar_verified else [], "checks": checks}
