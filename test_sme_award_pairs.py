@@ -43,6 +43,16 @@ class SMEPairTest(unittest.TestCase):
                 self.assertEqual(bad["status"],"FAILED")
                 self.assertEqual(bad["largest_amount_differences"],[])
                 self.assertEqual(bad["largest_relative_amount_differences"],[])
+                self.assertIsNone(bad["amount_comparison"])
+                self.assertEqual(bad["amount_comparison_by_plan_year_roc"],{})
+                self.assertEqual(bad["paired"],1) # The source pairing inventory is still known.
+                def mismatch_only_year(*args):
+                    proof=record(*args)
+                    return {**proof,"matched":False} if args[3].startswith("plan_year:") else proof
+                annual_fail=evaluate(c,"annual-fail",report,latest,mismatch_only_year)
+                self.assertEqual(annual_fail["status"],"FAILED")
+                self.assertIsNone(annual_fail["amount_comparison"])
+                self.assertTrue(all(check["matched"] for check in annual_fail["checks"][:-1]))
 
                 self.assertTrue(all(len(row["evidence"])==2 and row["matched"] and not row["executable_profit"] for row in out["checks"]))
                 self.assertEqual(evaluate(c,"missing",{KEY:{"status":"FAILED"}},latest,record)["status"],"SOURCE_UNAVAILABLE")
