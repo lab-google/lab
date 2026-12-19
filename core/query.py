@@ -149,6 +149,7 @@ def main():
     office=sub.add_parser("dgpa-calendar-check")
     for name in ("plain-snapshot","update-named-snapshot","press-snapshot","date","known-at"):
         office.add_argument("--"+name,required=True)
+    office.add_argument("--through",help="Inclusive end date for a comparison of the two archived office schedules")
     office.add_argument("--raw-dir",default="out/raw")
     from core.voucher_archive import KINDS as voucher_scopes, ADOPTION as adoption_cases
     voucher=sub.add_parser("voucher-archive")
@@ -384,8 +385,11 @@ def main():
             except ValueError as exc:p.error(str(exc))
             print(json.dumps(result,ensure_ascii=False,indent=2));return
         if args.cmd=="dgpa-calendar-check":
-            from core.dgpa_calendar import lookup
-            try:result=lookup(c,args.raw_dir,(args.plain_snapshot,args.update_named_snapshot,args.press_snapshot),args.date,args.known_at)
+            from core.dgpa_calendar import lookup,window
+            shas=(args.plain_snapshot,args.update_named_snapshot,args.press_snapshot)
+            try:
+                if args.through is not None:result=window(c,args.raw_dir,shas,args.date,args.through,args.known_at)
+                else:result=lookup(c,args.raw_dir,shas,args.date,args.known_at)
             except ValueError as exc:p.error(str(exc))
             print(json.dumps(result,ensure_ascii=False,indent=2));return
         if args.cmd=="voucher-archive":

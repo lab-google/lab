@@ -59,7 +59,8 @@ class DgpaCalendarTests(unittest.TestCase):
         check(self.c);self.c.commit()
         with closing(connect(self.db)) as c:
             res=reload_solver_models(c,"source-check")
-            self.assertEqual((res["status"],res["reloaded"]),("PASS",5))
+            self.assertEqual([x["status"] for x in got["window_checks"]],["SAT","UNSAT"]*3)
+            self.assertEqual((res["status"],res["reloaded"]),("PASS",11))
         self.c.execute("UPDATE document_sections SET text='rewritten' WHERE locator='2025-12-25'")
         self.assertEqual(self.call()["status"],"UNVERIFIED_ARCHIVE")
         self.assertNotEqual(reload_solver_models(self.c,"source-check")["status"],"PASS")
@@ -70,3 +71,34 @@ class DgpaCalendarTests(unittest.TestCase):
                          raw.replace(b",2,",b",1,",1),b"\n".join(raw.splitlines()[:-1])]:
             with self.assertRaises(ValueError):g.parse(g.PLAIN,modified)
         with self.assertRaises(ValueError):g.press(PRESS.replace("辦公日曆表".encode(),"學校日曆表".encode()))
+
+    def span(self,a,b,at="2100-01-01T00:00:00Z"):
+        return g.window(self.c,self.root,[self.reports[k]["raw_sha256"] for k in g.URLS],a,b,at)
+
+    def test_inclusive_window_office_code_and_nonoffice_weekends_not_guessed(self):
+        w=self.span("2025-02-07","2025-02-10")
+        self.assertEqual(w["common_office_days"],3)
+        self.assertEqual(w["different_office_dates"],[])
+        r=w["per_snapshot"][g.PLAIN]["rows"][1]
+        self.assertEqual((r["date"],r["csv_record"],r["source_holiday_code"]),("2025-02-08",40,0))
+        self.assertEqual(self.span("2025-09-28","2025-09-28")["common_office_days"],0)
+        different=self.span("2025-09-28","2025-09-29")
+        self.assertEqual(different["different_office_dates"],["2025-09-29"])
+        self.assertNotIn("common_office_days",different)
+
+    def test_equal_counts_do_not_hide_swapped_closed_dates(self):
+        raw=fixture(g.DATED) # original fixture keeps Friday open, Sunday closed
+        text=raw.decode("cp950").replace("20250207,五,0,","20250207,五,2,").replace("20250209,日,2,","20250209,日,0,")
+        raw=text.encode("cp950");h=digest(raw)
+        (self.root/(h+".gz")).write_bytes(gzip.compress(raw));self.reports[g.DATED]=index(self.c,g.DATED,raw,h)
+        out=self.span("2025-02-07","2025-02-10")
+        self.assertEqual([out["per_snapshot"][k]["listed_office_days"] for k in (g.PLAIN,g.DATED)],[3,3])
+        self.assertEqual((out["status"],out["different_office_dates"]),("ARCHIVED_SCHEDULE_DISAGREEMENT",["2025-02-07","2025-02-09"]))
+        self.assertNotIn("common_office_days",out)
+
+    def test_window_cannot_pad_years_use_later_source_or_return_partial_count(self):
+        self.assertEqual(self.span("2025-12-31","2026-01-01"),{"status":"OUTSIDE_ARCHIVED_YEAR"})
+        with self.assertRaises(ValueError):self.span("2025-01-02","2025-01-01")
+        self.assertEqual(self.span("2025-12-24","2025-12-26","2025-06-01T00:00:00Z"),{"status":"NOT_KNOWN_AT_CUTOFF"})
+        self.c.execute("DELETE FROM document_sections WHERE locator='2025-12-25'")
+        self.assertEqual(self.span("2025-12-24","2025-12-26"),{"status":"UNVERIFIED_ARCHIVE"})

@@ -159,6 +159,64 @@ def lookup(c,root,shas,day,known_at):
             "verified_against_named_press_date":matches if claim else None,"calendar_rows_that_differ":differences,"scope":SCOPE}
 
 
+def iso_day(value):
+    d=date.fromisoformat(value)
+    if d.isoformat()!=value:raise ValueError("require YYYY-MM-DD")
+    return d
+
+
+def window_model(p,days):
+    # Per-file quantities: equal counts are not enough to claim the dates agree.
+    solver=z3.Solver();solver.set(timeout=5000)
+    counts={};by_date={};claims=[]
+    for label,k in (("plain",PLAIN),("update",DATED)):
+        codes=[]
+        for d in days:
+            code=p[k]["rows"][d]["source_holiday_code"]
+            variable=z3.Int(label+"_code_"+d.replace("-",""))
+            solver.add(variable==code);codes.append(variable)
+        by_date[k]=codes
+        counts[k]=sum(p[k]["rows"][d]["source_holiday_code"]==0 for d in days)
+        claims.append(z3.Sum([z3.If(v==0,1,0) for v in codes])==counts[k])
+    changes=[d for d in days if p[PLAIN]["rows"][d]["source_holiday_code"]!=p[DATED]["rows"][d]["source_holiday_code"]]
+    for d,x,y in zip(days,by_date[PLAIN],by_date[DATED],strict=True):
+        claims.append((x!=y)==(d in changes))
+    return solver,z3.And(*claims),counts,changes
+
+
+def window(c,root,shas,start,through,known_at):
+    a,b=iso_day(start),iso_day(through)
+    if a>b:raise ValueError("end must not precede start")
+    if a.year!=YEAR or b.year!=YEAR:return {"status":"OUTSIDE_ARCHIVED_YEAR"}
+    res=bundle(c,root,shas,known_at)
+    if res["status"]!=STATUS:return res
+    p=res["packets"]
+    days=[(a+timedelta(days=i)).isoformat() for i in range((b-a).days+1)]
+    solver,facts,counts,changes=window_model(p,days)
+    if solver.check(facts)!=z3.sat or solver.check(z3.Not(facts))!=z3.unsat:
+        return {"status":"PROOF_UNVERIFIED"}
+    snapshots={}
+    for k in (PLAIN,DATED):
+        packet=p[k];doc=packet["document_id"]
+        snapshots[k]={**{field:packet[field] for field in ("source_url","raw_sha256","document_id","observed_at")},
+            "listed_office_days":counts[k],"status_column":HEADER[2],
+            "rows":[{"date":day,**packet["rows"][day],"section_id":digest([doc,day])} for day in days]}
+    return {"status":"ARCHIVED_SCHEDULE_DISAGREEMENT" if changes else "VERIFIED_ARCHIVED_OFFICE_WINDOW",
+            "from_inclusive":start,"through_inclusive":through,"known_at":res["cutoff"],"per_snapshot":snapshots,
+            "different_office_dates":changes,**({} if changes else {"common_office_days":counts[PLAIN]}),
+            "scope":"Counts source code 0 in each archived government-office CSV; compares office status, not note text. "
+                    "Not opening hours, a legal deadline, or the calendar of any private organization."}
+
+
+def named_windows(p):
+    # Adjacent named dates belong to one correction window; unrelated periods are never silently included.
+    spans=[]
+    for d in sorted(date.fromisoformat(d) for d in p[PRESS]["rows"]):
+        if spans and d==spans[-1][-1]+timedelta(days=1):spans[-1].append(d)
+        else:spans.append([d])
+    return [[d.isoformat() for d in span] for span in spans]
+
+
 def audit(c,run,report,root,record):
     if any(report.get(k,{}).get("status")!="OBSERVED" for k in URLS):return {"status":"SOURCE_UNAVAILABLE"}
     res=bundle(c,root,[report[k]["raw_sha256"] for k in URLS],datetime.now(timezone.utc).isoformat())
@@ -168,4 +226,15 @@ def audit(c,run,report,root,record):
         s,stmt=proof({k:p[k]["rows"][d] for k in (PLAIN,DATED)},claim)
         refs=[evidence(c,p[k]["document_id"],d,canonical(p[k]["rows"][d]),digest([p[k]["document_id"],d])) for k in URLS]
         s.add(stmt);checks.append(record(c,run,"dgpa_calendar_press",d,s,"UNSAT",refs,SCOPE))
-    return {"status":"DIAGNOSTIC_Z3" if all(r["matched"] for r in checks) else "PROOF_UNVERIFIED","checks":checks}
+    window_checks=[]
+    for days in named_windows(p):
+        solver,facts,_,_=window_model(p,days)
+        refs=[evidence(c,p[k]["document_id"],d,canonical(p[k]["rows"][d]),digest([p[k]["document_id"],d]))
+              for d in days for k in URLS]
+        scope="Inclusive government-office status codes in two specified archived CSVs. No general deadline claim."
+        for kind,predicate,expected in (("exact",facts,"SAT"),("alternative",z3.Not(facts),"UNSAT")):
+            solver.push();solver.add(predicate)
+            window_checks.append(record(c,run,"dgpa_calendar_window",days[0]+"/"+days[-1]+":"+kind,solver,expected,refs,scope))
+            solver.pop()
+    return {"status":"DIAGNOSTIC_Z3" if all(r["matched"] for r in checks+window_checks) else "PROOF_UNVERIFIED",
+            "checks":checks,"window_checks":window_checks}
