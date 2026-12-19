@@ -1,9 +1,13 @@
 """Date-bounded consultation of the official government dataset delistings."""
 import csv
 from datetime import date,datetime
+import gzip
 import io
 import json
 import re
+import zlib
+from pathlib import Path
+from core.corpus_reconciliation import _instant
 from zoneinfo import ZoneInfo
 
 import z3
@@ -28,8 +32,11 @@ def csv_day(value):
 def payload(sha,rows):return ["government_delistings_v1",sha,rows]
 
 
-def store(c,raw,sha):
-    if digest(raw)!=sha or len(raw)>92_000_000:raise ValueError("delisting source bytes")
+LIMIT=92_000_000
+
+
+def parse_rows(raw,sha):
+    if digest(raw)!=sha or len(raw)>LIMIT:raise ValueError("delisting source bytes")
     reader=csv.reader(io.StringIO(raw.decode("utf-8-sig").lstrip("\ufeff"),newline=""),strict=True)
     names=next(reader,[])
     if len(names)!=len(set(names)) or not set(FIELDS)<=set(names):raise ValueError("unknown delisting CSV")
@@ -47,16 +54,27 @@ def store(c,raw,sha):
         rows.append({"dataset_id":code,"title":title,"agency":agency or None,"listed_date":csv_day(published),
               "delisted_date":csv_day(delisted),"locator":f"csv:lines:{first}-{reader.line_num}"})
     if not 1<=len(rows)<=250000:raise ValueError("delisting source inventory bounds")
+    return rows
+
+
+def store(c,raw,sha):
+    rows=parse_rows(raw,sha)
     doc,fresh=document(c,KEY,"snapshot",payload(sha,rows),sha,{"rows":len(rows),"source_url":URL})
     if fresh:
         for r in rows:section(c,doc,r["locator"],canonical(r))
     return {"status":"OBSERVED","rows":len(rows),"raw_sha256":sha,"document_id":doc}
 
 
-def archive(c,sha):
-    source=c.execute("""SELECT d.id,d.sha256,d.metadata,d.fetched_at FROM documents d JOIN sources s ON s.id=d.source_id
-       WHERE d.source_id=? AND d.external_id='snapshot' AND d.raw_sha256=? AND s.url=?
-       ORDER BY d.fetched_at DESC,d.id LIMIT 1""",(KEY,sha,URL)).fetchone()
+def archive(c,sha,known_at=None):
+    candidates=c.execute("""SELECT d.id,d.sha256,d.metadata,d.fetched_at FROM documents d JOIN sources s ON s.id=d.source_id
+       WHERE d.source_id=? AND d.external_id='snapshot' AND d.raw_sha256=? AND s.url=?""",(KEY,sha,URL))
+    # Compare actual instants, not lexical ISO strings (offsets differ). A
+    # recovered SHA may have several observations after A -> B -> A.
+    try:
+        eligible=[(_instant(row[3]),row) for row in candidates]
+    except ValueError:return None
+    source=max((item for item in eligible if known_at is None or item[0]<=known_at),
+               key=lambda item:(item[0],item[1][0]),default=(None,None))[1]
     if not source:return None
     doc,version,meta,stamp=source
     try:
@@ -72,7 +90,7 @@ def archive(c,sha):
             indexed[int(match[1])]=(sec,loc,row)
         rows=[indexed[i] for i in sorted(indexed)]
         if digest(payload(sha,[r for _,_,r in rows]))!=version:return None
-        return doc,stamp.astimezone(ZoneInfo("Asia/Taipei")).date(),rows
+        return doc,stamp,rows
     except (AttributeError,TypeError,KeyError,ValueError,OverflowError):
         return None
 
@@ -85,14 +103,27 @@ def lifecycle_model(listed,removed,cutoff,reported):
     return s,status!=reported
 
 
-def lookup(c,sha,code,as_of):
+def lookup(c,sha,code,as_of,*,known_at=None,raw_dir=None):
     if not isinstance(sha,str) or not re.fullmatch(r"[0-9a-f]{64}",sha):raise ValueError("snapshot must be SHA-256")
     if not isinstance(code,str) or not re.fullmatch(r"[1-9][0-9]{0,12}",code):raise ValueError("exact dataset id required")
     if not isinstance(as_of,str) or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}",as_of):raise ValueError("as-of must be YYYY-MM-DD")
     cutoff=date.fromisoformat(as_of)
-    src=archive(c,sha)
+    if (known_at is None)!=(raw_dir is None):
+        raise ValueError("strict replay requires both --known-at and --raw-dir")
+    instant=_instant(known_at) if known_at is not None else None
+    src=archive(c,sha,instant)
     if not src:return {"status":"SNAPSHOT_UNAVAILABLE"}
-    doc,captured,rows=src
+    doc,stamp,rows=src
+    captured=stamp.astimezone(ZoneInfo("Asia/Taipei")).date()
+    if instant is not None:
+        try:
+            path=Path(raw_dir)/(sha+".gz")
+            if path.is_symlink() or not path.is_file():return {"status":"SNAPSHOT_UNAVAILABLE"}
+            with gzip.open(path,"rb") as f:raw=f.read(LIMIT+1)
+            if parse_rows(raw,sha)!=[row for _,_,row in rows]:
+                return {"status":"SNAPSHOT_UNAVAILABLE"}
+        except (OSError,EOFError,ValueError,csv.Error,zlib.error):
+            return {"status":"SNAPSHOT_UNAVAILABLE"}
     if cutoff>captured:return {"status":"CUTOFF_AFTER_CAPTURE"}
     matches=[(sec,loc,r) for sec,loc,r in rows if r["dataset_id"]==code]
     if not matches:return {"status":"NO_OFFICIAL_DELISTING_RECORD"}
@@ -110,5 +141,7 @@ def lookup(c,sha,code,as_of):
             "dataset_id":code,"title":title,"agency":agency,"as_of":as_of,"published_date":listed,
             **({"delisted_date":removed} if stage==2 else {}),
             "provenance":{"url":URL,"catalog":CATALOG,"document_id":doc,"raw_sha256":sha,
-                          "capture_date_taipei":captured.isoformat(),"rows":[{"section_id":sec,"locator":loc} for sec,loc,_ in matches]},
+                          "capture_date_taipei":captured.isoformat(),
+                          **({"observed_at":stamp.isoformat(),"known_at":instant.isoformat(),
+                              "original_csv_replayed":True} if instant is not None else {}),"rows":[{"section_id":sec,"locator":loc} for sec,loc,_ in matches]},
             "scope":SCOPE}

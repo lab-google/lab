@@ -1112,7 +1112,7 @@ TWSE 歷史股票稅額情境分開核對行情與上市公司名冊的官方來
 國發會主管行政規則：[政府開放資料集 #39506](https://data.gov.tw/dataset/39506)。唯讀 `python -m core.query --db state/lab.sqlite ndc-rule-coverage --part-1 SHA256 --part-2 SHA256 --as-of YYYY-MM-DD` 分開核對兩個官方封存的內文覆蓋率、只列附件、無正文及廢止註記；可加 `--rule-id FL037508` 查精確規則與來源定位。不下載附件、不猜其中內容；匯出日期、擷取日和基準日分開，不能把舊匯出當今日有效或推論全機關覆蓋。
 
 
-政府開放資料的明確下架事件：[數發部已下架清單 #57817](https://data.gov.tw/dataset/57817)。`python -m core.query --db state/lab.sqlite catalog-delisting --snapshot SHA256 --dataset-id ID --as-of YYYY-MM-DD` 以資料集 ID 查原 CSV 列及已登錄的時間；尚未到原列下架日不顯示該下架日期。未收錄、欄位衝突、封存損壞或者日期不符不宣稱下架，也不把主清冊的 `not_seen` 當官方下架。此歷史事件不能證明連續上架、後來未復架或其他來源已停供。
+政府開放資料的明確下架事件：[數發部已下架清單 #57817](https://data.gov.tw/dataset/57817)。`python -m core.query --db state/lab.sqlite catalog-delisting --snapshot SHA256 --dataset-id ID --as-of YYYY-MM-DD` 以資料集 ID 查原 CSV 列及已登錄的時間；尚未到原列下架日不顯示該下架日期。未收錄、欄位衝突、封存損壞或者日期不符不宣稱下架，也不把主清冊的 `not_seen` 當官方下架。此歷史事件不能證明連續上架、後來未復架或其他來源已停供。 加上 `--known-at 2026-12-19T10:00:00+08:00 --raw-dir out/raw` 可查「系統在該時刻已觀察到的指定封存」；兩項須並用。以原始 CSV 逐列對照 SQLite，時間提前、找不到原始 gzip 或兩者不符時，均不回傳事件。未指定這兩項時仍為既有索引查詢，不保證當時已知或已核對實體檔。
 
 
 臺北市地方自治版本：`python -m core.query --db state/lab.sqlite taipei-park-article --statute-snapshot SHA256 --gazette-snapshot SHA256 --article 3 --as-of 2024-01-14 --evidence-by 2024-03-04`。核對兩份原 PDF 的相同修正令，分開條例公布日、公報所載生效日、以及該佐證公報的出版日。較晚佐證不得倒灌至較早知悉基準；正文位置和佐證頁可從 SHA 追溯。不是對其他版本、案件適用或目前法律狀態的判斷。

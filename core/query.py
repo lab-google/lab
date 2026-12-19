@@ -61,6 +61,8 @@ def main():
     gzwin.add_argument("--agency",help="Exact issuing agency name, including co-issuers")
     delist=sub.add_parser("catalog-delisting")
     for name in ("snapshot","dataset-id","as-of"):delist.add_argument("--"+name,required=True)
+    delist.add_argument("--known-at",help="Exact observation cutoff with offset; requires --raw-dir")
+    delist.add_argument("--raw-dir",help="Replay original SHA256.gz against every indexed CSV row; requires --known-at")
     ndc=sub.add_parser("ndc-rule-coverage")
     for name in ("part-1","part-2","as-of"):ndc.add_argument("--"+name,required=True)
     ndc.add_argument("--rule-id")
@@ -260,7 +262,7 @@ def main():
             print(json.dumps(result,ensure_ascii=False,indent=2));return
         if args.cmd=="catalog-delisting":
             from core.catalog_delistings import lookup
-            try:result=lookup(c,args.snapshot,args.dataset_id,args.as_of)
+            try:result=lookup(c,args.snapshot,args.dataset_id,args.as_of,known_at=args.known_at,raw_dir=args.raw_dir)
             except ValueError as exc:p.error(str(exc))
             print(json.dumps(result,ensure_ascii=False,indent=2));return
         if args.cmd=="ndc-rule-coverage":

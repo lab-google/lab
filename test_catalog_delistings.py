@@ -38,3 +38,53 @@ class CatalogueDelistings(TestCase):
             self.assertEqual(c.total_changes,before)
             c.execute("UPDATE document_sections SET text='{}' WHERE document_id=? AND locator='csv:lines:5-5'",(r["document_id"],))
             self.assertEqual(get("2026-12-14")["status"],"SNAPSHOT_UNAVAILABLE")
+
+    def test_strict_replay_requires_original_before_exact_instant_and_keeps_earlier_duplicate_capture(self):
+        from core import catalog_delistings as dl
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        import gzip
+
+        def body(title):
+            f=io.StringIO(); w=csv.writer(f); w.writerow(dl.FIELDS)
+            w.writerow(("31",title,"機關","20261101","20261201"))
+            w.writerow(("32","第二筆","機關","20261001","20261101"))
+            return f.getvalue().encode()
+
+        raw=body("含換行\n的標題"); other=body("第二版"); sha=digest(raw)
+        with TemporaryDirectory() as tmp, connect(":memory:") as c:
+            source(c,dl.KEY,dl.URL,dl.KEY)
+            ids=[dl.store(c,b,digest(b))["document_id"] for b in (raw,other,raw)]
+            stamps=("2026-12-18T09:30:00+08:00","2026-12-18T02:00:00+00:00","2026-12-18T04:00:00+00:00")
+            for doc,stamp in zip(ids,stamps):c.execute("UPDATE documents SET fetched_at=? WHERE id=?",(stamp,doc))
+            def strict(when="2026-12-18T01:30:00+00:00",as_of="2026-12-01"):
+                return dl.lookup(c,sha,"31",as_of,known_at=when,raw_dir=tmp)
+            unavailable={"status":"SNAPSHOT_UNAVAILABLE"}
+            path=Path(tmp)/(sha+".gz")
+            self.assertEqual(strict(),unavailable)
+            path.write_bytes(gzip.compress(raw))
+            self.assertEqual(strict("2026-12-18T01:29:59.999999Z"),unavailable)
+            checked=strict()
+            self.assertEqual(checked["provenance"]["document_id"],ids[0])
+            self.assertEqual(checked["provenance"]["rows"][0]["locator"],"csv:lines:2-3")
+            self.assertTrue(checked["provenance"]["original_csv_replayed"])
+            self.assertNotIn("delisted_date",strict(as_of="2026-11-30"))
+            self.assertEqual(strict("2026-12-18T04:00:00Z")["provenance"]["document_id"],ids[2])
+            for bad in (b"bad",gzip.compress(other),gzip.compress(raw)[:-4]):
+                path.write_bytes(bad);self.assertEqual(strict(),unavailable)
+            elsewhere=Path(tmp)/"other.gz";elsewhere.write_bytes(gzip.compress(raw))
+            path.unlink();path.symlink_to(elsewhere)
+            self.assertEqual(strict(),unavailable)
+            path.unlink()
+            with self.assertRaises(ValueError):strict("2026-12-18T01:30:00")
+            for kwargs in ({"known_at":stamps[0]},{"raw_dir":tmp}):
+                with self.assertRaises(ValueError):dl.lookup(c,sha,"31","2026-12-01",**kwargs)
+            # Even a self-consistent altered index with its normalized digest
+            # re-sealed does not match the physical bytes for an unrelated row.
+            from core.db import canonical
+            path.write_bytes(gzip.compress(raw))
+            rows=dl.parse_rows(raw,sha);rows[1]["title"]="改過的無關列"
+            c.execute("UPDATE document_sections SET text=? WHERE document_id=? AND locator=?",
+                      (canonical(rows[1]),ids[0],rows[1]["locator"]))
+            c.execute("UPDATE documents SET sha256=? WHERE id=?",(digest(dl.payload(sha,rows)),ids[0]))
+            self.assertEqual(strict(),unavailable)
