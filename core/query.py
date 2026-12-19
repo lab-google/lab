@@ -1,7 +1,7 @@
 """Read-only research interface for the persisted action universe.
 No trading, claims, payments or state-changing external operations.
 """
-import argparse,json,sqlite3,sys
+import argparse,json,sqlite3,sys,os,re,subprocess
 from datetime import datetime,timezone
 from pathlib import Path
 from fractions import Fraction as F
@@ -26,7 +26,7 @@ def universe(c,run=None,*,at=None):
     return run,current_actions(c,ids,at)
 
 def main():
-    p=argparse.ArgumentParser();p.add_argument("--db",default="state/lab.sqlite")
+    p=argparse.ArgumentParser();p.add_argument("--db",default="state/lab.sqlite");p.add_argument("--hf",action="store_true",help="Restore verified current database and requested evidence from private HF storage")
     sub=p.add_subparsers(dest="cmd",required=True)
     a=sub.add_parser("status");a.add_argument("--run")
     s=sub.add_parser("evidence");s.add_argument("phrase");s.add_argument("--limit",type=int,default=10)
@@ -218,7 +218,22 @@ def main():
     q.add_argument("--steps",type=int,default=4);q.add_argument("--horizon",type=int,default=0)
     q.add_argument("--facts-json");q.add_argument("--conditional",action="store_true");q.add_argument("--minimize-capital",action="store_true");q.add_argument("--minimum-gain",default="0.01");q.add_argument("--maximize-gain",action="store_true");q.add_argument("--minimum-domains",type=int,default=1);q.add_argument("--minimum-source-hosts",type=int,default=0)
     q.add_argument("--goal-resource");q.add_argument("--goal-amount");q.add_argument("--max-spend")
-    args=p.parse_args();c=readonly(args.db)
+    args=p.parse_args()
+    if args.hf:
+        if Path(args.db) != Path("state/lab.sqlite"):
+            p.error("--hf requires the standard state/lab.sqlite path")
+        subprocess.run(["bash","database_store.sh","restore"],check=True,stdout=sys.stderr)
+        raw_dir=getattr(args,"raw_dir",None)
+        if raw_dir:
+            from core.hf_query import hydrate
+            # Hash arguments are verified against original bytes, never treated as evidence by themselves.
+            hashes={v for v in vars(args).values() if isinstance(v,str) and re.fullmatch(r"[0-9a-f]{64}",v)}
+            if getattr(args,"verify_codebook",False):
+                from core.agri_trace_mix import GUIDE_SHA
+                hashes.add(GUIDE_SHA)
+            hydrate(raw_dir,hashes)
+            os.environ["LAB_HF_QUERY"]="1"
+    c=readonly(args.db)
     try:
         if args.cmd in ("invoice-check","cloud-million-check"):
             if args.cmd=="invoice-check":

@@ -11,6 +11,8 @@ on:
       - 'research/**'
       - 'requirements.txt'
       - 'storage.sh'
+      - 'tools/hf_storage.py'
+      - 'requirements-storage.txt'
       - '.github/workflows/lab.yml'
   schedule:
     - cron: '25 4 * * *'
@@ -34,8 +36,8 @@ jobs:
       - name: Install dependencies
         run: |
           pip install -r requirements.txt
-          sudo apt-get update -qq
-          sudo apt-get install -y rclone
+          python -m venv "$RUNNER_TEMP/lab-hf-venv"
+          "$RUNNER_TEMP/lab-hf-venv/bin/pip" install -r requirements-storage.txt
       - name: Test
         run: |
           bash -n storage.sh
@@ -43,14 +45,14 @@ jobs:
           python mvp/discover_government.py --self-test
           python -m py_compile research/mvp.py
       - name: Verify storage and restore state
-        id: drive
+        id: storage
         env:
-          LAB_DRIVE_RCLONE_CONFIG: ${{ secrets.LAB_DRIVE_RCLONE_CONFIG }}
-          LAB_DRIVE_FOLDER_ID: ${{ secrets.LAB_DRIVE_FOLDER_ID }}
+          LAB_HF_TOKEN: ${{ secrets.LAB_HF_TOKEN || secrets.HF_TOKEN }}
+          LAB_HF_BUCKET: ${{ vars.LAB_HF_BUCKET || secrets.LAB_HF_BUCKET }}
         run: bash storage.sh prepare
       - name: Collect and evaluate
         id: collect
-        if: ${{ !cancelled() && steps.drive.outcome != 'skipped' }}
+        if: ${{ !cancelled() && steps.storage.outcome == 'success' }}
         run: |
           mkdir -p out
           python market.py >out/run.log 2>&1 &
@@ -67,10 +69,12 @@ jobs:
           PYTHONPATH=. python research/mvp.py report
           echo "Collection status: market=$market_status, discovery=$discovery_status, opportunities=$inputs_status"
           [[ "$market_status" == 0 && "$discovery_status" == 0 && "$inputs_status" == 0 ]]
-      - name: Archive and verify
-        if: ${{ !cancelled() && steps.drive.outcome == 'success' && (steps.collect.outcome == 'success' || steps.collect.outcome == 'failure') }}
+      - name: Update latest structured data
+        if: ${{ !cancelled() && steps.storage.outcome == 'success' && (steps.collect.outcome == 'success' || steps.collect.outcome == 'failure') }}
         env:
-          LAB_DRIVE_FOLDER_ID: ${{ secrets.LAB_DRIVE_FOLDER_ID }}
+          LAB_HF_TOKEN: ${{ secrets.LAB_HF_TOKEN || secrets.HF_TOKEN }}
+          LAB_HF_BUCKET: ${{ vars.LAB_HF_BUCKET || secrets.LAB_HF_BUCKET }}
+          LAB_STORAGE_SCOPE: validation
           COLLECT_OUTCOME: ${{ steps.collect.outcome }}
         run: bash storage.sh publish
       - name: Remove temporary authorization

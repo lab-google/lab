@@ -8,7 +8,7 @@ ROOT=Path(__file__).resolve().parent
 
 class RegressionGateTests(unittest.TestCase):
     def test_persistent_and_validation_share_prepublication_suite(self):
-        for name,following in (("database.yml","Verify Drive and restore database"),
+        for name,following in (("database.yml","Verify HF and restore database"),
                                ("lab.yml","Verify storage and restore state")):
             workflow=(ROOT/".github"/"workflows"/name).read_text()
             gate="python -m tools.run_regressions"

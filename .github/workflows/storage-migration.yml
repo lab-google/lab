@@ -1,0 +1,44 @@
+name: LAB migrate database to HF
+on:
+  workflow_dispatch:
+    inputs:
+      max_archives:
+        description: "Legacy archives to scan this run (0 = all; resumes automatically)"
+        type: number
+        default: 5
+  schedule:
+    - cron: '30 0,12 * * *'
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/storage-migration.yml'
+permissions:
+  contents: read
+concurrency:
+  group: lab-storage-migration
+  cancel-in-progress: false
+jobs:
+  migrate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install private storage migration tools
+        run: |
+          pip install -r requirements-storage.txt
+          sudo apt-get update -qq
+          sudo apt-get install -y rclone
+      - name: Read old data and migrate to private HF bucket
+        env:
+          LAB_HF_TOKEN: ${{ secrets.LAB_HF_TOKEN || secrets.HF_TOKEN }}
+          LAB_HF_BUCKET: ${{ vars.LAB_HF_BUCKET || secrets.LAB_HF_BUCKET }}
+          LAB_DRIVE_RCLONE_CONFIG: ${{ secrets.LAB_DRIVE_RCLONE_CONFIG }}
+          LAB_DRIVE_FOLDER_ID: ${{ secrets.LAB_DRIVE_FOLDER_ID }}
+          MAX_ARCHIVES: ${{ github.event_name == 'schedule' && '0' || inputs.max_archives }}
+          HF_HUB_DISABLE_PROGRESS_BARS: '1'
+        run: python -m tools.migrate_drive_to_hf --max-archives "${MAX_ARCHIVES:-5}"

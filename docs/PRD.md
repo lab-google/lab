@@ -150,43 +150,22 @@ MAX、BitoPro 已是現有程式的研究對象。後續動態發現其他市場
 
 文件與規則保留 valid_from、valid_to（實際生效期間）及 system_from、system_to（系統版本期間），另存來源時間、擷取時間、SHA-256、解析器版本及證據 ID。金額使用固定比例整數或精確有理數，未知值使用 NULL/UNKNOWN。
 
-### 3.1 Google Drive 儲存結構
+### 3.1 Hugging Face 持久化資料庫
 
-沿用已指定的唯一 Google Drive 目錄，不另存 HF；目錄識別碼與憑證只由既有 Actions Secrets 注入，不寫入文件、repo 或公開 log。
+使用專用私人 HF Storage Bucket；Actions Secrets 注入 LAB_HF_TOKEN（亦接受 HF_TOKEN），LAB_HF_BUCKET 可由 repository variable 或 secret 指定，未設定則為授權帳號的 lab bucket。拒絕公開 bucket 及空資料庫初始化。
 
-```text
-LAB/
-  database/
-    lab.sqlite.zst
-    manifest.json
-  raw/
-    laws/
-    government/
-    finance/
-    markets/
-    commerce/
-  history/
-    2026-12-15/
-  solver/
-    models/
-    witnesses/
-    counterexamples/
-  reports/
-    latest.json
-    daily/
-  runs/
-    logs/
-    manifests/
-```
-
-每次執行將 SQLite 下載到 Runner 本機；各工作機產生獨立資料批次，彙整機單獨寫入，避免共同修改遠端資料庫。完成後執行完整性檢查、checkpoint/backup、壓縮、上傳、SHA-256 及讀回驗證；以版本化檔案及 manifest 指向最新完整版本，失敗時保留上一版本。原始資料依雜湊去重，沿用既有不可覆寫 run 封存及保密規則。跨 Runner 交接使用指定 Drive 中的 run 專屬暫存區；不新增公開 artifacts。
+- 最新 SQLite Zstandard 壓縮快照以 SHA-256 manifest 指向；驗證新快照讀回後才移除舊快照，不保存每日全量副本。
+- 原始來源依原始 SHA-256 儲存於 evidence/前兩碼/雜湊.gz，僅保存資料庫引用的證據，內容相同不重傳。
+- 語意批次只保留尚未匯入的工作；資料庫讀回確認後依匯入帳本清理。獨立研究流程只保留最新結構化結果與其證據，不封存每日執行包。
+- Google Drive 只由可續跑遷移 workflow 唯讀下載舊 DB、待處理批次和必要證據；不刪除或寫入舊資料。遷移進度及尚未找到的 hash 明確記錄。
+- Z3 持續讀取 state/lab.sqlite；查詢使用 python -m core.query --hf ... 按需還原原始證據至 out/raw。Lean 原有 formal/Reward.lean 與測試見證不依賴遠端路徑。
 
 ## 4. 整體系統架構
 
 ```mermaid
 flowchart TD
     A[政府／銀行／交易所／商品網站] --> B[01 資料蒐集與來源探索]
-    B --> C[(02 原始資料與 SQLite／Google Drive)]
+    B --> C[(02 原始資料與 SQLite／HF Bucket)]
     C --> D[03 中文條款解析與 Rule IR 編譯]
     D --> E[04 資源與規則關聯圖]
     E --> F[05 Z3 自主聯合求解]
@@ -204,7 +183,7 @@ flowchart TD
 | 主要語言 | Python 3.12 | https://www.python.org/ |
 | 資料庫 | SQLite | https://sqlite.org/ |
 | 全文搜尋 | SQLite FTS5 | https://sqlite.org/fts5.html |
-| Drive 讀寫 | rclone | https://rclone.org/drive/ |
+| HF Bucket 讀寫 | huggingface_hub | https://huggingface.co/docs/huggingface_hub/en/guides/buckets |
 | 一般爬蟲 | Requests | https://requests.readthedocs.io/ |
 | HTML 解析 | Beautiful Soup | https://www.crummy.com/software/BeautifulSoup/ |
 | 動態網頁 | Playwright | https://playwright.dev/python/ |
@@ -309,7 +288,7 @@ SAT 不代表現實必定獲利。須由獨立 Python 模擬器重算、查核�
 | 01 資料蒐集 | 5 台並行 | 法律政府、銀行支付、股票金融、虛擬資產、商品及其他資料 |
 | 02 資料庫更新及規則編譯 | 1 台 | 合併 SQLite、去重、版本差異、規則抽取及資源關聯 |
 | 03 Z3 搜尋及求解 | 最多 10 台並行 | 依資源關聯及目標拆分，不依產業隔離 |
-| 04 驗證、報告及儲存 | 1 台 | 重算、反例、報告、Drive 上傳驗證 |
+| 04 驗證、報告及儲存 | 1 台 | 重算、反例、報告、HF 上傳驗證 |
 
 工作機不共同寫同一 SQLite。階段交接包含 run ID、來源清單、成功／失敗狀態及雜湊，僅彙整機更新正式版本。
 

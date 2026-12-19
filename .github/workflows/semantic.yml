@@ -33,11 +33,12 @@ jobs:
           python-version: '3.12'
       - run: |
           pip install -r requirements.txt
-          sudo apt-get update -qq && sudo apt-get install -y rclone
+          python -m venv "$RUNNER_TEMP/lab-hf-venv"
+          "$RUNNER_TEMP/lab-hf-venv/bin/pip" install -r requirements-storage.txt
       - name: Build immutable private task batches
         env:
-          LAB_DRIVE_RCLONE_CONFIG: ${{ secrets.LAB_DRIVE_RCLONE_CONFIG }}
-          LAB_DRIVE_FOLDER_ID: ${{ secrets.LAB_DRIVE_FOLDER_ID }}
+          LAB_HF_TOKEN: ${{ secrets.LAB_HF_TOKEN || secrets.HF_TOKEN }}
+          LAB_HF_BUCKET: ${{ vars.LAB_HF_BUCKET || secrets.LAB_HF_BUCKET }}
           LAB_WORKER_SLOT: prepare
           BATCH_SIZE: ${{ inputs.batch_per_worker || '8' }}
         run: |
@@ -66,11 +67,12 @@ jobs:
           python-version: '3.12'
       - run: |
           pip install -r requirements.txt
-          sudo apt-get update -qq && sudo apt-get install -y rclone
+          python -m venv "$RUNNER_TEMP/lab-hf-venv"
+          "$RUNNER_TEMP/lab-hf-venv/bin/pip" install -r requirements-storage.txt
       - name: Read assigned private batch
         env:
-          LAB_DRIVE_RCLONE_CONFIG: ${{ secrets.LAB_DRIVE_RCLONE_CONFIG }}
-          LAB_DRIVE_FOLDER_ID: ${{ secrets.LAB_DRIVE_FOLDER_ID }}
+          LAB_HF_TOKEN: ${{ secrets.LAB_HF_TOKEN || secrets.HF_TOKEN }}
+          LAB_HF_BUCKET: ${{ vars.LAB_HF_BUCKET || secrets.LAB_HF_BUCKET }}
           LAB_WORKER_SLOT: worker-${{ matrix.slot }}
           SLOT: ${{ matrix.slot }}
         run: |
@@ -87,7 +89,8 @@ jobs:
       - name: Publish completed checkpoint
         if: always() && !cancelled()
         env:
-          LAB_DRIVE_FOLDER_ID: ${{ secrets.LAB_DRIVE_FOLDER_ID }}
+          LAB_HF_TOKEN: ${{ secrets.LAB_HF_TOKEN || secrets.HF_TOKEN }}
+          LAB_HF_BUCKET: ${{ vars.LAB_HF_BUCKET || secrets.LAB_HF_BUCKET }}
           SLOT: ${{ matrix.slot }}
         run: |
           if test -f "batch/output-$SLOT.json"; then bash semantic_transfer.sh send-output "$SLOT"; fi
@@ -102,11 +105,16 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - run: sudo apt-get update -qq && sudo apt-get install -y rclone
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: |
+          python -m venv "$RUNNER_TEMP/lab-hf-venv"
+          "$RUNNER_TEMP/lab-hf-venv/bin/pip" install -r requirements-storage.txt
       - name: Publish immutable completion marker
         env:
-          LAB_DRIVE_RCLONE_CONFIG: ${{ secrets.LAB_DRIVE_RCLONE_CONFIG }}
-          LAB_DRIVE_FOLDER_ID: ${{ secrets.LAB_DRIVE_FOLDER_ID }}
+          LAB_HF_TOKEN: ${{ secrets.LAB_HF_TOKEN || secrets.HF_TOKEN }}
+          LAB_HF_BUCKET: ${{ vars.LAB_HF_BUCKET || secrets.LAB_HF_BUCKET }}
           LAB_WORKER_SLOT: finalize
           WORKER_RESULT: ${{ needs.worker.result }}
         run: |

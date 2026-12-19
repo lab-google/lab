@@ -14,12 +14,14 @@ on:
       - 'tools/run_regressions.py'
       - 'requirements.txt'
       - 'database_store.sh'
+      - 'tools/hf_storage.py'
+      - 'requirements-storage.txt'
       - 'semantic_transfer.sh'
       - '.github/workflows/database.yml'
   schedule:
     - cron: '0 22 * * *'
   workflow_run:
-    workflows: ["LAB parallel semantic extraction"]
+    workflows: ["LAB parallel semantic extraction", "LAB migrate database to HF"]
     types: [completed]
     branches: [main]
 permissions:
@@ -30,7 +32,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   database:
-    if: github.event_name != 'workflow_run' || github.event.workflow_run.head_repository.full_name == github.repository
+    if: github.event_name != 'workflow_run' || (github.event.workflow_run.head_repository.full_name == github.repository && (github.event.workflow_run.name == 'LAB parallel semantic extraction' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event != 'schedule')))
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -44,8 +46,8 @@ jobs:
       - name: Install and verify
         run: |
           pip install -r requirements.txt
-          sudo apt-get update -qq
-          sudo apt-get install -y rclone
+          python -m venv "$RUNNER_TEMP/lab-hf-venv"
+          "$RUNNER_TEMP/lab-hf-venv/bin/pip" install -r requirements-storage.txt
           bash -n database_store.sh
           python -m tools.run_regressions
           python -m playwright install --with-deps chromium || echo "Browser fallback unavailable; affected sources remain failed"
@@ -66,17 +68,18 @@ jobs:
           else:
               raise SystemExit("Earlier database run still active; refusing concurrent publication")
           PY
-      - name: Verify Drive and restore database
+      - name: Verify HF and restore database
         id: restore
         env:
-          LAB_DRIVE_RCLONE_CONFIG: ${{ secrets.LAB_DRIVE_RCLONE_CONFIG }}
-          LAB_DRIVE_FOLDER_ID: ${{ secrets.LAB_DRIVE_FOLDER_ID }}
+          LAB_HF_TOKEN: ${{ secrets.LAB_HF_TOKEN || secrets.HF_TOKEN }}
+          LAB_HF_BUCKET: ${{ vars.LAB_HF_BUCKET || secrets.LAB_HF_BUCKET }}
         run: |
           bash storage.sh prepare
           bash database_store.sh restore
       - name: Recover completed private semantic batches
         env:
-          LAB_DRIVE_FOLDER_ID: ${{ secrets.LAB_DRIVE_FOLDER_ID }}
+          LAB_HF_TOKEN: ${{ secrets.LAB_HF_TOKEN || secrets.HF_TOKEN }}
+          LAB_HF_BUCKET: ${{ vars.LAB_HF_BUCKET || secrets.LAB_HF_BUCKET }}
         run: |
           if test -s state/lab.sqlite; then
             bash semantic_transfer.sh collect-ready
@@ -96,16 +99,19 @@ jobs:
         env:
           LAB_SEMANTIC_LIMIT: ${{ github.event_name == 'schedule' && '4' || github.event_name == 'workflow_dispatch' && inputs.semantic_limit || '0' }}
         run: python -m core.pipeline
-      - name: Archive source evidence
+      - name: Store unique source evidence
         if: ${{ !cancelled() && steps.restore.outcome == 'success' && (steps.collect.outcome == 'success' || steps.collect.outcome == 'failure') }}
         env:
-          LAB_DRIVE_FOLDER_ID: ${{ secrets.LAB_DRIVE_FOLDER_ID }}
-          COLLECT_OUTCOME: database
+          LAB_HF_TOKEN: ${{ secrets.LAB_HF_TOKEN || secrets.HF_TOKEN }}
+          LAB_HF_BUCKET: ${{ vars.LAB_HF_BUCKET || secrets.LAB_HF_BUCKET }}
+          LAB_STORAGE_SCOPE: database
+          COLLECT_OUTCOME: ${{ steps.collect.outcome }}
         run: bash storage.sh publish
       - name: Publish verified database
         if: ${{ success() && steps.collect.outcome == 'success' }}
         env:
-          LAB_DRIVE_FOLDER_ID: ${{ secrets.LAB_DRIVE_FOLDER_ID }}
+          LAB_HF_TOKEN: ${{ secrets.LAB_HF_TOKEN || secrets.HF_TOKEN }}
+          LAB_HF_BUCKET: ${{ vars.LAB_HF_BUCKET || secrets.LAB_HF_BUCKET }}
         run: bash database_store.sh publish
       - name: Z3 data acceptance
         if: success()

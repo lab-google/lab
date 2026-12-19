@@ -87,6 +87,10 @@ def raw_archive_status(c, ids, raw_dir):
         c.execute("SELECT d.raw_sha256 FROM evidence e JOIN documents d ON d.id=e.document_id WHERE e.id=?",
                   (eid,)).fetchone()[0] for eid in ids
     }
+    import os
+    if os.environ.get("LAB_HF_QUERY") == "1":
+        from core.hf_query import hydrate
+        hydrate(raw_dir,{h for h in shas if isinstance(h,str) and re.fullmatch(r"[0-9a-f]{64}",h)})
     counts = Counter()
     total = 0
     for sha in sorted(shas, key=str):
